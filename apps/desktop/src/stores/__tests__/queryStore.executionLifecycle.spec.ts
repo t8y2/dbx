@@ -1,3 +1,4 @@
+import { resetRowIdLocatorStateForTests } from "@/lib/table/tableRowIdSupport";
 import { useToast } from "@/composables/useToast";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
@@ -79,6 +80,337 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  describe("Oracle batch row identity (#18280)", () => {
+    const a = "SELECT * FROM TEMP_IDS_A T WHERE 1=1";
+    const b = "SELECT * FROM TEMP_IDS_B T WHERE 1=1";
+    const batch = `${a}; -- keep this boundary\n${b};`;
+    const rowId = 'ROWIDTOCHAR(ROWID) AS "__DBX_PK_0"';
+    const rows = (columns: string[], statement_index?: number) => ({ ...emptyResult(), columns, statement_index, rows: [columns.map((_, index) => `value${index}`)] });
+    const aRows = () => rows(["ID_A", "ID_B", "V_1", "__DBX_PK_0"], 0);
+    const bRows = () => rows(["ID_B", "V_2", "__DBX_PK_0"], 1);
+
+    function oracle() {
+      clearTableMetadataCache();
+      const ctx = setupSql("oracle");
+      ctx.tab.schema = "APP";
+      vi.spyOn(useConnectionStore(), "lookupLocalCompletionTables").mockImplementation((_id, _db, name) => (name ? [{ name, schema: "APP", type: name === "REPORT" ? "view" : "table" }] : []));
+      vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+      vi.mocked(api.listIndexes).mockResolvedValue([]);
+      vi.mocked(api.getColumns).mockImplementation(async (_id, _db, _schema, name) => {
+        const columns = name === "TEMP_IDS_A" ? ["ID_A", "ID_B", "V_1"] : ["ID_B", "V_2"];
+        return columns.map((column) => ({ name: column, data_type: "VARCHAR2", is_nullable: false, is_primary_key: name === "KEYED" && column === "ID_B", column_default: null, extra: null }));
+      });
+      const execute = vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([aRows(), bRows()]);
+      return { ...ctx, execute };
+    }
+
+    it("binds the unqualified Oracle ROWID returned before metadata preflight finishes", async () => {
+      const { store, id, tab } = oracle();
+      const sql = 'SELECT rowid, t.* FROM APP.TEMP_IDS_A t ORDER BY "ID_A" DESC';
+      const indexes = deferred<Awaited<ReturnType<typeof api.listIndexes>>>();
+      vi.mocked(api.listIndexes).mockReturnValue(indexes.promise);
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "ID_A", "ID_B", "V_1"])]);
+
+      const execution = store.executeTabSql(id, sql);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+      indexes.resolve([]);
+      await execution;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(api.executeMulti).toHaveBeenCalledTimes(1);
+      expect(tab.queryEditabilityReason).toBeUndefined();
+      expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+      expect(tab.querySourceColumns).toEqual(["__DBX_ROWID", "ID_A", "ID_B", "V_1"]);
+    });
+
+    it.each(["rowid", "t.RoWiD"])("uses explicit Oracle %s with a qualified star without appending a hidden key", async (locator) => {
+      const { store, id, tab } = oracle();
+      const sql = `SELECT ${locator}, t.* FROM APP.TEMP_IDS_A t ORDER BY "ID_A" DESC`;
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "ID_A", "ID_B", "V_1"])]);
+
+      await store.executeTabSql(id, sql);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(api.executeMulti).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+      expect(tab.queryEditabilityReason).toBeUndefined();
+      expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+      expect(tab.querySourceColumns).toEqual(["__DBX_ROWID", "ID_A", "ID_B", "V_1"]);
+      expect(tab.result?.hidden_column_indexes ?? []).toEqual([]);
+    });
+
+    it("keeps a physical primary key ahead of a selected Oracle ROWID", async () => {
+      const { store, id, tab } = oracle();
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "ID_B", "V_2"])]);
+
+      await store.executeTabSql(id, "SELECT rowid, t.* FROM APP.KEYED t");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.tableMeta?.primaryKeys).toEqual(["ID_B"]);
+      expect(tab.querySourceColumns).toEqual([undefined, "ID_B", "V_2"]);
+    });
+
+    it("does not bind an unqualified Oracle ROWID to either side of a join", async () => {
+      const { store, id, tab } = oracle();
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "V_1", "V_2"])]);
+
+      await store.executeTabSql(id, "SELECT rowid, t.V_1, u.V_2 FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.queryEditabilityReason).toBe("primary-key-not-returned");
+      expect(tab.queryWriteTargets).toBeUndefined();
+    });
+
+    it("binds a qualified Oracle ROWID across multiple qualified stars without borrowing joined columns", async () => {
+      const { store, id, tab } = oracle();
+      const sql = "SELECT t.ROWID AS RID, t.*, u.* FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B";
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["RID", "ID_A", "ID_B", "V_1", "ID_B", "V_2"])]);
+
+      await store.executeTabSql(id, sql);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+      expect(tab.queryEditabilityReason).toBeUndefined();
+      expect(tab.tableMeta?.tableName).toBe("TEMP_IDS_A");
+      expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+      expect(tab.querySourceColumns).toEqual(["__DBX_ROWID", "ID_A", "ID_B", "V_1", undefined, undefined]);
+      expect(tab.queryWriteTargets).toBeUndefined();
+    });
+
+    it("locates a quoted Oracle ROWID alias after the other table's star", async () => {
+      const { store, id, tab } = oracle();
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ID_B", "V_2", "rid", "ID_A", "ID_B", "V_1"])]);
+      await store.executeTabSql(id, 'SELECT u.*, t.rowid AS "rid", t.* FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.querySourceColumns).toEqual([undefined, undefined, "__DBX_ROWID", "ID_A", "ID_B", "V_1"]);
+      expect(tab.queryAnalysis?.allowDelete).toBe(false);
+      expect(tab.queryAnalysis?.allowInsertDelete).toBe(false);
+    });
+
+    it.each([
+      { reason: "missing joined column", columns: ["RID", "ID_A", "ID_B", "V_1", "V_2"] },
+      { reason: "misordered columns", columns: ["RID", "ID_B", "ID_A", "V_1", "ID_B", "V_2"] },
+      { reason: "unqualified locator", locator: "ROWID" },
+      { reason: "quoted physical column", locator: 't."rowid"' },
+      { reason: "null locator", ids: [null] },
+      { reason: "repeated target", ids: ["row1", "row1"] },
+    ])("keeps Oracle joined stars read-only with a $reason", async ({ columns, locator, ids }) => {
+      const { store, id, tab } = oracle();
+      const result = rows(columns ?? ["RID", "ID_A", "ID_B", "V_1", "ID_B", "V_2"]);
+      vi.mocked(api.executeMulti).mockResolvedValue([{ ...result, rows: (ids ?? ["row1"]).map((value) => [value, ...result.rows[0]!.slice(1)]) }]);
+
+      await store.executeTabSql(id, `SELECT ${locator ?? "t.ROWID"} AS RID, t.*, u.* FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B`);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.queryEditabilityReason).toBe("primary-key-not-returned");
+      expect(tab.querySourceColumns).toBeUndefined();
+      expect(tab.queryWriteTargets).toBeUndefined();
+    });
+
+    it("sends one batch, keeps source ranges and rebinds each hidden locator after refresh and pagination", async () => {
+      const { store, id, tab, execute } = oracle();
+      await store.executeTabSql(id, batch, { sourceOffset: 0 });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0]?.[2]).toBe(batch.replaceAll("SELECT *", `SELECT T.*, ${rowId}`));
+      expect(tab.results?.map((result) => result.hidden_column_indexes)).toEqual([[3], [2]]);
+      expect(tab.results?.map((result) => result.sourceStatement)).toEqual([a, b]);
+      expect(tab.results?.[1]?.sourceFrom).toBe(batch.indexOf(b));
+      const check = async (table: string, columns: string[]) => {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(tab.queryAnalysis?.tableName).toBe(table);
+        expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+        expect(tab.querySourceColumns).toEqual([...columns, "__DBX_ROWID"]);
+        expect(tab.result?.hidden_column_indexes).toEqual([columns.length]);
+      };
+      await check("TEMP_IDS_A", ["ID_A", "ID_B", "V_1"]);
+      store.setActiveResultIndex(id, 1);
+      await check("TEMP_IDS_B", ["ID_B", "V_2"]);
+      const first = tab.results?.[0];
+      for (const pagination of [undefined, { limit: 1, offset: 1 }]) {
+        const pageHelper = pagination ? "__dbx_row_num" : undefined;
+        const pageSql = (sql: string) => (pageHelper ? `SELECT * FROM (SELECT p.*, ROWNUM AS "${pageHelper}" FROM (${sql}) p WHERE ROWNUM <= 2) WHERE "${pageHelper}" > 1` : `SELECT * FROM (${sql}) WHERE ROWNUM <= 2`);
+        vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementationOnce(async ({ sql }) => ({ sqlToExecute: pageSql(sql), useAgentResultSession: false, pageSql: sql, pageLimit: 1, pageOffset: pagination?.offset ?? 0, paginationRowNumberColumn: pageHelper }));
+        const result = bRows();
+        if (pageHelper) {
+          result.columns.push(pageHelper);
+          result.rows[0]!.push("2");
+        }
+        vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...result, statement_index: 0 }]);
+        await store.executeTabSql(id, b, { resultBaseSql: b, replaceActiveResultInGroup: true, preserveResultDuringExecution: true, pagination });
+        expect(vi.mocked(api.executeMulti).mock.calls.at(-1)?.[2]).toBe(pageSql(b.replace("SELECT *", `SELECT T.*, ${rowId}`)));
+        expect(tab.result?.columns).toEqual(bRows().columns);
+        expect(tab.result?.rows).toEqual(bRows().rows);
+        expect(tab.resultPageOffset).toBe(pagination?.offset ?? 0);
+        expect(tab.results?.[0]).toBe(first);
+        expect(tab.result?.statement_index).toBe(1);
+        await check("TEMP_IDS_B", ["ID_B", "V_2"]);
+      }
+      store.setActiveResultIndex(id, 0);
+      await check("TEMP_IDS_A", ["ID_A", "ID_B", "V_1"]);
+      store.setActiveResultIndex(id, 1);
+      await check("TEMP_IDS_B", ["ID_B", "V_2"]);
+    });
+
+    it("appends a cursor page only to its owning result and retains its hidden key", async () => {
+      const { store, id, tab, execute } = oracle();
+      execute.mockResolvedValueOnce([{ ...aRows(), session_id: "cursor-a", has_more: true }, bRows()]);
+      await store.executeTabSql(id, batch);
+      await vi.advanceTimersByTimeAsync(0);
+      const sibling = tab.results?.[1];
+      vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementationOnce(async ({ sql }) => ({ sqlToExecute: sql, pageLimit: 1, pageOffset: 1, useAgentResultSession: true }));
+      vi.mocked(api.executeMulti).mockResolvedValueOnce([aRows()]);
+      await store.executeTabSql(id, a, { resultBaseSql: a, replaceActiveResultInGroup: true, preservePageOnFailure: true, pagination: { limit: 1, offset: 1, sessionId: "cursor-a" }, appendResult: { maxRows: 20 } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[5]?.resultSessionId).toBe("cursor-a");
+      expect(tab.result?.rows).toHaveLength(2);
+      expect(tab.results?.[1]).toBe(sibling);
+      expect(tab.querySourceColumns).toEqual(["ID_A", "ID_B", "V_1", "__DBX_ROWID"]);
+      expect(tab.result?.hidden_column_indexes).toEqual([3]);
+    });
+
+    it.each([false, true])("does not publish a pending page to a selected sibling (append: %s)", async (append) => {
+      const { store, id, tab, execute } = oracle();
+      execute.mockResolvedValueOnce([{ ...aRows(), session_id: "cursor-a", has_more: true }, bRows()]);
+      await store.executeTabSql(id, batch);
+      await vi.advanceTimersByTimeAsync(0);
+      const first = tab.results?.[0];
+      const sibling = tab.results?.[1];
+      const pending = deferred<ReturnType<typeof aRows>[]>();
+      const sent = deferred<void>();
+      vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementationOnce(async ({ sql }) => ({ sqlToExecute: sql, pageLimit: 1, pageOffset: 1, useAgentResultSession: true }));
+      vi.mocked(api.closeQuerySession).mockResolvedValue(true);
+      vi.mocked(api.executeMulti).mockImplementationOnce(() => {
+        sent.resolve();
+        return pending.promise;
+      });
+      const fetching = store.executeTabSql(id, a, { resultBaseSql: a, replaceActiveResultInGroup: true, preservePageOnFailure: true, pagination: { limit: 1, offset: 1, sessionId: "cursor-a" }, ...(append ? { appendResult: { maxRows: 20 } } : {}) });
+      await sent.promise;
+      store.setActiveResultIndex(id, 1);
+      pending.resolve([{ ...aRows(), session_id: "cursor-a", has_more: true }]);
+      expect(await fetching).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.result).toBe(sibling);
+      expect(tab.results?.[0]).toBe(first);
+      expect(tab.queryAnalysis?.tableName).toBe("TEMP_IDS_B");
+      expect(tab.result?.rows).toEqual(bRows().rows);
+      expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "cursor-a", id, undefined, undefined);
+    });
+
+    it("keeps user aliases visible and associates reordered responses by statement index", async () => {
+      const { store, id, tab, execute } = oracle();
+      const named = 'SELECT U.ID_B AS "__DBX_PK_0", U.V_2 FROM TEMP_IDS_B U';
+      execute.mockResolvedValueOnce([rows(["__DBX_PK_0", "V_2", "__DBX_PK_1"], 1), aRows()]);
+      await store.executeTabSql(id, `${a}; ${named}`);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute.mock.calls[0]?.[2]).toContain('U.V_2, ROWIDTOCHAR(ROWID) AS "__DBX_PK_1"');
+      expect(tab.result?.sourceStatement).toBe(named);
+      expect(tab.result?.hidden_column_indexes).toEqual([2]);
+      expect(tab.querySourceColumns).toEqual(["ID_B", "V_2", "__DBX_ROWID"]);
+      const snapshot = buildTabResultSnapshot(tab)!;
+      expect(snapshot.results?.[0]?.oracleRowIdProjection?.alias).toBe("__DBX_PK_1");
+      expect(snapshot.results?.[1]?.oracleRowIdProjection?.alias).toBe("__DBX_PK_0");
+    });
+
+    it("does not borrow a sibling's projection or a stale analysis when the visible result changes", async () => {
+      const { store, id, tab, execute } = oracle();
+      const keyed = "SELECT K.ID_B, K.V_2 AS OTHER FROM KEYED K";
+      execute.mockResolvedValueOnce([aRows(), rows(["ID_B", "OTHER"], 1)]);
+      await store.executeTabSql(id, `${a}; ${keyed}`);
+      store.setActiveResultIndex(id, 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.tableMeta?.primaryKeys).toEqual(["ID_B"]);
+      expect(tab.result?.hidden_column_indexes).toBeUndefined();
+      const pending = deferred<ReturnType<typeof analyzeEditableQueryEditability>>();
+      vi.mocked(api.analyzeEditableQueryEditability).mockReturnValueOnce(pending.promise);
+      await store.executeTabSql(id, batch);
+      expect(tab.result?.sourceStatement).toBe(a);
+      expect(tab.queryAnalysis).toBeUndefined();
+      expect(tab.tableMeta).toBeUndefined();
+      expect(tab.querySourceColumns).toBeUndefined();
+      store.setActiveResultIndex(id, 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.queryAnalysis?.tableName).toBe("TEMP_IDS_B");
+      expect(tab.querySourceColumns).toEqual(["ID_B", "V_2", "__DBX_ROWID"]);
+      store.setActiveResultIndex(id, 0);
+      expect(tab.tableMeta).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(0);
+      pending.resolve({ editable: false, reason: "complex-source" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.queryAnalysis?.tableName).toBe("TEMP_IDS_A");
+      expect(tab.querySourceColumns).toEqual(["ID_A", "ID_B", "V_1", "__DBX_ROWID"]);
+    });
+
+    it("leaves aggregates, views and scripts with session or write effects alone", async () => {
+      const { store, id, tab, execute } = oracle();
+      const rest = "SELECT COUNT(*) AS CNT FROM TEMP_IDS_B; SELECT * FROM REPORT";
+      execute.mockResolvedValueOnce([aRows(), rows(["CNT"], 1), rows(["ID_B", "V_2"], 2)]);
+      await store.executeTabSql(id, `${a}; ${rest}`);
+      expect(execute.mock.calls[0]?.[2]).toBe(`${a.replace("SELECT *", `SELECT T.*, ${rowId}`)}; ${rest}`);
+      for (const index of [1, 2]) {
+        store.setActiveResultIndex(id, index);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(tab.queryAnalysis).toBeUndefined();
+        expect(tab.result?.hidden_column_indexes).toBeUndefined();
+      }
+      for (const other of ["ALTER SESSION SET CURRENT_SCHEMA = OTHER", "DELETE FROM TEMP_IDS_B", `${b} FOR UPDATE`]) {
+        const script = `${other}; ${a}`;
+        execute.mockResolvedValueOnce([emptyResult(), rows(["ID_A", "ID_B", "V_1"], 1)]);
+        await store.executeTabSql(id, script);
+        expect(execute.mock.calls.at(-1)?.[2]).toBe(script);
+      }
+    });
+
+    it("keeps a manual batch in its transaction and classifies the original SQL", async () => {
+      const { store, id, tab, execute } = oracle();
+      tab.autoCommit = false;
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([aRows(), bRows()].map((result) => ({ ...result, manual_transaction_proven_read_only: true })));
+      await store.executeTabSql(id, batch);
+      expect(execute).not.toHaveBeenCalled();
+      expect(api.executeInManualTransaction).toHaveBeenCalledTimes(1);
+      const call = vi.mocked(api.executeInManualTransaction).mock.calls[0]!;
+      expect(call[0]).toBe("txn");
+      expect(call[1]).toBe(batch.replaceAll("SELECT *", `SELECT T.*, ${rowId}`));
+      expect(call[8]).toBe(batch);
+      expect(tab.txnPossiblyDirty).toBeFalsy();
+    });
+
+    it("uses a single preflight budget and never dispatches late rewrites", async () => {
+      const { store, id, execute } = oracle();
+      const pending = deferred<Awaited<ReturnType<typeof api.getColumns>>>();
+      vi.mocked(api.getColumns).mockReturnValue(pending.promise);
+      execute.mockResolvedValueOnce([rows(["ID_A", "ID_B", "V_1"], 0), rows(["ID_B", "V_2"], 1)]);
+      const request = store.executeTabSql(id, batch);
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0]?.[2]).toBe(batch);
+      pending.resolve([]);
+      await request;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects partial unindexed responses and ambiguous locator labels", async () => {
+      const { store, id, tab, execute } = oracle();
+      execute.mockResolvedValueOnce([rows(bRows().columns)]);
+      await store.executeTabSql(id, batch);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.result?.sourceStatementAmbiguous).toBe(true);
+      expect(tab.queryAnalysis).toBeUndefined();
+      execute.mockResolvedValueOnce([rows([...aRows().columns, "__DBX_PK_0"], 0), rows(["ID_B", "V_2"], 1)]);
+      await store.executeTabSql(id, batch);
+      for (const index of [0, 1]) {
+        store.setActiveResultIndex(id, index);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(tab.queryAnalysis).toBeUndefined();
+        expect(tab.result?.hidden_column_indexes).toBeUndefined();
+      }
+    });
+  });
+
   async function parallelReads(explicit = false, dialect: "mysql" | "oracle" | "hive" = "mysql") {
     vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
     vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
@@ -120,6 +452,51 @@ describe("query execution ownership", () => {
     expect(tab.resultColumnComments).toEqual(["业务标识", "店铺编号", undefined]);
     expect(tab.resultColumnTypeLabels).toEqual(["TEXT", "BIGINT", undefined]);
     expect(tab.queryDisplaySourceColumns?.map((ref) => ref?.sourceColumn)).toEqual(["bizkey", "shop_id", undefined]);
+  });
+
+  it.each(["", " GROUP BY a.id, b.name"])("shows qualified columns while the other table's metadata is pending%s", async (group) => {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    const column = { is_nullable: false, is_primary_key: false, column_default: null, extra: null };
+    const slow = deferred<Awaited<ReturnType<typeof api.getColumns>>>();
+    vi.mocked(api.getColumns).mockImplementation(async (_connection, _db, _schema, table) => (table === "orders" ? slow.promise : [{ ...column, name: "name", data_type: "TEXT", comment: "customer name" }]));
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["id", "name"], rows: [[1, "test"]] }]);
+    await store.executeCurrentSql("SELECT a.id, b.name FROM orders a JOIN customers b ON a.id=b.id" + group, { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultColumnComments).toEqual([undefined, "customer name"]);
+    expect(tab.resultColumnTypeLabels).toEqual([undefined, "TEXT"]);
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(api.listIndexes).not.toHaveBeenCalled();
+
+    slow.resolve([{ ...column, name: "id", data_type: "INT", comment: "order id" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultColumnComments).toEqual(["order id", "customer name"]);
+  });
+
+  it.each(["", " GROUP BY a.id, b.name"])("ignores a late qualified source after another JOIN source fails%s", async (group) => {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    const failed = deferred<Awaited<ReturnType<typeof api.getColumns>>>();
+    const slow = deferred<Awaited<ReturnType<typeof api.getColumns>>>();
+    vi.mocked(api.getColumns).mockImplementation(async (_connection, _db, _schema, table) => (table === "orders" ? failed.promise : slow.promise));
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["id", "name"], rows: [[1, "test"]] }]);
+    await store.executeCurrentSql("SELECT a.id, b.name FROM orders a JOIN customers b ON a.id=b.id" + group, { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(api.getColumns).mock.calls.map((args) => args[3])).toEqual(expect.arrayContaining(["orders", "customers"]));
+    failed.reject(new Error("unavailable source"));
+    await vi.advanceTimersByTimeAsync(0);
+    const comments = tab.resultColumnComments;
+    const labels = tab.resultColumnTypeLabels;
+    slow.resolve([{ is_nullable: false, is_primary_key: false, column_default: null, extra: null, name: "name", data_type: "TEXT", comment: "late customer" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultColumnComments).toBe(comments);
+    expect(tab.resultColumnTypeLabels).toBe(labels);
+    expect(tab.resultColumnComments ?? []).not.toContain("late customer");
+    expect(api.listIndexes).not.toHaveBeenCalled();
   });
 
   async function startParallelMetadata() {
@@ -272,6 +649,40 @@ describe("query execution ownership", () => {
     expect(await store.setActiveResultRun(id, one.id)).toBe(true);
     expect(tab.result?.rows).toEqual([[1]]);
     expect(store.getExecutionTab(two.id)).toBeUndefined();
+  });
+
+  it.each([false, true])("keeps the output choice with its parallel run (explicit %s)", async (explicit) => {
+    const { store, id, tab } = setupSql();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
+    const a = deferred<ReturnType<typeof result>[]>();
+    const b = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+    const first = store.executeCurrentSql("SELECT 1 AS n", { tabId: id, openInNewResultTab: explicit, resultOutput: { statementCount: 1 } });
+    let second: ReturnType<typeof store.executeCurrentSql> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      tab.resultOutput!.selectedViewWhileRunning = "summary";
+      store.updateTabUiState(id, { activeOutputView: "summary" });
+      second = store.executeCurrentSql("SELECT 2 AS n", { tabId: id, openInNewResultTab: true, resultOutput: { statementCount: 1 } });
+      await vi.advanceTimersByTimeAsync(0);
+      const [one, two] = resultRunItems(tab);
+      expect(two?.active).toBe(true);
+      expect(tab.resultOutput?.selectedViewWhileRunning).toBeUndefined();
+      expect(await store.setActiveResultRun(id, one!.id)).toBe(true);
+      expect(tab.resultOutput).toEqual({ statementCount: 1, selectedViewWhileRunning: "summary" });
+      expect(tab.uiState?.activeOutputView).toBe("summary");
+      b.resolve([result(2)]);
+      await second;
+      expect(tab.resultOutput?.selectedViewWhileRunning).toBe("summary");
+    } finally {
+      a.resolve([result(1)]);
+      b.resolve([result(2)]);
+      await Promise.all([first, second]);
+    }
+    expect(tab.resultOutput?.selectedViewWhileRunning).toBe("summary");
+    expect(tab.resultRuns?.map((run) => run.resultOutput?.selectedViewWhileRunning)).toEqual(["summary", undefined]);
   });
 
   it("evicts the inactive cancellation fallback once the original read has published", async () => {
@@ -859,6 +1270,146 @@ describe("query execution ownership", () => {
     expect(sent).toBeDefined();
     if (relkind === "f") expect(sent?.trim().replace(/;$/, "")).toBe(sql);
     else expect(sent).toContain("ctid");
+  });
+
+  function setupPostgresExternalTable(completion: boolean) {
+    clearTableMetadataCache();
+    const ctx = setupSql("postgres");
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.spyOn(useConnectionStore(), "lookupLocalCompletionTables").mockReturnValue(completion ? [{ schema: "demo", name: "ext_orders", type: "table" }] : []);
+    vi.mocked(api.getColumns).mockResolvedValue([{ name: "payload", data_type: "text", is_nullable: true, is_primary_key: false }]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.executeQuery).mockRejectedValue(new Error("permission denied"));
+    vi.mocked(api.listTables).mockResolvedValue([{ name: "ext_orders", table_type: "FOREIGN TABLE" }]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload"], rows: [["order"]] }]);
+    return { ...ctx, sql: "SELECT * FROM demo.ext_orders LIMIT 2" };
+  }
+
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+    [false, true],
+  ])("keeps a PostgreSQL foreign SELECT read-only (completion: %s, relkind available: %s)", async (completion, probed) => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(completion);
+    if (probed) vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[null, "f"]] });
+
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.executeMulti).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+    expect(api.listTables).toHaveBeenCalledTimes(probed ? 0 : 1);
+    if (!probed) expect(api.listTables).toHaveBeenCalledWith("original", "db", "demo", "ext_orders");
+    expect(tab.queryEditabilityReason).toBe("no-primary-key");
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+  });
+
+  it("keeps a confirmed foreign type on refresh even after the completion cache warms", async () => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(false);
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+
+    vi.mocked(useConnectionStore().lookupLocalCompletionTables).mockReturnValue([{ schema: "demo", name: "ext_orders", type: "table", tableType: "TABLE" }]);
+    vi.mocked(api.listTables).mockClear();
+    vi.mocked(api.executeQuery).mockClear();
+    await store.executeTabSql(id, sql, { refreshActiveResultRun: true, publicationOrigin: "refresh" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.mocked(api.executeMulti).mock.calls[1]?.[2].trim().replace(/;$/, "")).toBe(sql);
+    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(api.listTables).not.toHaveBeenCalled();
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+    expect(tab.queryEditabilityReason).toBe("no-primary-key");
+  });
+
+  it("reclassifies a replaced PostgreSQL foreign table after metadata invalidation", async () => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(true);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[null, "f"]] });
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+
+    clearTableMetadataCache();
+    vi.mocked(useConnectionStore().lookupLocalCompletionTables).mockReturnValue([{ schema: "demo", name: "ext_orders", type: "table", tableType: "FOREIGN TABLE" }]);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [["heap", "r"]] });
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload", "__DBX_PK_0"], rows: [["order", "42:(0,1):7"]] }]);
+    await store.executeTabSql(id, sql, { refreshActiveResultRun: true, publicationOrigin: "refresh" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.executeQuery).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.executeMulti).mock.calls[1]?.[2]).toContain("ctid");
+    expect(tab.tableMeta?.tableType).toBe("BASE TABLE");
+    expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+  });
+
+  it.each(["empty", "error"])("checks the exact relation after an %s PostgreSQL probe result", async (result) => {
+    const { store, id, sql } = setupPostgresExternalTable(true);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), execution_error: result === "error", rows: result === "error" ? [["heap", "r"]] : [] });
+    await store.executeTabSql(id, sql);
+    expect(api.listTables).toHaveBeenCalledWith("original", "db", "demo", "ext_orders");
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+  });
+
+  it("retries the original filtered SELECT once when TimescaleDB rejects the hidden locator", async ({ onTestFinished }) => {
+    onTestFinished(resetRowIdLocatorStateForTests);
+    const { store, id, tab } = setupPostgresExternalTable(true);
+    const sql = "SELECT * FROM demo.ext_orders WHERE payload = 'order' LIMIT 2";
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [["heap", "r"]] });
+    vi.mocked(api.executeMulti).mockRejectedValueOnce(new Error("ERROR: transparent decompression only supports tableoid system column"));
+
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const calls = vi.mocked(api.executeMulti).mock.calls;
+    expect(calls[0]?.[2]).toContain("ctid");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.[2].trim().replace(/;$/, "")).toBe(sql);
+    expect(tab.result?.rows).toEqual([["order"]]);
+    expect(tab.tableMeta?.primaryKeys).toEqual([]);
+  });
+
+  it("does not restore a locator for a confirmed PostgreSQL non-heap table", async () => {
+    const { store, id, sql } = setupPostgresExternalTable(true);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [["polar_duckdb", "r"]] });
+    await store.executeTabSql(id, sql);
+    expect(api.listTables).not.toHaveBeenCalled();
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+  });
+
+  it.each(["denied", "ambiguous", "generic", "unqualified", "timeout"])("does not guess a PostgreSQL base table when lookup is %s", async (failure) => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(true);
+    const table = { name: "ext_orders", table_type: "BASE TABLE" };
+    if (failure === "denied") vi.mocked(api.listTables).mockRejectedValue(new Error("permission denied"));
+    if (failure === "ambiguous") vi.mocked(api.listTables).mockResolvedValue([table, table]);
+    if (failure === "generic") vi.mocked(api.listTables).mockResolvedValue([{ ...table, table_type: "TABLE" }]);
+    if (failure === "unqualified") vi.mocked(api.listTables).mockResolvedValue([table]);
+    if (failure === "timeout") vi.mocked(api.listTables).mockReturnValue(deferred<(typeof table)[]>().promise);
+    const query = failure === "unqualified" ? sql.replace("demo.", "") : sql;
+    const run = store.executeTabSql(id, query);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(api.listTables).toHaveBeenCalledTimes(failure === "unqualified" ? 0 : 1);
+    await run;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(query);
+    expect(tab.queryEditabilityReason).toBe("no-primary-key");
+    expect(tab.queryAnalysis).toBeUndefined();
+  });
+
+  it.each(["r", "p", "fallback"])("keeps a confirmed keyless PostgreSQL table editable via %s", async (kind) => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(true);
+    if (kind !== "fallback") vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[kind === "r" ? "heap" : null, kind]] });
+    vi.mocked(api.listTables).mockResolvedValue([{ name: "ext_orders", table_type: "BASE TABLE" }]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload", "__DBX_PK_0"], rows: [["order", "42:(0,1):7"]] }]);
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toContain(`tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_PK_0"`);
+    expect(api.listTables).toHaveBeenCalledTimes(kind === "fallback" ? 1 : 0);
+    expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+    expect(tab.queryAnalysis).toBeDefined();
   });
 
   it.each([true, false])("keeps a manual MySQL EXECUTE active until its database response (cancel accepted: %s)", async (accepted) => {
@@ -1545,6 +2096,33 @@ describe("query execution ownership", () => {
     expect(exported?.rows).toEqual([[1]]);
     expect(begin).not.toHaveBeenCalled();
     expect(api.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("collects a large export page and its tail without expanding rows into call arguments", async () => {
+    const { store, id, tab } = setupSql("postgres");
+    const sql = "SELECT id FROM export_rows ORDER BY id";
+    const size = 500_000;
+    tab.sql = sql;
+    tab.lastExecutedSql = sql;
+    tab.result = { ...emptyResult(), columns: ["id"], rows: [[0]], has_more: true, sourceStatementSql: sql, query_base_sql: sql };
+    tab.results = [tab.result];
+    tab.resultPageLimit = size;
+    vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ pagination }) => ({
+      sqlToExecute: `${sql} LIMIT ${pagination.limit} OFFSET ${pagination.offset}`,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: false,
+    }));
+    vi.mocked(api.executeMulti)
+      .mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: Array.from({ length: size }, (_, index) => [index]) }])
+      .mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: [[size]] }]);
+
+    const exported = await store.fetchTabResultForExport(id, undefined, true);
+
+    expect(exported?.rows).toHaveLength(size + 1);
+    expect(exported?.rows[0]).toEqual([0]);
+    expect(exported?.rows.slice(-2)).toEqual([[size - 1], [size]]);
+    expect(api.executeMulti).toHaveBeenCalledTimes(2);
   });
 
   it.each([

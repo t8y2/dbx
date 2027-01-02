@@ -858,46 +858,84 @@ function decodeXmlAttribute(value: string): string {
   return value.replace(/&(?:lt|gt|amp|quot|apos);/g, (entity) => ({ "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&apos;": "'" })[entity] ?? entity);
 }
 
+function skipXmlSqlLiteral(sql: string, i: number, databaseType?: DatabaseType): number {
+  const ch = sql[i];
+  if (ch === "'" || ch === '"' || ch === "`") return skipQuoted(sql, i, ch, databaseType);
+  if (ch === "[") return skipBracketIdentifier(sql, i, databaseType);
+  if (sql.startsWith("--", i)) return skipLine(sql, i + 2);
+  if (sql.startsWith("/*", i)) return skipBlockComment(sql, i + 2);
+  if (isHashLineComment(sql, i)) return skipLine(sql, i + 1);
+  if (ch === "$") {
+    const marker = readDollarQuoteMarker(sql, i);
+    if (marker) {
+      const end = sql.indexOf(marker, i + marker.length);
+      return end === -1 ? sql.length : end + marker.length;
+    }
+  }
+  return i;
+}
+
+/**
+ * Explicit “paste and restore” preview only. Show every conditional body
+ * without evaluating OGNL. Never apply this to execution or automatic paste.
+ */
+export function restoreMyBatisFragment(sql: string, databaseType?: DatabaseType): string {
+  if (!sql.includes("<")) return sql;
+  let depth = 0;
+  let cursor = 0;
+  let result = "";
+  for (let i = 0; i < sql.length;) {
+    const skipped = skipXmlSqlLiteral(sql, i, databaseType);
+    if (skipped !== i) {
+      i = skipped;
+      continue;
+    }
+    if (sql.startsWith("<![CDATA[", i)) {
+      const end = sql.indexOf("]]>", i + 9);
+      if (end < 0) return sql;
+      const body = sql.slice(i + 9, end);
+      // Do not turn arbitrary XML content into executable statements.
+      if (!/^\s*(?:<=?|>=?|<>|!=|<=>|=)\s*$/.test(body)) return sql;
+      result += sql.slice(cursor, i) + body;
+      cursor = i = end + 3;
+      continue;
+    }
+    if (sql[i] === "<") {
+      const tag = readXmlTagAt(sql, i, "if");
+      if (!tag && /^<\/?if(?:\s|>|$)/i.test(sql.slice(i, i + 5))) return sql;
+      if (tag) {
+        if (tag.closing) {
+          if (depth === 0 || sql.slice(i + 4, tag.end - 1).trim()) return sql;
+          depth--;
+        } else {
+          const attributes = parseXmlAttributes(sql.slice(i + 3, tag.end - (tag.empty ? 2 : 1)));
+          if (!attributes?.size) return sql;
+          if (!tag.empty) depth++;
+        }
+        result += sql.slice(cursor, i) + " ";
+        cursor = i = tag.end;
+        continue;
+      }
+    }
+    i++;
+  }
+  return depth === 0 && cursor ? result + sql.slice(cursor) : sql;
+}
+
 function findMatchingXmlTagClose(sql: string, start: number, tagName: string, databaseType?: DatabaseType): { start: number; end: number } | null {
   let depth = 1;
   let i = start;
 
   while (i < sql.length) {
-    const ch = sql[i];
-    const next = sql[i + 1];
-
-    if (ch === "'" || ch === '"' || ch === "`") {
-      i = skipQuoted(sql, i, ch, databaseType);
+    const skipped = skipXmlSqlLiteral(sql, i, databaseType);
+    if (skipped !== i) {
+      i = skipped;
       continue;
     }
-    if (ch === "[") {
-      i = skipBracketIdentifier(sql, i, databaseType);
-      continue;
-    }
-    if (ch === "-" && next === "-") {
-      i = skipLine(sql, i + 2);
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i = skipBlockComment(sql, i + 2);
-      continue;
-    }
-    if (isHashLineComment(sql, i)) {
-      i = skipLine(sql, i + 1);
-      continue;
-    }
-    if (ch === "$") {
-      const marker = readDollarQuoteMarker(sql, i);
-      if (marker) {
-        const end = sql.indexOf(marker, i + marker.length);
-        i = end === -1 ? sql.length : end + marker.length;
-        continue;
-      }
-    }
-    if (ch === "<") {
+    if (sql[i] === "<") {
       const tag = readXmlTagAt(sql, i, tagName);
       if (tag) {
-        depth += tag.closing ? -1 : 1;
+        if (!tag.empty) depth += tag.closing ? -1 : 1;
         if (depth === 0) return { start: i, end: tag.end };
         i = tag.end;
         continue;
@@ -908,14 +946,17 @@ function findMatchingXmlTagClose(sql: string, start: number, tagName: string, da
   return null;
 }
 
-function readXmlTagAt(sql: string, start: number, tagName: string): { closing: boolean; end: number } | null {
+function readXmlTagAt(sql: string, start: number, tagName: string): { closing: boolean; empty: boolean; end: number } | null {
   const closing = sql[start + 1] === "/";
   const nameStart = start + (closing ? 2 : 1);
   if (sql.slice(nameStart, nameStart + tagName.length).toLowerCase() !== tagName) return null;
   const boundary = sql[nameStart + tagName.length];
-  if (boundary !== ">" && !/\s/.test(boundary ?? "")) return null;
+  if (boundary !== ">" && boundary !== "/" && !/\s/.test(boundary ?? "")) return null;
   const tagEnd = findXmlTagEnd(sql, start);
-  return tagEnd === -1 ? null : { closing, end: tagEnd + 1 };
+  if (tagEnd === -1) return null;
+  const empty = !closing && sql[tagEnd - 1] === "/";
+  if (boundary === "/" && (!empty || tagEnd !== nameStart + tagName.length + 1)) return null;
+  return { closing, empty, end: tagEnd + 1 };
 }
 
 function isDuckDbCompactPrefixAliasSeparator(sql: string, index: number, databaseType?: DatabaseType): boolean {

@@ -47,19 +47,27 @@ pub struct DamengDumpRequest {
     pub table_exists_action: Option<String>,
 }
 
-/// A bounded trailing slice of a tool's output, for appending to a failure message.
+/// A trailing slice of at most `max_bytes` bytes, for appending to a failure message.
 ///
 /// The tool's own log is preferred when it exists, but a parameter error stops the run
 /// before the LOG file is written; the console capture then carries the only copy of the
 /// real reason. Either way the tail is what matters — dexp prints its cause last.
-pub fn diagnostic_tail(text: &str, max_chars: usize) -> String {
+pub fn diagnostic_tail(text: &str, max_bytes: usize) -> String {
     let trimmed = text.trim_end_matches(['\n', '\r']);
-    if trimmed.len() <= max_chars {
+    if trimmed.len() <= max_bytes {
         return trimmed.to_string();
     }
-    let floor = trimmed.len() - max_chars;
-    let start = floor + trimmed[floor..].find('\n').map_or(0, |i| i + 1);
-    trimmed[start..].to_string()
+    // The output budget is in bytes. A cut through a multibyte character
+    // must move forward to keep the diagnostic inside the same budget.
+    let mut floor = trimmed.len() - max_bytes;
+    while !trimmed.is_char_boundary(floor) {
+        floor += 1;
+    }
+    let tail = &trimmed[floor..];
+    if trimmed[..floor].ends_with('\n') {
+        return tail.to_string();
+    }
+    tail.split_once('\n').map_or(tail, |(_, rest)| rest).to_string()
 }
 
 /// The `USERID` token, always the first argument: `USERID=<user>/"<password>"@<host>:<port>`.
@@ -173,7 +181,7 @@ pub fn failure_message(outcome: &DamengDumpOutcome, exit_code: Option<i32>, text
         }
     }
 
-    let tail = diagnostic_tail(text, DIAGNOSTIC_TAIL_MAX_CHARS);
+    let tail = diagnostic_tail(text, DIAGNOSTIC_TAIL_MAX_BYTES);
     if !tail.is_empty() && !message.contains(&tail) {
         message.push_str("\n\n dexp/dimp output:\n");
         message.push_str(&tail);
@@ -184,7 +192,7 @@ pub fn failure_message(outcome: &DamengDumpOutcome, exit_code: Option<i32>, text
 
 /// How much of the tool's output to attach to a failure message. dexp is chatty on success
 /// and quiet on failure, so a small slice still carries the cause while keeping the UI sane.
-const DIAGNOSTIC_TAIL_MAX_CHARS: usize = 4000;
+const DIAGNOSTIC_TAIL_MAX_BYTES: usize = 4000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DamengDumpOutcome {
@@ -357,9 +365,23 @@ mod tests {
         assert_eq!(diagnostic_tail("a\nb", 0), "");
         let long = (0..100).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
         let tail = diagnostic_tail(&long, 20);
-        assert!(tail.len() <= 24, "bounded: {tail}");
+        assert!(tail.len() <= 20, "bounded: {tail}");
         assert!(tail.ends_with("line 99"), "keeps the cause: {tail}");
         assert!(tail.starts_with("line "), "cuts on a line boundary: {tail}");
+    }
+
+    #[test]
+    fn diagnostic_tail_handles_utf8_and_preserves_complete_lines() {
+        assert_eq!(diagnostic_tail("导入失败", 7), "失败");
+        assert_eq!(diagnostic_tail("表🌏", 3), "");
+        assert_eq!(diagnostic_tail("表🌏", 4), "🌏");
+        assert_eq!(diagnostic_tail("前\r\n甲\n乙\r\n", 7), "甲\n乙");
+        assert_eq!(diagnostic_tail("失败", 0), "");
+
+        let output = "表".repeat(1500) + "\n导入失败!\r\n";
+        let outcome = parse_dump_log("", DamengDumpKind::Import);
+        let message = failure_message(&outcome, Some(2), &output);
+        assert!(message.ends_with("导入失败!"));
     }
 
     #[test]

@@ -756,6 +756,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nullable_money_uses_the_declared_width_and_exact_decimal_value() {
+        for (width, column_type, wire, value) in [
+            (4, crate::ColumnType::Money4, &[4, 0, 0, 0, 128][..], i32::MIN as i128),
+            (8, crate::ColumnType::Money, &[8, 255, 255, 255, 127, 255, 255, 255, 255][..], i64::MAX as i128),
+            (8, crate::ColumnType::Money, &[8, 0, 0, 0, 128, 0, 0, 0, 0][..], i64::MIN as i128),
+        ] {
+            let type_info = TypeInfo::VarLenSized(VarLenContext::new(VarLenType::Money, width, None));
+            assert_eq!(crate::ColumnType::from(&type_info), column_type);
+            assert_eq!(
+                decode_wire(VarLenType::Money, width, None, wire).await.unwrap(),
+                ColumnData::Numeric(Some(Numeric::new_with_scale(value, 4))),
+            );
+            assert_eq!(decode_wire(VarLenType::Money, width, None, &[0]).await.unwrap(), ColumnData::Numeric(None),);
+        }
+    }
+
+    #[tokio::test]
     async fn nvarchar_replaces_lone_surrogates() {
         for payload in [[0x00, 0xd8], [0x00, 0xdc]] {
             let value = decode_wire(

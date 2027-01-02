@@ -127,7 +127,7 @@ pub async fn clear_foreign_key_linked_overwrite_targets(
         }
     }
 
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -139,7 +139,7 @@ pub async fn clear_foreign_key_linked_overwrite_targets(
     if is_opengauss_quote_target(state, &request.source_connection_id, &source_db_type).await {
         let source_pool_key =
             state.get_or_create_pool(&request.source_connection_id, Some(&request.source_database)).await?;
-        opengauss_pool_identifier_quote_for_transfer(
+        transfer_pool_identifier_quote(
             state,
             &request.source_connection_id,
             &source_pool_key,

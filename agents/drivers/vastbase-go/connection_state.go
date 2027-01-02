@@ -120,82 +120,89 @@ func sqlMayChangeSessionState(sqlText string) bool {
 }
 
 func sanitizeSessionStateSQL(sqlText string) string {
-	var sanitized strings.Builder
-	sanitized.Grow(len(sqlText))
+	return maskSQLText(sqlText, true)
+}
+
+// maskSQLText blanks comments and quotes while retaining the bytes that
+// separate SQL tokens. Session tracking keeps its permissive dialect rules.
+// Statement routing leaves ambiguous syntax visible or declines to classify it.
+func maskSQLText(sqlText string, sessionState bool) string {
+	var masked strings.Builder
+	masked.Grow(len(sqlText))
 	for index := 0; index < len(sqlText); {
+		end := index
 		switch {
-		case index+1 < len(sqlText) && sqlText[index] == '-' && sqlText[index+1] == '-':
-			index = sanitizeSQLLine(sqlText, &sanitized, index, index+2)
-		case sqlText[index] == '#':
-			index = sanitizeSQLLine(sqlText, &sanitized, index, index+1)
-		case index+1 < len(sqlText) && sqlText[index] == '/' && sqlText[index+1] == '*':
-			index = sanitizeSQLBlock(sqlText, &sanitized, index+2)
-		case sqlText[index] == '\'' || sqlText[index] == '"' || sqlText[index] == '`':
-			index = sanitizeSQLQuoted(sqlText, &sanitized, index, sqlText[index])
-		case sqlText[index] == '[':
-			index = sanitizeSQLQuoted(sqlText, &sanitized, index, ']')
-		case sqlText[index] == '$':
+		case strings.HasPrefix(sqlText[index:], "--"), sessionState && sqlText[index] == '#':
+			end = len(sqlText)
+			if newline := strings.IndexAny(sqlText[index:], "\r\n"); newline >= 0 {
+				end = index + newline
+			}
+		case strings.HasPrefix(sqlText[index:], "/*"):
+			end = len(sqlText)
+			body := sqlText[index+2:]
+			closing := strings.Index(body, "*/")
+			if !sessionState && (closing < 0 || strings.Contains(body[:closing], "/*")) {
+				return ""
+			}
+			if closing >= 0 {
+				end = index + 2 + closing + 2
+			}
+		case sqlText[index] == '\'' || sqlText[index] == '"' || sqlText[index] == '`' || sessionState && sqlText[index] == '[':
+			closing := sqlText[index]
+			if closing == '[' {
+				closing = ']'
+			}
+			end = sqlQuotedEnd(sqlText, index, closing, true)
+			// A backslash adjacent to a quote can change the token boundary
+			// depending on the server's compatibility and string settings.
+			if !sessionState && (end < 0 || end != sqlQuotedEnd(sqlText, index, closing, false)) {
+				return ""
+			}
+			if end < 0 {
+				end = len(sqlText)
+			}
+		case sqlText[index] == '$' && (sessionState || index == 0 || !sqlIdentifierByte(sqlText[index-1])):
 			delimiter := sqlDollarQuoteDelimiter(sqlText, index)
-			if delimiter == "" {
-				sanitized.WriteByte(sqlText[index])
-				index++
-				continue
+			if delimiter != "" {
+				body := index + len(delimiter)
+				if closing := strings.Index(sqlText[body:], delimiter); closing >= 0 {
+					end = body + closing + len(delimiter)
+				} else if !sessionState {
+					return ""
+				}
 			}
-			closing := strings.Index(sqlText[index+len(delimiter):], delimiter)
-			if closing < 0 {
-				sanitized.WriteByte(sqlText[index])
-				index++
-				continue
-			}
-			end := index + len(delimiter) + closing + len(delimiter)
-			appendSanitizedSQL(sqlText, &sanitized, index, end)
-			index = end
-		default:
-			sanitized.WriteByte(sqlText[index])
-			index++
 		}
-	}
-	return sanitized.String()
-}
-
-func sanitizeSQLLine(sqlText string, sanitized *strings.Builder, start, index int) int {
-	for index < len(sqlText) && sqlText[index] != '\n' && sqlText[index] != '\r' {
-		index++
-	}
-	appendSanitizedSQL(sqlText, sanitized, start, index)
-	return index
-}
-
-func sanitizeSQLBlock(sqlText string, sanitized *strings.Builder, index int) int {
-	start := index - 2
-	closing := strings.Index(sqlText[index:], "*/")
-	end := len(sqlText)
-	if closing >= 0 {
-		end = index + closing + 2
-	}
-	appendSanitizedSQL(sqlText, sanitized, start, end)
-	return end
-}
-
-func sanitizeSQLQuoted(sqlText string, sanitized *strings.Builder, start int, closing byte) int {
-	index := start + 1
-	for index < len(sqlText) {
-		if sqlText[index] == closing {
-			if index+1 < len(sqlText) && sqlText[index+1] == closing {
-				index += 2
-				continue
-			}
+		if end == index {
+			masked.WriteByte(sqlText[index])
 			index++
-			break
-		}
-		if sqlText[index] == '\\' && index+1 < len(sqlText) {
-			index += 2
 			continue
 		}
-		index++
+		for ; index < end; index++ {
+			char := sqlText[index]
+			if char == '\n' || char == '\r' || sessionState && char == ';' {
+				masked.WriteByte(char)
+			} else {
+				masked.WriteByte(' ')
+			}
+		}
 	}
-	appendSanitizedSQL(sqlText, sanitized, start, index)
-	return index
+	return masked.String()
+}
+
+func sqlQuotedEnd(sqlText string, start int, closing byte, backslashEscapes bool) int {
+	for index := start + 1; index < len(sqlText); index++ {
+		if sqlText[index] == closing {
+			if index+1 < len(sqlText) && sqlText[index+1] == closing {
+				index++
+				continue
+			}
+			return index + 1
+		}
+		if backslashEscapes && sqlText[index] == '\\' {
+			index++
+		}
+	}
+	return -1
 }
 
 func sqlDollarQuoteDelimiter(sqlText string, start int) string {
@@ -209,14 +216,4 @@ func sqlDollarQuoteDelimiter(sqlText string, start int) string {
 		}
 	}
 	return ""
-}
-
-func appendSanitizedSQL(sqlText string, sanitized *strings.Builder, start, end int) {
-	for index := start; index < end; index++ {
-		if sqlText[index] == '\n' || sqlText[index] == '\r' || sqlText[index] == ';' {
-			sanitized.WriteByte(sqlText[index])
-		} else {
-			sanitized.WriteByte(' ')
-		}
-	}
 }

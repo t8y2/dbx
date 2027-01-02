@@ -11,6 +11,7 @@ public final class ConnectParams {
     private String username;
     private String password;
     private String url_params;
+    int connect_timeout_secs;
     private String connection_string;
     private boolean port_explicit;
     private boolean mysql_compat_mode;
@@ -239,6 +240,7 @@ public final class ConnectParams {
             && Objects.equals(username, that.username)
             && Objects.equals(password, that.password)
             && Objects.equals(url_params, that.url_params)
+            && connect_timeout_secs == that.connect_timeout_secs
             && Objects.equals(connection_string, that.connection_string)
             && port_explicit == that.port_explicit
             && mysql_compat_mode == that.mysql_compat_mode
@@ -257,7 +259,7 @@ public final class ConnectParams {
 
     @Override
     public int hashCode() {
-        return Objects.hash(host, port, database, username, password, url_params, connection_string,
+        return Objects.hash(host, port, database, username, password, url_params, connect_timeout_secs, connection_string,
             port_explicit, mysql_compat_mode, jdbc_driver_class, jdbc_driver_paths, ssl, ca_cert_path, client_cert_path, client_key_path, gbase_server, informix_server, sessionRole, driver_profile, getInit_batches());
     }
 

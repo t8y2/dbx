@@ -928,11 +928,22 @@ pub async fn get_table_ddl(
     object_type: Option<db::ObjectSourceKind>,
     catalog: Option<String>,
     include_postgres_access: Option<bool>,
+    interval_partition_snapshot_only: Option<bool>,
     portable: Option<bool>,
     exact_identity: Option<bool>,
     separate_indexes: Option<bool>,
     explicit_owner: Option<String>,
 ) -> Result<String, String> {
+    if interval_partition_snapshot_only.unwrap_or(false) {
+        return dbx_core::schema::get_opengauss_interval_partition_snapshot_core(
+            &state,
+            &connection_id,
+            &database,
+            &schema,
+            &table,
+        )
+        .await;
+    }
     let separate_indexes = separate_indexes.unwrap_or(false) && object_type.is_none();
     let result = if exact_identity.unwrap_or(false) {
         dbx_core::schema::exact_metadata::ddl(

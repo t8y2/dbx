@@ -1,9 +1,17 @@
 use chrono::Utc;
-use std::{fs::OpenOptions, path::Path, sync::Arc, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use std::{
+    fs::OpenOptions,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    sync::{watch, Mutex},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
-use super::{models::*, BackupService};
+use super::{models::*, service::PARTIAL_SUFFIX, BackupService};
 use crate::{
     connection::AppState,
     database_export::{self, DatabaseExportOutputCompression, DatabaseExportRequest, ExportStatus},
@@ -136,6 +144,9 @@ impl BackupService {
             cancellation.cancel();
         }
         let (progress, receiver) = watch::channel(job.run.clone());
+        // A periodic snapshot must not overwrite a newer file publication record.
+        let progress_write = Arc::new(Mutex::new(()));
+        let worker_progress_write = progress_write.clone();
         let service = self.clone();
         let worker_state = state.clone();
         let worker_cancel = cancellation.clone();
@@ -144,7 +155,7 @@ impl BackupService {
         let runtime = tokio::runtime::Handle::current();
         // SQL formatting and compression perform synchronous writes; keep them off async worker threads.
         let mut export = tokio::task::spawn_blocking(move || {
-            runtime.block_on(service.execute(job, worker_state, worker_cancel, progress))
+            runtime.block_on(service.execute(job, worker_state, worker_cancel, progress, &worker_progress_write))
         });
         let mut run = loop {
             tokio::select! {
@@ -158,6 +169,7 @@ impl BackupService {
                         database_export::set_export_cancelled(&run_id).await;
                     }
                     if let Err(error) = self.update_heartbeat_if_due(worker).await { log::error!("[database-backup] heartbeat failed: {error}"); cancellation.cancel(); }
+                    let _write = progress_write.lock().await;
                     let latest = receiver.borrow().clone();
                     if let Err(error) = self.store.progress(latest).await { log::error!("[database-backup] progress persistence failed: {error}"); cancellation.cancel(); }
                 }
@@ -200,8 +212,9 @@ impl BackupService {
         state: Arc<AppState>,
         stop: CancellationToken,
         progress: watch::Sender<BackupRun>,
+        progress_write: &Mutex<()>,
     ) -> BackupRun {
-        let result = self.export_job(&mut job, &state, &stop, &progress).await;
+        let result = self.export_job(&mut job, &state, &stop, &progress, progress_write).await;
         job.run.status = if stop.is_cancelled() {
             "cancelled"
         } else if result.is_ok() {
@@ -223,6 +236,7 @@ impl BackupService {
         state: &Arc<AppState>,
         stop: &CancellationToken,
         progress: &watch::Sender<BackupRun>,
+        progress_write: &Mutex<()>,
     ) -> Result<(), String> {
         check_cancel(stop)?;
         job.config.validate()?;
@@ -399,8 +413,12 @@ impl BackupService {
                     };
                     let path = output.join(format!("{name}.{extension}"));
                     check_output_ancestors(&path, Path::new(&job.config.destination_directory))?;
-                    if path.try_exists().map_err(|e| e.to_string())? {
-                        return Err(format!("Backup file already exists: {}", path.display()));
+                    // A file under its final name is a whole backup, even after a crash or a power cut.
+                    let partial = partial_path(&path);
+                    for taken in [&path, &partial] {
+                        if taken.try_exists().map_err(|e| e.to_string())? {
+                            return Err(format!("Backup file already exists: {}", taken.display()));
+                        }
                     }
                     if job.run.files.iter().any(|f| Path::new(&f.file_path) == path) {
                         return Err("Backup filename template produced duplicate paths".into());
@@ -409,12 +427,15 @@ impl BackupService {
                         database: database.clone(),
                         schema: schema_name.clone(),
                         display_name: stem,
-                        file_path: path.to_string_lossy().into_owned(),
+                        file_path: partial.to_string_lossy().into_owned(),
                         owned: false,
                     };
                     job.run.files.push(file.clone());
-                    self.store.progress(job.run.clone()).await?;
-                    progress.send_replace(job.run.clone());
+                    {
+                        let _write = progress_write.lock().await;
+                        progress.send_replace(job.run.clone());
+                        self.store.progress(job.run.clone()).await?;
+                    }
                     let request = DatabaseExportRequest {
                         export_id: job.run.id.clone(),
                         connection_id: job.config.connection_id.clone(),
@@ -430,7 +451,7 @@ impl BackupService {
                         include_create_database: false,
                         drop_table_if_exists: job.config.drop_table_if_exists,
                         omit_auto_increment: false,
-                        omit_database_qualifier: false,
+                        omit_database_qualifier: true,
                         preserve_original_language: false,
                         fail_on_error: true,
                         prevent_overwrite: true,
@@ -453,7 +474,7 @@ impl BackupService {
                     let terminal_cancelled = std::sync::atomic::AtomicBool::new(false);
                     let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let result = database_export::track_backup_destination(
-                        path,
+                        partial.clone(),
                         created.clone(),
                         database_export::export_database_sql_core(state, &request, |event| {
                             if matches!(event.status, ExportStatus::Cancelled) {
@@ -479,7 +500,8 @@ impl BackupService {
                         }),
                     )
                     .await;
-                    if created.load(std::sync::atomic::Ordering::Relaxed) {
+                    let created = created.load(std::sync::atomic::Ordering::Relaxed);
+                    if created {
                         if let Some(file) = job.run.files.last_mut() {
                             file.owned = true;
                         }
@@ -492,7 +514,29 @@ impl BackupService {
                         stop.cancel();
                     }
                     check_cancel(stop)?;
+                    if !created {
+                        return Err("The export did not create its backup file".into());
+                    }
+
+                    let _write = progress_write.lock().await;
                     job.run.progress_percent = progress.borrow().progress_percent;
+                    let index = job.run.files.len() - 1;
+                    // Record both names before moving the file. Recovery can show either,
+                    // but cannot authorize deletion of an unconfirmed final file.
+                    job.run.files.push(BackupFile {
+                        file_path: path.to_string_lossy().into_owned(),
+                        owned: false,
+                        ..job.run.files[index].clone()
+                    });
+                    progress.send_replace(job.run.clone());
+                    self.store.progress(job.run.clone()).await?;
+                    let published = publish_backup_file(&partial, &path);
+                    let mut final_file = job.run.files.pop().expect("pending publication");
+                    published?;
+                    final_file.owned = true;
+                    job.run.files[index] = final_file;
+                    progress.send_replace(job.run.clone());
+                    self.store.progress(job.run.clone()).await?;
                 }
                 Ok::<_, String>(())
             }
@@ -506,6 +550,28 @@ impl BackupService {
         }
         Ok(())
     }
+}
+
+fn partial_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(PARTIAL_SUFFIX);
+    name.into()
+}
+
+/// Gives a complete file its final name, and never takes the place of another file.
+pub(super) fn publish_backup_file(partial: &Path, path: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Failed to complete backup file {}: {error}", path.display());
+    OpenOptions::new().write(true).open(partial).and_then(|file| file.sync_all()).map_err(failed)?;
+    let mut staged = tempfile::TempPath::try_from_path(partial).map_err(failed)?;
+    // Backup history owns cleanup of the partial file if publication fails.
+    staged.disable_cleanup(true);
+    staged.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("Backup file already exists: {}", path.display())
+        } else {
+            failed(error.error)
+        }
+    })
 }
 
 fn check_cancel(stop: &CancellationToken) -> Result<(), String> {

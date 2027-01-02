@@ -628,3 +628,80 @@ async fn live_mysql_database_export_refuses_a_destination_that_vanished_before_i
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// MySQL replaces an inserted `0` in an `AUTO_INCREMENT` column with a new id unless the
+/// session runs with `NO_AUTO_VALUE_ON_ZERO`, so a restored row 0 used to lose its children.
+#[tokio::test]
+#[ignore = "requires a disposable MySQL endpoint"]
+async fn live_mysql_database_export_restores_zero_auto_increment_ids() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let connection_id = format!("live-mysql-export-zero-id-{suffix}");
+    let database = format!("dbx_export_zero_{suffix}");
+    let dir = std::env::temp_dir().join(format!("dbx-live-mysql-export-zero-id-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
+
+    let test_result = async {
+        for sql in [
+            format!("CREATE DATABASE `{database}`"),
+            format!("CREATE TABLE `{database}`.`users` (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(20))"),
+            format!("INSERT INTO `{database}`.`users` VALUES (9, 'anonymous'), (1, 'ada'), (2, 'grace')"),
+            format!("UPDATE `{database}`.`users` SET id = 0 WHERE id = 9"),
+            format!("CREATE TABLE `{database}`.`posts` (id INT PRIMARY KEY AUTO_INCREMENT, user_id INT, FOREIGN KEY (user_id) REFERENCES users (id))"),
+            format!("INSERT INTO `{database}`.`posts` VALUES (1, 0), (2, 2)"),
+        ] {
+            execute_sql_statement(&state, &connection_id, "", &sql, None, None).await?;
+        }
+        let file_path = dir.join("export.sql");
+        let export_request: DatabaseExportRequest = serde_json::from_value(serde_json::json!({
+            "exportId": format!("live-mysql-export-zero-id-{suffix}"), "connectionId": connection_id,
+            "database": database, "schema": database, "filePath": file_path,
+            "includeStructure": true, "includeData": true, "includeObjects": true,
+            "includeCreateDatabase": true, "failOnError": true, "batchSize": 1000
+        }))
+        .unwrap();
+        export_database_sql_core(&state, &export_request, |_| {}).await?;
+        execute_sql_statement(&state, &connection_id, "", &format!("DROP DATABASE `{database}`"), None, None).await?;
+        let import_request = SqlFileRequest {
+            txn_session_id: None,
+            execution_id: format!("live-mysql-import-zero-id-{suffix}"),
+            connection_id: connection_id.clone(),
+            database: String::new(),
+            schema: None,
+            file_path: file_path.to_string_lossy().to_string(),
+            continue_on_error: false,
+            selected_tables: None,
+            part_cooldown_ms: 0,
+            skip_relational_constraints: false,
+            failure_log_enabled: true,
+            resolve_includes: false,
+            mysql_disable_autocommit: false,
+            encoding: Default::default(),
+        };
+        execute_sql_file_path(&state, &import_request, &file_path, CancellationToken::new(), std::time::Instant::now(), |_| {})
+            .await?;
+        execute_sql_statement(
+            &state,
+            &connection_id,
+            &database,
+            "SELECT CONCAT_WS(':', u.id, u.name, p.id) AS line FROM users u LEFT JOIN posts p ON p.user_id = u.id ORDER BY u.id",
+            None,
+            None,
+        )
+        .await
+    }
+    .await;
+    let cleanup =
+        execute_sql_statement(&state, &connection_id, "", &format!("DROP DATABASE `{database}`"), None, None).await;
+    std::fs::remove_dir_all(dir).unwrap();
+    let lines = test_result.unwrap().rows;
+    cleanup.unwrap();
+    assert_eq!(
+        lines,
+        [["0:anonymous:1"], ["1:ada"], ["2:grace:2"]]
+            .map(|row| row.map(|cell| serde_json::json!(cell)).to_vec())
+            .to_vec()
+    );
+}

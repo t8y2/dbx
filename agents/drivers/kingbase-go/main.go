@@ -257,7 +257,8 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		if err := decodeParams(params, &cp); err != nil {
 			return nil, false, err
 		}
-		return map[string]bool{"ok": true}, false, r.openSession(id, cp)
+		result, err := r.openSession(id, cp)
+		return result, false, err
 	case "close_session":
 		return map[string]bool{"ok": true}, false, r.closeSession(stringParam(params, "agentSessionId"))
 	case "validate_session":
@@ -283,7 +284,8 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 			return nil, false, err
 		}
 		_ = r.closeSession(legacyAgentSessionID)
-		return map[string]bool{"ok": true}, false, r.openSession(legacyAgentSessionID, cp)
+		result, err := r.openSession(legacyAgentSessionID, cp)
+		return result, false, err
 	case "disconnect":
 		return map[string]bool{"ok": true}, false, r.closeSession(legacyAgentSessionID)
 	case "shutdown":
@@ -303,30 +305,30 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 	}
 }
 
-func (r *runtimeServer) openSession(id string, cp connectParams) error {
+func (r *runtimeServer) openSession(id string, cp connectParams) (map[string]any, error) {
 	r.mu.Lock()
 	if _, exists := r.sessions[id]; exists {
 		r.mu.Unlock()
-		return fmt.Errorf("agent session already exists: %s", id)
+		return nil, fmt.Errorf("agent session already exists: %s", id)
 	}
 	if len(r.sessions) >= maxAgentSessions {
 		r.mu.Unlock()
-		return fmt.Errorf("agent session limit reached: %d", maxAgentSessions)
+		return nil, fmt.Errorf("agent session limit reached: %d", maxAgentSessions)
 	}
 	r.mu.Unlock()
 
 	s := newServer()
 	if err := s.connect(cp); err != nil {
-		return err
+		return nil, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.sessions[id]; exists {
 		_ = s.disconnect()
-		return fmt.Errorf("agent session already exists: %s", id)
+		return nil, fmt.Errorf("agent session already exists: %s", id)
 	}
 	r.sessions[id] = &agentSession{server: s}
-	return nil
+	return s.connectedResult(), nil
 }
 
 func (r *runtimeServer) session(id string) (*agentSession, error) {
@@ -386,7 +388,10 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		if err := decodeParams(params, &cp); err != nil {
 			return nil, false, err
 		}
-		return map[string]bool{"ok": true}, false, s.connect(cp)
+		if err := s.connect(cp); err != nil {
+			return nil, false, err
+		}
+		return s.connectedResult(), false, nil
 	case "test_connection":
 		var cp connectParams
 		if err := decodeParams(params, &cp); err != nil {
@@ -479,6 +484,11 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 			return results, false, err
 		}
 		result, err := s.executeQuery(opts)
+		// Only signal a lost physical session to the internal sequence reader.
+		// Even a caller supplying this flag cannot make the agent replay SQL.
+		if err != nil && s.manualConn == nil && boolParam(params, "kingbaseSequenceMetadata") && isGokbProtocolDesync(err) {
+			err = &sequenceSessionLost{err}
+		}
 		return result, false, err
 	case "execute_query_page", "start_table_read":
 		var opts queryOptions
@@ -545,6 +555,14 @@ func (s *server) connect(cp connectParams) error {
 	s.constraintValidatedUnsupported = false
 	s.constraintStatusUnsupported = false
 	return nil
+}
+
+func (s *server) connectedResult() map[string]any {
+	return map[string]any{
+		"ok":                true,
+		"identifierQuote":   s.identifierQuote(),
+		"compatibilityMode": s.mode.compatibilityMode,
+	}
 }
 
 func (s *server) testConnection(cp connectParams) error {
@@ -819,17 +837,9 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	start := time.Now()
 	sqlText := trimStatementSQL(opts.SQL)
 	if isQuerySQL(sqlText) {
-		result, resultErr = s.executeReadQuery(opts, sqlText, start)
-		if resultErr != nil && s.manualConn == nil && isGokbProtocolDesync(resultErr) {
-			// gokb flags the physical connection as bad when Kingbase sends a
-			// response sequence it does not expect (`unexpected message 'C' in
-			// simple query execution`). database/sql will not hand that
-			// connection out again, and replaying an ordinary read on the
-			// replacement session is safe. This turns a one-off protocol
-			// desync into a harmless retry instead of a failed statement.
-			return s.executeReadQuery(opts, sqlText, start)
-		}
-		return result, resultErr
+		// Even SELECT can have side effects, and a late protocol error
+		// does not mean the server failed to execute the statement.
+		return s.executeReadQuery(opts, sqlText, start)
 	}
 	conn, ctx, cancel, err := s.operationConn(opts.Schema, opts.TimeoutSecs)
 	if err != nil {
@@ -921,19 +931,17 @@ func (s *server) executeReadResults(opts queryOptions, sqlText string, start tim
 	return results, nil
 }
 
-// isGokbProtocolDesync reports whether gokb aborted the connection because
-// Kingbase sent a response sequence it does not expect. The driver marks the
-// physical connection bad, so a read-only statement can be replayed safely on
-// a replacement session.
+// Paired with KINGBASE_SEQUENCE_SESSION_LOST in agent_pg_sequences.rs.
+// Do not infer a transport failure from arbitrary server error text.
+const kingbaseSequenceSessionLost = -32064
+
+type sequenceSessionLost struct{ error }
+
+func (err *sequenceSessionLost) Unwrap() error { return err.error }
+
 func isGokbProtocolDesync(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, driver.ErrBadConn) {
-		return true
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "unexpected message") && strings.Contains(message, "simple query execution")
+	var unexpected gokb.UnexpectedSimpleQueryMessage
+	return errors.Is(err, driver.ErrBadConn) || errors.As(err, &unexpected)
 }
 
 func (s *server) queryRows(sqlText string, schema string, timeoutSecs int) (*sql.Rows, *sql.Conn, context.CancelFunc, error) {
@@ -2316,7 +2324,12 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func errorResponse(id json.RawMessage, err error) response {
-	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: rpcErrorMessage(err)}}
+	code := -1
+	var lost *sequenceSessionLost
+	if errors.As(err, &lost) {
+		code = kingbaseSequenceSessionLost
+	}
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: rpcErrorMessage(err)}}
 }
 
 // rpcErrorMessage keeps the server-reported cursor position from Kingbase's

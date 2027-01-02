@@ -920,11 +920,7 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
-export function canEditKingbaseAutoIncrement(
-  column: EditableStructureColumn,
-  columns: readonly EditableStructureColumn[],
-  firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey),
-): boolean {
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: readonly EditableStructureColumn[], firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey)): boolean {
   if (column.extra.autoIncrement) return true;
   if (!column.isPrimaryKey || column.markedForDrop) return false;
   return (
@@ -1341,8 +1337,8 @@ function columnDataTypeForEditor(column: ColumnInfo, databaseType?: DatabaseType
 export function createColumnDrafts(columns: ColumnInfo[], databaseType?: DatabaseType): EditableStructureColumn[] {
   return columns.map((column, index) => {
     const defaultValue = columnDefaultForEditor(column, databaseType);
-    const enumValues = isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
-    const dataType = enumValues?.length ? mysqlEnumDataType(enumValues) : columnDataTypeForEditor(column, databaseType);
+    const enumValues = columnEnumValuesForMetadata(column, databaseType);
+    const dataType = columnDataTypeWithEnumValues(column, databaseType, enumValues);
     return {
       id: `existing:${column.name}`,
       name: column.name,
@@ -1360,6 +1356,113 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
       markedForDrop: false,
     };
   });
+}
+
+/**
+ * Effective column type for a metadata column, including MySQL enum literals.
+ * The object-browser advanced copy and the structure editor drafts share this
+ * value so both tabs describe the same table identically.
+ */
+export function columnDataTypeWithMetadata(column: ColumnInfo, databaseType?: DatabaseType): string {
+  return columnDataTypeWithEnumValues(column, databaseType, columnEnumValuesForMetadata(column, databaseType));
+}
+
+function columnEnumValuesForMetadata(column: ColumnInfo, databaseType: DatabaseType | undefined): string[] | undefined {
+  return isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
+}
+
+function columnDataTypeWithEnumValues(column: ColumnInfo, databaseType: DatabaseType | undefined, enumValues: string[] | undefined): string {
+  return enumValues?.length ? mysqlEnumDataType(enumValues) : columnDataTypeForEditor(column, databaseType);
+}
+
+const ARRAY_SUFFIX_PATTERN = /(?:\s*\[\s*\])+\s*$/;
+const LENGTH_PRECISION_PARAMS_PATTERN = /^(?:(?:\*|-?\d+)(?:\s*,\s*(?:\*|-?\d+))?|max)(?:\s+(?:BYTE|CHAR))?$/i;
+const QUESTDB_GEOHASH_PRECISION_PATTERN = /^\d+[bc]$/i;
+const INTERVAL_TYPE_PATTERN = /^interval(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+to\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:with|without)\s+time\s+zone)?(?:\s*\[\s*\])*$/i;
+
+/**
+ * Length/precision cell for advanced column info copy. Keeps the dialect's
+ * length unit and precision/scale: Oracle `VARCHAR2(30 BYTE)` → `30 BYTE`,
+ * `NUMBER(10,2)` → `10,2`; types without length/precision parameters return an
+ * empty string. Oracle interval precision keeps both endpoints
+ * (`INTERVAL DAY(2) TO SECOND(6)` → `2,6`), PostgreSQL array columns keep
+ * their explicit typmod precision (`timestamp(3) with time zone[]` → `3`)
+ * even though array length editing is disabled, and enum/set member lists are
+ * never reported as lengths. Parameters that are not pure length/precision
+ * values (nested type declarations, geometry subtypes, enum members, SQL
+ * fragments) are rejected instead of being exported.
+ *
+ * `rawDataType` must be the effective type string for the tab
+ * (metadata-enriched via `columnDataTypeWithMetadata`, or a draft's
+ * `dataType`), not a bare base name without its length metadata. For metadata
+ * columns prefer `columnLengthPrecisionForColumn()`, which accepts the
+ * `ColumnInfo` directly.
+ */
+export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefined, rawDataType: string): string {
+  const intervalPrecision = intervalLengthPrecisionForCopy(rawDataType);
+  if (intervalPrecision !== undefined) return intervalPrecision;
+  let dataType = rawDataType.trim();
+  let parsed = splitDataTypeForDatabase(databaseType, dataType);
+  if (databaseType === "clickhouse") {
+    // These wrappers preserve the scalar's parameters. Containers keep their own type.
+    while (parsed.params && dataType.endsWith(")") && /^(?:nullable|lowcardinality)$/i.test(parsed.baseType)) {
+      dataType = parsed.params;
+      parsed = splitDataType(parsed.params);
+    }
+  }
+  const parsedBaseType = parsed.baseType.trim().replace(/\s+/g, " ").toLowerCase();
+  const hasArraySuffix = ARRAY_SUFFIX_PATTERN.test(dataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType);
+  const baseType = (hasArraySuffix ? parsedBaseType.replace(ARRAY_SUFFIX_PATTERN, "").trim() : parsedBaseType).trim();
+  // enum/set parentheses hold member lists, not lengths. Keep this explicit
+  // even for MySQL-compatible profiles that isDataTypeLengthDisabled does not
+  // classify as length-disabled (for example gbase).
+  if (baseType === "enum" || baseType === "set") return "";
+  if (!parsed.params) return "";
+  const trimmedParams = parsed.params.trim();
+  if (databaseType === "clickhouse" && baseType === "datetime64") {
+    return /^(\d+)(?:\s*,|$)/.exec(trimmedParams)?.[1] ?? "";
+  }
+  if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, baseType)) return "";
+  if (isDataTypeLengthDisabled(databaseType, baseType)) return "";
+  if (hasArraySuffix) return normalizeDataTypeParams(databaseType, baseType, trimmedParams);
+  const combined = [dataTypeLengthInputValue(databaseType, dataType), dataTypeLengthUnitValue(databaseType, dataType)].filter(Boolean).join(" ");
+  return isCopyLengthPrecisionParams(combined, databaseType, baseType) ? combined : "";
+}
+
+function isCopyLengthPrecisionParams(value: string, databaseType: DatabaseType | undefined, baseType: string): boolean {
+  if (LENGTH_PRECISION_PARAMS_PATTERN.test(value)) return true;
+  return databaseType === "questdb" && baseType === "geohash" && QUESTDB_GEOHASH_PRECISION_PATTERN.test(value);
+}
+
+/**
+ * Metadata-column entry point for advanced copy. Enriches bare metadata types
+ * with length/enum information before extracting length/precision. It keeps
+ * the canonical metadata-enriched type rather than the display-normalized
+ * label so dialect mappings (for example GaussDB M) cannot drop parameters.
+ * MySQL enum literals produced here are handled by the shared enum/set guard
+ * inside `columnLengthPrecisionForCopy` (and gbase-like profiles likewise).
+ */
+export function columnLengthPrecisionForColumn(column: ColumnInfo, databaseType?: DatabaseType): string {
+  return columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(column, databaseType));
+}
+
+/**
+ * Return the interval's leading-field and fractional-second precisions.
+ * `undefined` means the declaration is not a recognized interval form, so the
+ * generic parser can still handle it; an empty string means a valid interval
+ * declaration without explicit precision. When only one endpoint is explicit
+ * (for example `INTERVAL DAY TO SECOND(6)` → `6` or `INTERVAL DAY(2) TO HOUR`
+ * → `2`) only that numeric precision is returned; when both are explicit the
+ * cell is `leading,fractional` (for example `2,6`).
+ */
+function intervalLengthPrecisionForCopy(rawDataType: string): string | undefined {
+  const trimmed = rawDataType.trim();
+  if (!/^interval\b/i.test(trimmed)) return undefined;
+  // Do not let the generic "first parenthesis to last parenthesis" parser turn
+  // `DAY(2) TO SECOND(6)` into a SQL fragment.
+  const match = trimmed.match(INTERVAL_TYPE_PATTERN);
+  if (!match) return undefined;
+  return [match[1], match[2], match[3]].filter(Boolean).join(",");
 }
 
 /**
@@ -1749,21 +1852,16 @@ export function splitDataType(raw: string): { baseType: string; params: string }
   return { baseType, params };
 }
 
-function splitPostgresTemporalDataType(raw: string): { baseType: string; params: string } | null {
-  // format_type() places the precision before the time-zone qualifier. Keep
-  // that qualifier in the base selector so editing only the precision cannot
-  // silently turn timestamptz into timestamp. The anchored built-in names
-  // deliberately exclude domains and schema-qualified custom types.
-  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)\s*\(([^()]*)\)(?:\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
+function parsePostgresTemporalDataType(raw: string, dbType: DatabaseType) {
+  // format_type() places precision before the qualifier. Match built-in type
+  // names only, so domains and schema-qualified custom types stay untouched.
+  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)(?:\s*\(([^()]*)\))?(?:\s+((?:WITH(?:\s+LOCAL)?|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
   if (!match) return null;
   const typeName = match[1]!;
   const qualifier = match[3]?.replace(/\s+/g, " ");
   if (qualifier && !/^(?:TIME|TIMESTAMP)$/i.test(typeName)) return null;
-  const arraySuffix = (match[4] ?? "").replace(/\s+/g, "");
-  return {
-    baseType: `${typeName}${qualifier ? ` ${qualifier}` : ""}${arraySuffix}`,
-    params: match[2]!.trim(),
-  };
+  if (qualifier?.toUpperCase() === "WITH LOCAL TIME ZONE" && (dbType !== "kingbase" || typeName.toUpperCase() !== "TIMESTAMP")) return null;
+  return { typeName, qualifier, params: match[2]?.trim(), arraySuffix: (match[4] ?? "").replace(/\s+/g, "") };
 }
 
 function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string): { baseType: string; params: string } {
@@ -1775,9 +1873,12 @@ function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string)
     const parsed = splitDuckdbScalarDataType(raw);
     if (parsed) return parsed;
   }
-  if (dbType === "postgres") {
-    const parsed = splitPostgresTemporalDataType(raw);
-    if (parsed) return parsed;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(raw, dbType);
+    if (parsed?.params !== undefined) {
+      const qualifier = parsed.qualifier ? ` ${parsed.qualifier}` : "";
+      return { baseType: `${parsed.typeName}${qualifier}${parsed.arraySuffix}`, params: parsed.params };
+    }
   }
   if (dbType === "xugu") {
     const match = raw.trim().match(/^(TIME|TIMESTAMP)\s*\(([^()]*)\)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1943,9 +2044,10 @@ function combineQualifiedTemporalType(baseType: string, params: string, dbType: 
     const match = baseType.trim().match(/^(TIMESTAMP)\s+WITHOUT\s+TIME\s+ZONE$/i);
     return match ? (params ? `${match[1]}(${params}) WITHOUT TIME ZONE` : baseType.trim()) : null;
   }
-  if (dbType === "postgres") {
-    const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE)$/i);
-    return match ? (params ? `${match[1]}(${params}) ${match[2]!.replace(/\s+/g, " ")}` : baseType.trim()) : null;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(baseType, dbType);
+    if (!parsed?.qualifier || parsed.arraySuffix || parsed.params !== undefined) return null;
+    return params ? `${parsed.typeName}(${params}) ${parsed.qualifier}` : baseType.trim();
   }
   if (dbType !== "xugu") return null;
   const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1981,7 +2083,7 @@ function isTemporalPrecisionType(dbType: DatabaseType | undefined, baseType: str
     case "vastbase":
     case "kingbase":
     case "redshift":
-      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized);
+      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized) || (dbType === "kingbase" && normalized === "timestamp with local time zone");
     case "sqlserver":
       return ["time", "datetime2", "datetimeoffset"].includes(normalized);
     case "oracle":

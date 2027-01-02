@@ -44,6 +44,13 @@ description: 安装 DBX、创建第一个连接，并了解桌面版、Docker �
 
     也可以从 [GitHub Releases](https://github.com/t8y2/dbx/releases) 下载 `.msi` 安装包。
 
+    手动安装 Windows 10/11 x64 版时，可在同一发布页按文件名后缀选择 EXE：
+
+    - `x64-setup.exe` 是标准安装包，适用于已有兼容 WebView2 或可联网安装运行时的机器。
+    - `x64-offline-setup.exe` 带 WebView2 离线安装程序，适用于无法联网且未确认运行时状态的机器。数据库驱动需单独准备。
+
+    首次离线安装后想换用标准包，先查看[内网升级条件与旧系统说明](/cn/docs/faq)。
+
   </Tab>
   <Tab value="Linux">
     使用 Flatpak 从 [FlatPark](https://flatpark.org/apps/com.dbxio.dbx/) 安装（适用于任意发行版）：

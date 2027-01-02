@@ -13,6 +13,8 @@
 export interface AiComposerScope {
   /** Persisted conversation on screen; `""` while the chat has no record yet. */
   conversationId: string;
+  /** Whether that conversation is in the saved list. A new chat gets its id before its record. */
+  saved: boolean;
   connectionId: string;
   /**
    * Namespace the run targets: the database, or the schema for engines whose
@@ -29,10 +31,14 @@ export interface AiComposerScope {
  * change on a database-scoped engine leaves `namespace` untouched, so the
  * selection survives it. A namespace change that the panel itself initiated
  * ("set as target") already contains the new target in `selection`, so it is
- * kept as-is — the remaining context databases must not be dropped.
+ * kept as-is — the remaining context databases must not be dropped. The same
+ * goes for a new chat that gets its id with its first question: it is still the
+ * chat the databases were selected for. Opening a saved chat instead resets.
  */
 export function resolveComposerDatabaseReset(previous: AiComposerScope, next: AiComposerScope, selection: readonly string[]): string[] | null {
-  if (previous.connectionId !== next.connectionId || previous.conversationId !== next.conversationId) {
+  const newChatGotItsId = !previous.conversationId && !next.saved;
+  const sameConversation = previous.conversationId === next.conversationId || newChatGotItsId;
+  if (previous.connectionId !== next.connectionId || !sameConversation) {
     return next.namespace ? [next.namespace] : [];
   }
   if (next.namespace === previous.namespace) return null;

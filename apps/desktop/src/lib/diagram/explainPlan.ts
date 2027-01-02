@@ -24,7 +24,7 @@ export interface ExplainPlanNode {
   children: ExplainPlanNode[];
 }
 
-export type ExplainPlanDatabaseType = "mysql" | "postgres" | "opengauss" | "dameng" | "questdb" | "doris" | "oracle" | "oceanbase-oracle" | "sqlserver" | "xugu" | "db2";
+export type ExplainPlanDatabaseType = "mysql" | "postgres" | "opengauss" | "dameng" | "questdb" | "doris" | "spark" | "oracle" | "oceanbase-oracle" | "sqlserver" | "xugu" | "db2";
 
 export interface ParsedExplainPlan {
   databaseType: ExplainPlanDatabaseType;
@@ -39,7 +39,7 @@ export function formatExplainPlanDetails(node: ExplainPlanNode | undefined, esti
   return node.estimatedTimeUs === undefined ? node.details : [`${estimatedTimeLabel}: ${node.estimatedTimeUs} µs`, ...node.details];
 }
 
-const SUPPORTED_EXPLAIN_TYPES = new Set<DatabaseType>(["mysql", "goldendb", "postgres", "opengauss", "dameng", "questdb", "doris", "oracle", "oceanbase-oracle", "sqlserver", "xugu", "db2"]);
+const SUPPORTED_EXPLAIN_TYPES = new Set<DatabaseType>(["mysql", "goldendb", "postgres", "opengauss", "dameng", "questdb", "doris", "spark", "oracle", "oceanbase-oracle", "sqlserver", "xugu", "db2"]);
 export function supportsExplainPlan(databaseType?: DatabaseType): databaseType is ExplainPlanDatabaseType | "goldendb" {
   return !!databaseType && supportsDatabaseFeature(databaseType, "sqlExplain") && SUPPORTED_EXPLAIN_TYPES.has(databaseType);
 }
@@ -61,8 +61,9 @@ export function parseExplainResult(databaseType: ExplainPlanDatabaseType, result
     return parseOpenGaussExplain(result);
   } else if (databaseType === "questdb") {
     return parseQuestdbExplain(result);
-  } else if (databaseType === "doris") {
-    return parseDorisExplain(result);
+  } else if (databaseType === "doris" || databaseType === "spark") {
+    if (databaseType === "spark" && isQueryExecutionErrorResult(result)) throw new Error(String(result.rows[0]?.[0] ?? "Spark EXPLAIN failed"));
+    return parseTextExplain(databaseType, result);
   } else if (databaseType === "sqlserver") {
     return parseSqlServerExplain(result);
   } else if (databaseType === "oceanbase-oracle") {
@@ -989,10 +990,14 @@ function parseQuestdbExplain(result: QueryResult): ParsedExplainPlan {
   return { databaseType: "questdb", raw: result, nodes };
 }
 
-// ── Doris explain parser ────────────────────────────────────────────
-function parseDorisExplain(result: QueryResult): ParsedExplainPlan {
+// ── Doris and Spark text plans ────────────────────────────────────────────
+function parseTextExplain(databaseType: "doris" | "spark", result: QueryResult): ParsedExplainPlan {
   const lines = result.rows.flatMap((row) => String(row[0] ?? "").split(/\r?\n/));
   const raw = lines.join("\n");
+  // Spark ExplainCommand returns planning failures as normal rows in the plan column.
+  if (databaseType === "spark" && lines.find((line) => line.trim())?.trim() === "Error occurred during query planning:") {
+    throw new Error(raw.trim());
+  }
   const nodes = lines
     .filter((line) => line.trim().length > 0)
     .map((line, index): ExplainPlanNode => {
@@ -1009,7 +1014,7 @@ function parseDorisExplain(result: QueryResult): ParsedExplainPlan {
         children: [],
       };
     });
-  return { databaseType: "doris", raw, nodes };
+  return { databaseType, raw, nodes };
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────

@@ -82,3 +82,18 @@ describe("connectionHealth", () => {
     expect(reconnectFailureKind("ERROR 10400 (08004)")).toBe("transient");
   });
 });
+
+it("distinguishes SQL Server login rejection from database and transient failures", () => {
+  const error = (code: number) => new Error("SQL Server connection failed: 连接失败 (code: " + code + ", state: 1, class: 14)");
+  for (const code of [18452, 18456, 18470, 18486, 18487, 18488, 18489]) {
+    expect(reconnectFailureKind(error(code))).toBe("auth");
+  }
+  expect(reconnectFailureKind("SQL Server connection on routed address `[::1]:1433` failed: 拒绝访问 (code: 4060, state: 1, class: 11)")).toBe("database");
+  expect(reconnectFailureKind("Other connection on routed address `test:1433` failed: 拒绝访问 (code: 18456, state: 8, class: 14)")).toBe("transient");
+  expect(reconnectFailureKind("SQL Server connection on routed address `server:18456` failed: timeout")).toBe("transient");
+  expect(reconnectFailureKind(error(4060))).toBe("database");
+  expect(reconnectFailureKind(error(184560))).toBe("transient");
+  expect(reconnectFailureKind(error(1205))).toBe("transient");
+  expect(reconnectFailureKind("SQL Server connection failed: timeout on port 18456")).toBe("transient");
+  expect(reconnectFailureKind("Another driver failed (code: 18456, state: 8, class: 14)")).toBe("transient");
+});

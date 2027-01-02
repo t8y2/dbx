@@ -1928,6 +1928,30 @@ func TestBuildDSNUsesConnectionStringWhenProvided(t *testing.T) {
 	}
 }
 
+func TestBuildDSNThinProgram(t *testing.T) {
+	for name, params := range map[string]connectParams{
+		"service":             {Host: "db.example.com", Database: "XE", Username: "u", Password: "p"},
+		"raw URL":             {ConnectionString: "oracle://u:p@db.example.com:1521/XE"},
+		"SID":                 {ConnectionString: "jdbc:oracle:thin:@db.example.com:1521:XE", Username: "u", Password: "p"},
+		"existing option":     {Host: "db.example.com", Database: "XE", Username: "u", Password: "p", URLParams: "program=DBX"},
+		"existing URL option": {ConnectionString: "oracle://u:p@db.example.com:1521/XE?program=DBX"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dsn := buildDSN(params)
+			config, err := configurations.ParseConfig(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.ProgramName != "DBX" {
+				t.Fatalf("Thin program = %q, want DBX", config.ProgramName)
+			}
+			if strings.Count(strings.ToUpper(dsn), "PROGRAM=") != 1 {
+				t.Fatal("expected exactly one program option")
+			}
+		})
+	}
+}
+
 func TestBuildDSNUsesStableDefaultPrefetchRows(t *testing.T) {
 	dsn := buildDSN(connectParams{
 		Host:     "db.example.com",

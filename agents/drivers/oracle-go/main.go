@@ -36,6 +36,9 @@ const defaultMaxRows = 1000
 // one page reduces round trips while reading subsequent pages without
 // buffering the much larger export limit.
 const oracleDefaultPrefetchRows = "256"
+
+// Without PROGRAM, go-ora reports the generic agent executable name at login.
+const oracleDefaultProgram = "DBX"
 const oracleCharsetZHS32GB18030 = 854
 const legacyAgentSessionID = "__legacy__"
 const maxAgentSessions = 256
@@ -1656,7 +1659,7 @@ func hasOracleLOBFetchOption(params connectParams) bool {
 	return err == nil && hasURLValueKey(values, "LOB FETCH")
 }
 
-func hasURLValueKey(values url.Values, target string) bool {
+func hasURLValueKey[V any](values map[string]V, target string) bool {
 	for key := range values {
 		if strings.EqualFold(strings.TrimSpace(key), target) {
 			return true
@@ -1908,14 +1911,14 @@ func buildDSN(params connectParams) string {
 			return connectionString
 		}
 		values := parsed.Query()
-		setOracleDefaultPrefetchRows(values)
+		setOracleThinDefaults(values)
 		setOracleDefaultConnectTimeoutValues(values, params.ConnectTimeoutSecs)
 		parsed.RawQuery = values.Encode()
 		return parsed.String()
 	}
 	username := params.Username
 	options := parseURLParams(params.URLParams)
-	setOracleDefaultPrefetchRowsMap(options)
+	setOracleThinDefaultsMap(options)
 	setOracleDefaultConnectTimeoutMap(options, params.ConnectTimeoutSecs)
 	if params.SysDBA {
 		options["AUTH TYPE"] = "SYSDBA"
@@ -1945,20 +1948,22 @@ func buildDSN(params connectParams) string {
 	return buildGoOraURL(params.Host, port, service, username, params.Password, options)
 }
 
-func setOracleDefaultPrefetchRows(values url.Values) {
-	if hasURLValueKey(values, "PREFETCH_ROWS") {
-		return
+func setOracleThinDefaults(values url.Values) {
+	if !hasURLValueKey(values, "PREFETCH_ROWS") {
+		values.Set("PREFETCH_ROWS", oracleDefaultPrefetchRows)
 	}
-	values.Set("PREFETCH_ROWS", oracleDefaultPrefetchRows)
+	if !hasURLValueKey(values, "PROGRAM") {
+		values.Set("PROGRAM", oracleDefaultProgram)
+	}
 }
 
-func setOracleDefaultPrefetchRowsMap(options map[string]string) {
-	for key := range options {
-		if strings.EqualFold(strings.TrimSpace(key), "PREFETCH_ROWS") {
-			return
-		}
+func setOracleThinDefaultsMap(options map[string]string) {
+	if !hasURLValueKey(options, "PREFETCH_ROWS") {
+		options["PREFETCH_ROWS"] = oracleDefaultPrefetchRows
 	}
-	options["PREFETCH_ROWS"] = oracleDefaultPrefetchRows
+	if !hasURLValueKey(options, "PROGRAM") {
+		options["PROGRAM"] = oracleDefaultProgram
+	}
 }
 
 // go-ora 的 Dialer 默认只给 60s 建连超时（configurations.ParseConfig），

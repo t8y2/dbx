@@ -3380,7 +3380,7 @@ const POSTGRES_EXPORT_TYPES_SQL: &str =
              JOIN pg_catalog.pg_collation c ON c.oid = t.typcollation \
              JOIN pg_catalog.pg_namespace cn ON cn.oid = c.collnamespace \
              WHERE b.oid = t.typbasetype AND b.typcollation <> t.typcollation), '') \
-        || COALESCE(' DEFAULT ' || pg_catalog.pg_get_expr(t.typdefaultbin, 0), '') \
+        || CASE WHEN t.typdefaultbin IS NULL THEN '' ELSE ' DEFAULT ' || pg_catalog.pg_get_expr(t.typdefaultbin, 0) END \
         || COALESCE((SELECT pg_catalog.string_agg(pg_catalog.format(' CONSTRAINT %I %s', k.conname, \
                pg_catalog.pg_get_constraintdef(k.oid)), '' ORDER BY k.conname) \
              FROM pg_catalog.pg_constraint k \
@@ -3451,6 +3451,9 @@ const POSTGRES_EXPORT_TYPE_FUNCTIONS_SQL: &str =
         WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e') \
      ORDER BY n.nspname, p.proname, p.oid";
 
+const POSTGRES_FUNCTIONDEF_IS_TEXT_SQL: &str = "SELECT p.prorettype = 'pg_catalog.text'::regtype \
+     FROM pg_catalog.pg_proc p WHERE p.oid = 'pg_catalog.pg_get_functiondef(oid)'::regprocedure";
+
 const POSTGRES_EXPORT_TYPE_SEQUENCES_SQL: &str = "SELECT 's' || c.oid::text, n.nspname, c.relname \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -3505,7 +3508,18 @@ async fn list_postgres_export_types(
     let (functions, sequences): (Vec<_>, Vec<_>) =
         needed.into_iter().filter(|key| !key.starts_with(['t', 'c'])).partition(|key| key.starts_with('f'));
     if !functions.is_empty() {
-        let rows = client.query(POSTGRES_EXPORT_TYPE_FUNCTIONS_SQL, &[&functions, &schemas]).await.map_err(pg_error)?;
+        let row = client.query_one(POSTGRES_FUNCTIONDEF_IS_TEXT_SQL, &[]).await.map_err(pg_error)?;
+        // openGauss and GaussDB return a record with the text in it.
+        let sql =
+            if row.get(0) {
+                Cow::Borrowed(POSTGRES_EXPORT_TYPE_FUNCTIONS_SQL)
+            } else {
+                Cow::Owned(POSTGRES_EXPORT_TYPE_FUNCTIONS_SQL.replace(
+                    "pg_catalog.pg_get_functiondef(p.oid)",
+                    "(pg_catalog.pg_get_functiondef(p.oid)).definition",
+                ))
+            };
+        let rows = client.query(&*sql, &[&functions, &schemas]).await.map_err(pg_error)?;
         for row in rows {
             let definition: String = row.try_get(3).map_err(|e| e.to_string())?;
             // The target keeps a function that it has already. The body may name a table that comes later.

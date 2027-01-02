@@ -113,6 +113,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
+import { quotePostgresIdentifier, quoteSqlString } from "@/lib/database/databaseUserAdmin";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
 import { useQueryStore } from "@/stores/queryStore";
@@ -2966,6 +2970,55 @@ async function editOracleConstraint(info: ConstraintInfo) {
   } catch (error) {
     if (identity === JSON.stringify(oracleConstraintTarget())) errorMessage.value = error instanceof Error ? error.message : String(error);
   }
+}
+
+const postgresConstraintTable = computed(() => {
+  const config = connection.value;
+  const schema = metadataSchema.value;
+  if (!config || !isNativePostgresProfile(config.db_type, config.driver_profile) || !props.database || !props.tableName || !schema || props.catalog || isSystemSchemaName("postgres", schema)) return undefined;
+  if (connectionIsEffectivelyReadOnly(config) || isPartitionedParent.value || isTablePartition.value) return undefined;
+  return `${quotePostgresIdentifier(schema)}.${quotePostgresIdentifier(props.tableName)}`;
+});
+
+const postgresCheckTarget = computed(() => {
+  const table = postgresConstraintTable.value;
+  if (!table || !connection.value || activeTab.value !== "constraints" || !triggerStructureActive.value || constraintsLoading.value || loading.value || !store.connectedIds.has(props.connectionId)) return undefined;
+  const checks = constraintsForTab.value.filter((info) => info.constraint_type === "CHECK");
+  if (!checks.length) return undefined;
+  return { table, connectionId: props.connectionId, database: props.database, revision: store.connectionStateRevision(props.connectionId), fingerprint: connectionConfigFingerprint(connection.value), maxRows: checks.length };
+});
+const localPostgresChecks = shallowRef<{ target: typeof postgresCheckTarget.value; names: Set<string> }>();
+watch(
+  postgresCheckTarget,
+  async (target, _, onCleanup) => {
+    localPostgresChecks.value = undefined;
+    if (!target) return;
+    let current = true;
+    onCleanup(() => (current = false));
+    // 本地定义与父表同名同条件的 CHECK 会合并，仍有继承来源时不能在子表删除。
+    const table = quoteSqlString(target.table.replaceAll("\\", "\\\\"));
+    const sql = `SELECT conname::text FROM pg_catalog.pg_constraint WHERE conrelid = E${table}::pg_catalog.regclass AND contype = 'c' AND conislocal AND coninhcount = 0`;
+    try {
+      const result = await api.executeQuery(target.connectionId, target.database, sql, undefined, undefined, { maxRows: target.maxRows });
+      if (!current || postgresCheckTarget.value !== target) return;
+      localPostgresChecks.value = { target, names: new Set(result.rows.flatMap(([name]) => (typeof name === "string" ? [name] : []))) };
+    } catch (error) {
+      if (current && postgresCheckTarget.value === target) toast(error instanceof Error ? error.message : String(error), 5000);
+    }
+  },
+  { immediate: true },
+);
+
+function canDraftPostgresConstraintDrop(info: ConstraintInfo) {
+  if (!postgresConstraintTable.value || !info.name) return false;
+  if (info.constraint_type === "CHECK") return !!localPostgresChecks.value && localPostgresChecks.value.target === postgresCheckTarget.value && localPostgresChecks.value.names.has(info.name);
+  return ["PRIMARY KEY", "UNIQUE", "EXCLUDE"].includes(info.constraint_type);
+}
+
+function draftPostgresConstraintDrop(info: ConstraintInfo) {
+  if (!canDraftPostgresConstraintDrop(info) || loading.value || saving.value || constraintsLoading.value || !constraintsForTab.value.includes(info)) return;
+  const sql = `ALTER TABLE ONLY ${postgresConstraintTable.value} DROP CONSTRAINT ${quotePostgresIdentifier(info.name)} RESTRICT;`;
+  queryStore.switchTab(createStructureSqlDraft(sql));
 }
 
 function deleteOracleConstraint(info: ConstraintInfo) {
@@ -7295,9 +7348,13 @@ function toggleDropIndex(index: EditableStructureIndex) {
   index.markedForDrop = !index.markedForDrop;
 }
 
+function isPostgresConstraintIndex(index: EditableStructureIndex) {
+  return !!index.original?.constraint_backed && isNativePostgresProfile(connection.value?.db_type, connection.value?.driver_profile);
+}
+
 function canEditIndexDraft(index: EditableStructureIndex): boolean {
   if (indexesLoading.value) return false;
-  if (schemaIndexDraftIsReadOnly(index)) return false;
+  if (schemaIndexDraftIsReadOnly(index) || isPostgresConstraintIndex(index)) return false;
   if (index.markedForDrop || index.isPrimary) return false;
   if (!index.original) return structureCapabilities.value.createIndex;
   return structureCapabilities.value.rebuildIndex && structureCapabilities.value.createIndex && structureCapabilities.value.dropIndex;
@@ -7396,7 +7453,7 @@ function canEditIndexComment(index: EditableStructureIndex): boolean {
 
 function canDropIndex(index: EditableStructureIndex): boolean {
   if (indexesLoading.value) return false;
-  if (schemaIndexDraftIsReadOnly(index)) return false;
+  if (schemaIndexDraftIsReadOnly(index) || (!index.markedForDrop && isPostgresConstraintIndex(index))) return false;
   return !!index.original && !index.isPrimary && structureCapabilities.value.dropIndex;
 }
 
@@ -7661,13 +7718,18 @@ const standaloneIndexPreview = computed(() => {
   return index;
 });
 
+function createStructureSqlDraft(sql: string) {
+  const tabId = queryStore.createTab(props.connectionId, props.database, undefined, "query", metadataSchema.value || undefined, undefined, props.catalog, { forceNew: true, activate: false, schemaQualifiesSql: true });
+  // Populate a blank tab so the moved SQL participates in unsaved-draft handling.
+  queryStore.updateSql(tabId, sql);
+  return tabId;
+}
+
 function moveIndexSqlToQueryEditor() {
   const index = standaloneIndexPreview.value;
   if (!index) return;
   const sql = previewSqlText.value;
-  const tabId = queryStore.createTab(props.connectionId, props.database, undefined, "query", metadataSchema.value || undefined, undefined, props.catalog, { forceNew: true, activate: false, schemaQualifiesSql: true });
-  // Populate a blank tab so the moved SQL participates in unsaved-draft handling.
-  queryStore.updateSql(tabId, sql);
+  const tabId = createStructureSqlDraft(sql);
   removeNewIndex(index);
   scheduleSqlPreviewRefresh();
   syncDraftToParent();
@@ -11209,6 +11271,7 @@ watch(
                   </td>
                   <td :class="structureLastCellClass">
                     <Badge v-if="index.isPrimary" variant="outline">{{ t("structureEditor.primary") }}</Badge>
+                    <Button v-else-if="isPostgresConstraintIndex(index) && !index.markedForDrop" variant="ghost" size="sm" :class="structureToolbarButtonClass" :data-postgres-index-constraint="index.name" @click="activeTab = 'constraints'">{{ t("structureEditor.constraints") }}</Button>
                     <Button v-else-if="index.original" variant="ghost" size="sm" :class="structureToolbarButtonClass" :disabled="!canDropIndex(index)" @click="toggleDropIndex(index)">
                       <Trash2 :class="structureIconClass" />
                       {{ index.markedForDrop ? t("structureEditor.restore") : t("structureEditor.drop") }}
@@ -11395,6 +11458,9 @@ watch(
                   <Badge variant="outline" class="shrink-0">{{ constraint.constraint_type }}</Badge>
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
+                  <Button v-if="canDraftPostgresConstraintDrop(constraint)" variant="ghost" size="sm" :disabled="loading || saving || constraintsLoading" :data-postgres-constraint-draft="constraint.name" @click="draftPostgresConstraintDrop(constraint)"
+                    >DROP CONSTRAINT · {{ t("contextMenu.openInSqlEditor") }}</Button
+                  >
                   <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
                     <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
                     <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>

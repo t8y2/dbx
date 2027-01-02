@@ -91,8 +91,6 @@ export const vacuumTableExecuting = ref(false);
 export const mysqlAutoIncrementValue = ref("1");
 export const mysqlAutoIncrementPreviewSql = ref("");
 export const mysqlAutoIncrementPreviewKey = ref("");
-export const dropObjectPreviewSql = ref("");
-export const showDropObjectConfirm = ref(false);
 export const dropTableChildObjectPreviewSql = ref("");
 export const batchDropPreviewSql = ref("");
 export const batchEmptyPreviewSql = ref("");
@@ -253,7 +251,6 @@ const openFlags = [
   showVacuumTableConfirm,
   showMysqlAutoIncrementConfirm,
   showBatchMysqlAutoIncrementConfirm,
-  showDropObjectConfirm,
   showRenameObjectDialog,
   showDuplicateDialog,
   showPasteDialog,

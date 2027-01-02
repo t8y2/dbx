@@ -95,25 +95,17 @@ describe("databaseObjectCapabilities", () => {
     expect(sidebarObjectKindsForDatabase("hbase")).toEqual(["TABLE"]);
   });
 
-  it("exposes materialized views for StarRocks only", () => {
-    // StarRocks has a dedicated MV listing/classification path in
-    // crates/dbx-driver-mysql/src/mysql.rs (`list_starrocks_tables` +
-    // `classify_starrocks_materialized_views`).
-    expect(sidebarObjectKindsForDatabase("starrocks")).toContain("MATERIALIZED_VIEW");
-
-    // Doris uses the generic SHOW TABLES listing path with no MV classifier,
-    // so advertising MV in the sidebar would have nothing to route to.
-    // Keep Doris on TABLE_VIEW_OBJECTS until a Doris-specific listing path
-    // lands.
-    expect(sidebarObjectKindsForDatabase("doris")).not.toContain("MATERIALIZED_VIEW");
-    expect(sidebarObjectKindsForDatabase("doris")).toEqual(expect.arrayContaining(["TABLE", "VIEW"]));
+  it("exposes materialized views for Doris and StarRocks", () => {
+    for (const dbType of ["doris", "starrocks"] as const) {
+      expect(sidebarObjectKindsForDatabase(dbType)).toEqual(["TABLE", "VIEW", "MATERIALIZED_VIEW"]);
+    }
   });
 
   it("exposes triggers only for native MySQL among MySQL-compatible paths", () => {
     expect(sidebarObjectKindsForDatabase("mysql")).toEqual(["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"]);
     expect(databaseObjectCapabilities("mysql").sourceReadable).toEqual(["VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"]);
 
-    expect(sidebarObjectKindsForDatabase("doris")).toEqual(["TABLE", "VIEW"]);
+    expect(sidebarObjectKindsForDatabase("doris")).not.toContain("TRIGGER");
     expect(sidebarObjectKindsForDatabase("starrocks")).toEqual(["TABLE", "VIEW", "MATERIALIZED_VIEW"]);
     expect(sidebarObjectKindsForDatabase("manticoresearch")).toEqual(["TABLE", "FUNCTION"]);
     expect(sidebarObjectKindsForDatabase("jdbc")).toEqual(["TABLE", "VIEW", "PROCEDURE", "FUNCTION"]);

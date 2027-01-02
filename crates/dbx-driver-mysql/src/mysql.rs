@@ -5679,9 +5679,28 @@ pub async fn get_table_auto_increment(pool: &MySqlPool, database: &str, table: &
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
     // MySQL 8 caches SHOW TABLE STATUS statistics by default, including the
     // counter after ALTER TABLE. The version comment is a no-op on MySQL 5.7.
-    enable_fresh_table_statistics(&mut conn, "reading AUTO_INCREMENT").await;
+    // This counter may be used for deployment and rollback. Unlike advisory
+    // row-count estimates, a cached value is never safe if refresh fails.
+    conn.query_drop(MYSQL_FRESH_TABLE_STATUS_SESSION_SQL).await.map_err(|error| error.to_string())?;
     let status = query_table_status_sql_with_conn(&mut conn, &show_table_status_exact_sql(database, table)).await?;
-    Ok(status.into_values().next().and_then(|meta| meta.auto_increment))
+    table_counter_from_status(status, table)
+}
+
+fn table_counter_from_status(
+    mut status: HashMap<String, TableStatusMeta>,
+    table: &str,
+) -> Result<Option<String>, String> {
+    // SHOW's Name filter can use a case-insensitive collation even where
+    // distinct physical names are allowed. Prefer the exact catalog spelling.
+    if let Some(meta) = status.remove(table) {
+        return Ok(meta.auto_increment);
+    }
+    if status.len() == 1 {
+        if let Some((_, row)) = status.into_iter().find(|(name, _)| name.eq_ignore_ascii_case(table)) {
+            return Ok(row.auto_increment);
+        }
+    }
+    Err(format!("Unable to resolve AUTO_INCREMENT metadata for table {table}"))
 }
 
 fn filter_table_status_fallback(
@@ -11993,6 +12012,18 @@ mod tests {
     }
 
     #[test]
+    fn mysql_table_counter_matches_the_exact_table_on_case_sensitive_servers() {
+        let row = |value: &str| TableStatusMeta { auto_increment: Some(value.into()), ..Default::default() };
+        let both = HashMap::from([("ORDERS".into(), row("42")), ("orders".into(), row("9"))]);
+        assert_eq!(table_counter_from_status(both.clone(), "ORDERS").unwrap().as_deref(), Some("42"));
+        assert_eq!(table_counter_from_status(both.clone(), "orders").unwrap().as_deref(), Some("9"));
+        assert!(table_counter_from_status(both, "Orders").is_err());
+        let lower = HashMap::from([("orders".into(), row("10"))]);
+        assert_eq!(table_counter_from_status(lower, "Orders").unwrap().as_deref(), Some("10"));
+        assert!(table_counter_from_status(HashMap::new(), "dropped").is_err());
+    }
+
+    #[test]
     fn mysql_table_status_refresh_directive_is_version_gated() {
         assert!(MYSQL_FRESH_TABLE_STATUS_SESSION_SQL.starts_with("/*!80000 "));
         assert!(MYSQL_FRESH_TABLE_STATUS_SESSION_SQL.contains("information_schema_stats_expiry = 0"));
@@ -14679,7 +14710,22 @@ mod tests {
                             continue;
                         }
                     }
-                    if upper.starts_with("SHOW ") && upper.contains("FROM `PROXY``DB`") {
+                    if upper == "SHOW TABLE STATUS FROM `ORDERS_DB` WHERE NAME = 'ORDERS'" {
+                        let reads = recorded_queries.iter().filter(|query| *query == &sql).count();
+                        let counter = if reads == 1 { "42" } else { "18446744073709551615" };
+                        let row = mysql_test_text_row(&[Some("orders"), Some(counter)]);
+                        mysql_tls_test_write(&mut socket, 1, &[2]).await;
+                        mysql_tls_test_write(&mut socket, 2, &mysql_test_column_def("Name")).await;
+                        mysql_tls_test_write(&mut socket, 3, &mysql_test_column_def("Auto_increment")).await;
+                        if deprecate_eof {
+                            mysql_tls_test_write(&mut socket, 4, &row).await;
+                            mysql_tls_test_write(&mut socket, 5, &[0xfe, 0, 0, 2, 0, 0, 0]).await;
+                        } else {
+                            mysql_tls_test_write(&mut socket, 4, &[0xfe, 0, 0, 2, 0]).await;
+                            mysql_tls_test_write(&mut socket, 5, &row).await;
+                            mysql_tls_test_write(&mut socket, 6, &[0xfe, 0, 0, 2, 0]).await;
+                        }
+                    } else if upper.starts_with("SHOW ") && upper.contains("FROM `PROXY``DB`") {
                         let err = mysql_test_err_packet(1064, "42000", "unexpected FROM");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
                     } else if upper == "SHOW FULL TABLES FROM `ROUTINE_DENIED`"
@@ -14742,6 +14788,27 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn mysql_counter_reads_refresh_statistics_before_every_show_on_the_same_connection() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            mysql_metadata_test_socket_for_version(listener.accept().await.unwrap().0, b"8.0.35", &[]).await
+        });
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for expected in ["42", "18446744073709551615"] {
+            let counter = get_table_auto_increment(&pool, "Orders_DB", "Orders").await.unwrap();
+            assert_eq!(counter.as_deref(), Some(expected));
+        }
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let show = show_table_status_exact_sql("Orders_DB", "Orders");
+        let refreshed =
+            queries.windows(2).filter(|pair| pair[0] == MYSQL_FRESH_TABLE_STATUS_SESSION_SQL && pair[1] == show);
+        assert_eq!(refreshed.count(), 2, "{queries:?}");
     }
 
     #[tokio::test]

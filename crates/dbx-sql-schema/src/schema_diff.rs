@@ -25,9 +25,13 @@ use crate::types::{
     TableInfo, TriggerInfo,
 };
 
+mod mysql_auto_increment;
 mod mysql_charset;
 mod mysql_defaults;
 mod mysql_version_compat;
+pub use mysql_auto_increment::{
+    MysqlAutoIncrementChange, MysqlAutoIncrementMode, MysqlAutoIncrementOptions, MysqlCounter,
+};
 pub use mysql_charset::{MysqlTableCharset, TableCharsetDiff};
 pub use mysql_version_compat::{
     parse_mysql_server_version, MysqlServerFlavor, MysqlServerVersion, SchemaSyncVersionCompatibilityWarning,
@@ -266,6 +270,8 @@ pub struct TableDiff {
     pub target_table_comment: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_charset: Option<TableCharsetDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_increment_change: Option<MysqlAutoIncrementChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_sql: Option<String>,
 }
@@ -579,6 +585,9 @@ pub struct SchemaDiffPreparationOptions {
     pub table_mappings: Vec<SchemaDiffTableMapping>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_server_version: Option<String>,
+    /// Live MySQL / MariaDB counters captured alongside this comparison's metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_increment: Option<MysqlAutoIncrementOptions>,
 }
 
 const fn default_compare_charset() -> bool {
@@ -1924,6 +1933,7 @@ impl RollbackGraph {
             target_ddl: if recreates_removed_table { diff.target_ddl.clone() } else { diff.ddl.clone() },
             source_table_comment: source_comment,
             target_table_comment: target_comment,
+            auto_increment_change: diff.auto_increment_change.as_ref().and_then(MysqlAutoIncrementChange::inverted),
             table_charset: diff.table_charset.as_ref().map(TableCharsetDiff::inverted),
             sync_sql: None,
         }
@@ -2414,6 +2424,7 @@ impl Default for SchemaDiffPreparationOptions {
             resource_constraint: None,
             field_mappings: Vec::new(),
             table_mappings: Vec::new(),
+            auto_increment: None,
             target_server_version: None,
         }
     }
@@ -2546,6 +2557,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
                 target_ddl: target_detail.and_then(|d| d.ddl.clone()),
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             });
@@ -2890,6 +2902,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
 
     for name in table_resolution.source_only {
         let source_detail = source_details.get(name.as_str());
+        let auto_increment_change = mysql_auto_increment::compare(options, &name, None, &[]);
         result.push(TableDiff {
             diff_type: "added".to_string(),
             object_type: Some("table".to_string()),
@@ -2963,6 +2976,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             }),
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change,
             table_charset: None,
             sync_sql: None,
         });
@@ -3022,6 +3036,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: target_detail.and_then(|detail| detail.ddl.clone()),
             source_table_comment: None,
             target_table_comment: target_table_comments.get(name_clone.as_str()).cloned(),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3042,6 +3057,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3062,6 +3078,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: target_details.get(name_clone.as_str()).and_then(|detail| detail.ddl.clone()),
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3091,6 +3108,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: Some(target_ddl.clone()),
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3099,7 +3117,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
     for (name, target_name) in table_resolution.pairs {
         let Some(source) = source_details.get(name.as_str()) else { continue };
         let Some(target) = target_details.get(target_name.as_str()) else { continue };
-        let column_diffs = diff_columns_with_identifier_options(
+        let mut column_diffs = diff_columns_with_identifier_options(
             &source.columns,
             &target.columns,
             options.ignore_comments,
@@ -3154,7 +3172,10 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             None
         };
 
-        let has_diff = !column_diffs.is_empty()
+        mysql_auto_increment::prepare_counter_column(options, source, target, &mut column_diffs);
+        let auto_increment_change = mysql_auto_increment::compare(options, &name, Some(&target_name), &column_diffs);
+        let has_diff = auto_increment_change.is_some()
+            || !column_diffs.is_empty()
             || !index_diffs.is_empty()
             || !foreign_key_diffs.is_empty()
             || !trigger_diffs.is_empty()
@@ -3175,6 +3196,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             source_table_comment: if has_diff { comment_changed.then_some(source_comment) } else { None },
             target_table_comment: if has_diff { comment_changed.then_some(target_comment) } else { None },
             table_charset,
+            auto_increment_change,
             sync_sql: None,
         });
     }
@@ -7451,6 +7473,7 @@ pub fn generate_schema_sync_sql_plan_with_target_options(
     };
 
     let report_generation_issues = oracle_ddl.is_some()
+        || forward_issues.iter().any(|issue| issue.kind == "tableOption" && issue.name == "AUTO_INCREMENT")
         || (!compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb))
         || effective_source_dialect(source_dialect, db_type) == DialectKind::Sqlite
         || DialectKind::from_database_type(db_type) == DialectKind::Sqlite;
@@ -7966,6 +7989,10 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     all_version_warnings.extend(table_report.warnings);
                 }
             }
+            if lines[create_start..].iter().any(|line| !line.trim().is_empty() && !line.trim_start().starts_with("--"))
+            {
+                mysql_auto_increment::append_sql(diff, db_type, &table, &mut lines, &mut missing_objects);
+            }
             continue;
         }
 
@@ -8091,6 +8118,9 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             } else {
                                 format!("  ADD ({definition}){position}")
                             });
+                            if db_type == DatabaseType::Mysql && mysql_auto_increment::adds_primary_key(column) {
+                                parts.push(format!("  ADD PRIMARY KEY ({})", quote_id(&source.name, db_type)));
+                            }
                         }
                     }
                     "removed" => {
@@ -8511,6 +8541,8 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         {
             lines.push(String::new());
         }
+
+        mysql_auto_increment::append_sql(diff, db_type, &table, &mut lines, &mut missing_objects);
 
         if profile.warn_fk_needs_table_rebuild
             && diff.foreign_keys.as_ref().is_some_and(|foreign_keys| !foreign_keys.is_empty())
@@ -9416,6 +9448,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }
@@ -10165,6 +10198,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("new table description".into())),
             target_table_comment: Some(Some("old table description".into())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -10939,6 +10973,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             };
@@ -11654,6 +11689,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11759,6 +11795,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11836,6 +11873,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11905,6 +11943,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11979,6 +12018,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -12055,6 +12095,7 @@ mod tests {
                     target_ddl: None,
                     source_table_comment: None,
                     target_table_comment: None,
+                    auto_increment_change: None,
                     table_charset: None,
                     sync_sql: None,
                 }],
@@ -12185,6 +12226,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12223,6 +12265,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("用户表".to_string())),
             target_table_comment: Some(Some("Users".to_string())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12262,6 +12305,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12310,6 +12354,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12668,6 +12713,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -13653,6 +13699,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }
@@ -14028,6 +14075,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -15364,6 +15412,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -15414,6 +15463,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -15513,6 +15563,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -15547,6 +15598,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -15622,6 +15674,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("new".to_string())),
             target_table_comment: Some(Some("old".to_string())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -15760,6 +15813,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("新表".to_string())),
             target_table_comment: Some(Some("旧表".to_string())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -16397,6 +16451,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -16700,6 +16755,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -16981,6 +17037,7 @@ mod tests {
             resource_constraint: None,
             field_mappings: vec![],
             table_mappings: vec![],
+            auto_increment: None,
             target_server_version: None,
         };
         let result = prepare_schema_diff(options);
@@ -17263,6 +17320,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }
@@ -17413,6 +17471,7 @@ mod tests {
                     target_ddl: None,
                     source_table_comment: None,
                     target_table_comment: None,
+                    auto_increment_change: None,
                     table_charset: None,
                     sync_sql: None,
                 };
@@ -17501,6 +17560,7 @@ mod tests {
                     target_ddl: None,
                     source_table_comment: None,
                     target_table_comment: None,
+                    auto_increment_change: None,
                     table_charset: None,
                     sync_sql: None,
                 };
@@ -17561,6 +17621,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             };
@@ -17616,6 +17677,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -17668,6 +17730,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -17719,6 +17782,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -17768,6 +17832,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };

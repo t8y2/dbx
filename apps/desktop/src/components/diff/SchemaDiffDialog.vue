@@ -24,6 +24,7 @@ import SchemaDiffObjectTree from "@/components/diff/SchemaDiffObjectTree.vue";
 import SchemaDiffRoutineList from "@/components/diff/SchemaDiffRoutineList.vue";
 import SchemaDiffDdlPanel from "@/components/diff/SchemaDiffDdlPanel.vue";
 import SchemaDiffDeployStep from "@/components/diff/SchemaDiffDeployStep.vue";
+import { supportsSchemaCounters } from "@/lib/schema/schemaDiffAutoIncrement";
 import SchemaDiffOptionsPanel from "@/components/diff/SchemaDiffOptionsPanel.vue";
 import SideBySideTextDiff, { type TextDiffSide } from "@/components/common/SideBySideTextDiff.vue";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -1255,8 +1256,9 @@ function formatSchemaSyncPlan(plan: Awaited<ReturnType<typeof api.generateSchema
   let forwardSql = plan.syncSql || "-- No objects selected";
   let nextRollbackSql = plan.rollbackSyncSql ?? "";
   if (options.detectRenames && options.renameThreshold) {
-    forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold);
-    if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true);
+    const originalDiffs = lastDiffResult.value?.diffs ?? input.diffs;
+    forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold, false, originalDiffs);
+    if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true, originalDiffs);
   }
   return {
     forwardSql,
@@ -2336,7 +2338,13 @@ const targetConnectionInfo = computed(() => {
             <Button variant="ghost" size="sm" @click="showOptionsPanel = false" :aria-label="t('common.close')">✕</Button>
           </div>
           <div class="min-h-0 flex-1 p-4">
-            <SchemaDiffOptionsPanel :options="schemaDiffPanelOptions" :option-tree="optionTree" @update:options="handleOptionsUpdate" @close="showOptionsPanel = false" />
+            <SchemaDiffOptionsPanel
+              :allow-counters="supportsSchemaCounters(sourceDbType, store.getConfig(sourceConnectionId)?.driver_profile) && supportsSchemaCounters(targetDbType, store.getConfig(targetConnectionId)?.driver_profile)"
+              :options="schemaDiffPanelOptions"
+              :option-tree="optionTree"
+              @update:options="handleOptionsUpdate"
+              @close="showOptionsPanel = false"
+            />
           </div>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { recordSchemaCounter } from "./schemaDiffAutoIncrement";
 import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import type { ColumnInfo, ForeignKeyInfo, IndexInfo, ObjectSourceKind, TableInfo, TriggerInfo } from "@/types/database";
 import { isSchemaDiffView } from "@/lib/schema/schemaDiffTableFilter";
@@ -246,6 +247,7 @@ export function schemaDiffMetadataLaneCountForTests(): number {
 }
 
 export interface SchemaDiffMetadataApi {
+  getMysqlTableAutoIncrement?(connectionId: string, database: string, table: string): Promise<string | null>;
   getTableDdl(connectionId: string, database: string, schema: string, table: string, objectType?: ObjectSourceKind): Promise<string>;
   getColumns(connectionId: string, database: string, schema: string, table: string): Promise<ColumnInfo[]>;
   listIndexes(connectionId: string, database: string, schema: string, table: string): Promise<IndexInfo[]>;
@@ -282,6 +284,7 @@ export interface SchemaDetailLoadContext {
   options: SchemaDiffCompareOptions;
   /** Tables to load without DDL; see `schemaDiffDeferredDdlTables`. */
   deferredDdlTables?: ReadonlySet<string>;
+  counters?: Record<string, string>;
   signal?: AbortSignal;
   onProgress?: (progress: SchemaDiffMetadataProgress) => void;
 }
@@ -366,13 +369,24 @@ export async function loadSchemaDetails(tables: TableInfo[], context: SchemaDeta
       const objectType = isViewOrMaterializedView(table.table_type);
       const loadPlan = schemaDiffMetadataLoadPlan(isSchemaDiffView(table), context.options);
       const ddlPromise = loadPlan.ddl && !context.deferredDdlTables?.has(table.name) ? runMetadataQuery(() => api.getTableDdl(context.connectionId, context.database, context.schema, table.name, objectType)) : Promise.resolve("");
-      const [columns, indexes, foreignKeys, triggers, ddl] = await Promise.all([
+      // Reuse the dedicated SHOW TABLE STATUS command. It disables the MySQL 8
+      // statistics cache on the same connection and resolves the database name
+      // using the server's identifier rules, including lower_case_table_names.
+      const counters = context.counters;
+      const [columns, indexes, foreignKeys, triggers, ddl, counter] = await Promise.all([
         loadPlan.columns ? runMetadataQuery(() => api.getColumns(context.connectionId, context.database, context.schema, table.name)) : Promise.resolve([]),
         loadPlan.indexes ? runMetadataQuery(() => api.listIndexes(context.connectionId, context.database, context.schema, table.name)) : Promise.resolve([]),
         loadPlan.foreignKeys ? runMetadataQuery(() => api.listForeignKeys(context.connectionId, context.database, context.schema, table.name)) : Promise.resolve([]),
         loadPlan.triggers ? runMetadataQuery(() => api.listTriggers(context.connectionId, context.database, context.schema, table.name)) : Promise.resolve([]),
         ddlPromise,
+        counters && loadPlan.columns
+          ? runMetadataQuery(() => {
+              if (!api.getMysqlTableAutoIncrement) throw new Error("AUTO_INCREMENT metadata unavailable");
+              return api.getMysqlTableAutoIncrement(context.connectionId, context.database, table.name);
+            })
+          : Promise.resolve(null),
       ]);
+      if (counters) recordSchemaCounter(counters, table.name, counter);
 
       const detail = { name: table.name, columns, indexes, foreignKeys, triggers, ddl };
       context.signal?.throwIfAborted();

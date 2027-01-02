@@ -1297,6 +1297,26 @@ export function useSqlExecution(deps: {
     showDangerDialog.value = true;
   }
 
+  let resolveRepeatedStatement: ((confirmed: boolean) => void) | undefined;
+
+  /** The questions of an execution, for SQL that a result runs again. Every change is asked about. */
+  async function confirmRepeatedStatement(sql: string, connection: ConnectionConfig | undefined, database: string): Promise<boolean> {
+    const decision = assessSqlDangerGuard(sql, connection);
+    if (decision.action === "block-ddl") {
+      openDdlBlockedDialog(sql, decision.operations);
+      return false;
+    }
+    if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceSqlEditor") }))) return false;
+    const production = assessProductionSql(sql, connection, database);
+    if (production.active && production.isMutation) {
+      return productionSafetyStore.requestConfirmation({ sql, connectionName: connection?.name, database, productionDatabases: production.databases, source: t("production.sourceSqlEditor") });
+    }
+    if (!settingsStore.editorSettings.confirmDangerousSqlExecution) return true;
+    resolveRepeatedStatement?.(false);
+    requestDangerConfirmation(sql);
+    return new Promise((resolve) => (resolveRepeatedStatement = resolve));
+  }
+
   function cancelActiveExecution(tabId?: string) {
     const tab = resolveExecutionTab(tabId);
     if (!tab) {
@@ -1401,6 +1421,11 @@ export function useSqlExecution(deps: {
       settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: false });
     }
     suppressDangerConfirm.value = false;
+    if (resolveRepeatedStatement) {
+      resolveRepeatedStatement(true);
+      resolveRepeatedStatement = undefined;
+      return;
+    }
     const tab = resolveExecutionTab(tabId);
     if (!tab) {
       reportDeferredExecution(notStarted("no-tab", tabId));
@@ -1523,6 +1548,8 @@ export function useSqlExecution(deps: {
 
   watch(showDangerDialog, (open) => {
     if (open) return;
+    resolveRepeatedStatement?.(false);
+    resolveRepeatedStatement = undefined;
     const editorViewportRequestId = pendingDangerEditorViewportRequestId.value;
     // Same dismissal contract as the parameter dialog: a tab id still pending here
     // means the user closed the dialog instead of confirming it.
@@ -1549,6 +1576,7 @@ export function useSqlExecution(deps: {
     showResultChangesDialog,
     onResultChangesConfirm,
     confirmReplaceResultGroupChanges,
+    confirmRepeatedStatement,
     pendingDangerSql,
     pendingDangerKind,
     showDangerDialog,

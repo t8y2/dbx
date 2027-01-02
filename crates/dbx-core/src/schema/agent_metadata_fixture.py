@@ -123,6 +123,8 @@ def handle(request):
             if method == 'get_table_ddl':
                 if (root / 'sundb-export').exists():
                     result = 'CREATE TABLE "APP"."EVENTS" (ID NUMBER DEFAULT APP.EVENT_SEQ.NEXTVAL NOT NULL);'
+                elif (root / 'table-ddl').exists():
+                    result = (root / 'table-ddl').read_text()
                 else:
                     result = 'CREATE TABLE APP.EVENTS (ID INTEGER);'
             else:

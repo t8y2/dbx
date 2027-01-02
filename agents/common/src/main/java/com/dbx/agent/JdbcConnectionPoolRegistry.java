@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
@@ -97,6 +98,11 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
     }
 
     Lease borrow(String identity, JdbcSessionRole role, String connectionTestQuery, ConnectionFactory connectionFactory) throws Exception {
+        return borrow(identity, role, connectionTestQuery, 0L, connectionFactory);
+    }
+
+    Lease borrow(String identity, JdbcSessionRole role, String connectionTestQuery, long loginTimeoutMillis,
+                 ConnectionFactory connectionFactory) throws Exception {
         String key = digest(identity);
         while (true) {
             if (closed.get()) {
@@ -108,7 +114,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             }
             PoolEntry entry;
             try {
-                entry = pools.computeIfAbsent(key, ignored -> createPoolEntry(key, connectionTestQuery, connectionFactory));
+                entry = pools.computeIfAbsent(key, ignored -> createPoolEntry(key, connectionTestQuery, loginTimeoutMillis, connectionFactory));
             } catch (PoolCreationException error) {
                 throw error.unwrap();
             }
@@ -199,7 +205,8 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         return entry == null ? -1L : entry.keepaliveTimeMillis();
     }
 
-    private PoolEntry createPoolEntry(String key, String connectionTestQuery, ConnectionFactory connectionFactory) {
+    private PoolEntry createPoolEntry(String key, String connectionTestQuery, long loginTimeoutMillis,
+                                      ConnectionFactory connectionFactory) {
         try {
             ConnectionFactoryDataSource factoryDataSource = new ConnectionFactoryDataSource(
                 connectionFactory,
@@ -213,7 +220,10 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             config.setDataSource(factoryDataSource);
             config.setMaximumPoolSize(settings.maximumPoolSize);
             config.setMinimumIdle(settings.minimumIdle);
-            config.setConnectionTimeout(settings.connectionTimeoutMillis);
+            // 套接字登录超时后，Hikari 不能继续按更长的池等待时限反复打开物理连接。
+            config.setConnectionTimeout(loginTimeoutMillis > 0
+                ? Math.min(loginTimeoutMillis, settings.connectionTimeoutMillis)
+                : settings.connectionTimeoutMillis);
             config.setValidationTimeout(settings.validationTimeoutMillis);
             if (connectionTestQuery != null && !connectionTestQuery.isBlank()) {
                 config.setConnectionTestQuery(connectionTestQuery);
@@ -591,6 +601,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
 
     private static final class OperationDeadline {
         private final long deadlineNanos;
+        private PendingCheckout pendingCheckout;
 
         private OperationDeadline(long timeoutMillis) {
             this(timeoutMillis, Long.MAX_VALUE);
@@ -1255,6 +1266,12 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     attempt.complete(AttemptDisposition.CAPACITY, error);
                 } else {
                     attempt.complete(AttemptDisposition.KNOWN_FAILURE, error);
+                    if (AgentRpcError.isExpiredLogin(error)) {
+                        // 此连接池共享同一身份。过期后只结束在途借用，后续显式重连仍可使用该池。
+                        for (OperationDeadline waiter : checkoutDeadlines) {
+                            if (waiter.pendingCheckout != null) waiter.pendingCheckout.rejectExpired(error);
+                        }
+                    }
                 }
                 throw error;
             } catch (Exception error) {
@@ -1476,6 +1493,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         private OperationDeadline currentCheckoutDeadline() throws SQLException {
             OperationDeadline earliest = null;
             for (OperationDeadline deadline : checkoutDeadlines) {
+                if (deadline.pendingCheckout != null && deadline.pendingCheckout.isDone()) continue;
                 if (earliest == null || deadline.deadlineNanos < earliest.deadlineNanos) {
                     earliest = deadline;
                 }
@@ -1543,6 +1561,58 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         }
     }
 
+    private static final class PendingCheckout extends CompletableFuture<Connection> {
+        private static final ThreadLocal<PendingCheckout> WAITING = new ThreadLocal<>();
+        private TrackedPhysicalConnection validating;
+        private TrackedPhysicalConnection rejected;
+        private boolean acquired;
+        private boolean settingNetworkTimeout;
+        private boolean expiryInterruptRequested;
+
+        private boolean usingConnection() {
+            // 驱逐旧连接后，Hikari 会在同一个借用任务里继续等待替代连接。
+            return acquired || (validating != null && validating != rejected && !validating.released.get());
+        }
+
+        private synchronized void rejectExpired(SQLException error) {
+            if (!usingConnection()) completeExceptionally(error);
+        }
+
+        private synchronized void cancelWait(Future<?> task) {
+            if (!usingConnection()) expiryInterruptRequested = settingNetworkTimeout || task.cancel(true);
+        }
+
+        private synchronized void validating(TrackedPhysicalConnection connection, boolean networkTimeout) {
+            validating = connection;
+            settingNetworkTimeout = networkTimeout;
+            clearExpiryInterrupt();
+        }
+
+        private synchronized void validationFailed() {
+            rejected = validating;
+        }
+
+        private synchronized void networkTimeoutFinished() {
+            settingNetworkTimeout = false;
+            // 旧连接校验失败后仍须完整恢复网络时限，再唤醒等待替代连接的借用。
+            if (expiryInterruptRequested && !usingConnection()) Thread.currentThread().interrupt();
+        }
+
+        private synchronized void connectionAcquired() {
+            acquired = true;
+            validating = null;
+            clearExpiryInterrupt();
+        }
+
+        private void clearExpiryInterrupt() {
+            // 连接交接可能恰好与过期唤醒并发，不能把本次唤醒的中断带入校验或延迟归还。
+            if (expiryInterruptRequested) {
+                expiryInterruptRequested = settingNetworkTimeout && !usingConnection();
+                Thread.interrupted();
+            }
+        }
+    }
+
     private static final class JdbcCheckoutExecutor implements AutoCloseable {
         private final ExecutorService executor;
         private final ConnectionReleaseExecutor releaseExecutor;
@@ -1557,11 +1627,13 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             ConnectionFactoryDataSource factoryDataSource,
             OperationDeadline deadline
         ) throws SQLException {
-            CompletableFuture<Connection> outcome = new CompletableFuture<>();
+            PendingCheckout outcome = new PendingCheckout();
+            deadline.pendingCheckout = outcome;
             long attemptBaseline = factoryDataSource.latestCompletedAttemptGeneration();
             try (ConnectionFactoryDataSource.DeadlineRegistration ignored = factoryDataSource.registerCheckout(deadline)) {
+                Future<?> checkout;
                 try {
-                    executor.execute(() -> completeCheckout(
+                    checkout = executor.submit(() -> completeCheckout(
                         dataSource,
                         factoryDataSource,
                         attemptBaseline,
@@ -1581,6 +1653,9 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     Thread.currentThread().interrupt();
                     return abandonCheckout(outcome, factoryDataSource, error);
                 } catch (ExecutionException error) {
+                    if (error.getCause() instanceof SQLException sql && AgentRpcError.isExpiredLogin(sql)) {
+                        outcome.cancelWait(checkout);
+                    }
                     throwCheckoutFailure(error.getCause());
                     throw new IllegalStateException("unreachable");
                 }
@@ -1592,10 +1667,18 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             ConnectionFactoryDataSource factoryDataSource,
             long attemptBaseline,
             OperationDeadline deadline,
-            CompletableFuture<Connection> outcome
+            PendingCheckout outcome
         ) {
             try {
-                Connection connection = dataSource.getConnection();
+                if (outcome.isDone()) return;
+                Connection connection;
+                PendingCheckout.WAITING.set(outcome);
+                try {
+                    connection = dataSource.getConnection();
+                    outcome.connectionAcquired();
+                } finally {
+                    PendingCheckout.WAITING.remove();
+                }
                 factoryDataSource.completeHikariCheckout(connection);
                 if (!outcome.complete(connection)) {
                     releaseExecutor.releaseLate(
@@ -1606,6 +1689,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     );
                 }
             } catch (SQLException error) {
+                if (outcome.isDone()) return;
                 outcome.completeExceptionally(
                     factoryDataSource.classifyCheckoutFailure(error, attemptBaseline, deadline)
                 );
@@ -2004,6 +2088,9 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             this.connection = (Connection) Proxy.newProxyInstance(JdbcConnectionPoolRegistry.class.getClassLoader(),
                 new Class<?>[]{Connection.class, HikariSetupTrackedConnection.class}, (proxy, method, arguments) -> {
                     String name = method.getName();
+                    // Hikari 可能在 getConnection 返回前就开始校验从池中取出的连接。
+                    PendingCheckout checkout = PendingCheckout.WAITING.get();
+                    if (checkout != null) checkout.validating(this, "setNetworkTimeout".equals(name));
                     if ("completeHikariSetup".equals(name) && method.getParameterCount() == 0) {
                         setupAttempt.completeSuccessfully();
                         return null;
@@ -2025,14 +2112,26 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                         return released.get() || closer.isClosed(raw, dataSource, closeTimeoutMillis);
                     }
                     if ("setNetworkTimeout".equals(name) && method.getParameterCount() == 2) {
-                        closer.setNetworkTimeout(raw, (Executor) arguments[0], (Integer) arguments[1], dataSource, closeTimeoutMillis);
-                        return null;
+                        try {
+                            closer.setNetworkTimeout(raw, (Executor) arguments[0], (Integer) arguments[1], dataSource, closeTimeoutMillis);
+                            return null;
+                        } catch (SQLException error) {
+                            if (checkout != null) checkout.validationFailed();
+                            throw error;
+                        } finally {
+                            if (checkout != null) checkout.networkTimeoutFinished();
+                        }
                     }
                     if ("isWrapperFor".equals(name) && ((Class<?>) arguments[0]).isInstance(proxy)) return true;
                     if ("unwrap".equals(name) && ((Class<?>) arguments[0]).isInstance(proxy)) return proxy;
                     try {
-                        return method.invoke(raw, arguments);
+                        Object result = method.invoke(raw, arguments);
+                        if (checkout != null && "isValid".equals(name) && Boolean.FALSE.equals(result)) {
+                            checkout.validationFailed();
+                        }
+                        return result;
                     } catch (InvocationTargetException error) {
+                        if (checkout != null) checkout.validationFailed();
                         Throwable cause = error.getCause();
                         if (cause instanceof SQLException sqlError) setupAttempt.recordFailure(sqlError);
                         throw cause;

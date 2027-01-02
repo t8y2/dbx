@@ -24,7 +24,7 @@ impl PromotedBuildState {
             return false;
         }
         #[cfg(windows)]
-        if !crate::data_dir::is_portable_mode() {
+        if !crate::data_dir::is_portable_executable() {
             if let Err(error) = crate::windows_uninstall::sync_promoted_version(env!("CARGO_PKG_VERSION"), build) {
                 log::warn!("[UPDATE] failed to sync Windows uninstall version: {error}");
             }

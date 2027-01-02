@@ -4725,17 +4725,19 @@ const hasKnownPaginationTotalRowCount = computed(() => typeof paginationTotalRow
 const allRowsLoaded = computed(() => isResultsContext.value && props.pageLimit === undefined);
 // Skip re-executing a query when the first page already contains every row.
 // This also covers paginated queries whose first page is shorter than the limit.
-const hasCompleteLocalResult = computed(() =>
-  hasCompleteLocalDataGridResult({
-    isResultsContext: isResultsContext.value,
-    rowCount: props.result.rows.length,
-    pageLimit: props.pageLimit,
-    pageOffset: props.pageOffset,
-    totalRowCount: serverKnownTotalRowCount.value,
-    truncated: props.result.truncated,
-    hasMore: props.result.has_more,
-    pageHasMore: props.result.page_has_more,
-  }),
+const hasCompleteLocalResult = computed(
+  () =>
+    props.result.changes_data === true ||
+    hasCompleteLocalDataGridResult({
+      isResultsContext: isResultsContext.value,
+      rowCount: props.result.rows.length,
+      pageLimit: props.pageLimit,
+      pageOffset: props.pageOffset,
+      totalRowCount: serverKnownTotalRowCount.value,
+      truncated: props.result.truncated,
+      hasMore: props.result.has_more,
+      pageHasMore: props.result.page_has_more,
+    }),
 );
 const canGoNextPage = computed(() => {
   return canGoNextDataGridPage({

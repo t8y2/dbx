@@ -1239,7 +1239,13 @@ const { tier: resultToolbarTier } = useToolbarOverflow(resultToolbarRef, [
   () => settingsStore.editorSettings.showQueryResultDdlButton,
   () => dataGridRef.value?.defaultCopyPreferenceLabel,
 ]);
-const canShowResultOutput = computed(() => hasTabularResult.value || props.activeTab.isExecuting);
+// 并行执行时，整个标签仍在运行，当前选中的结果可能已经只有消息或执行摘要。
+const canShowResultOutput = computed(() => hasTabularResult.value || (props.activeTab.redisMonitorActive ? props.activeTab.isExecuting : activeResultIsLoading.value));
+const emptyResultView = computed(() => {
+  if (props.activeOutputView !== "result" || !props.activeTab.result || canShowResultOutput.value) return false;
+  if (activeElasticsearchJsonResponse.value || (showElasticsearchRawJson.value && activeElasticsearchRawBody.value)) return false;
+  return redisResultViewMode.value !== "console" || !canShowRedisConsoleOutput.value;
+});
 const activeGraphAdapter = computed(() => graphAdapterForDatabase(activeEffectiveDatabaseType.value));
 const canShowGraphOutput = computed(() => !!activeGraphAdapter.value && !!props.activeTab.result?.graph_data?.nodes.length);
 const canShowExplainOutput = computed(() => !!props.activeTab.explainPlan || !!props.activeTab.explainError || !!props.activeTab.explainTableResult || !!props.activeTab.explainTableError || props.activeTab.isExplaining === true);
@@ -1709,7 +1715,7 @@ watch(
 );
 
 watch(
-  () => [props.activeTab.id, props.activeTab.result, props.activeTab.results, props.activeTab.isExecuting, props.activeTab.batchSqlExecution, props.activeOutputView] as const,
+  () => [props.activeTab.id, props.activeTab.result, props.activeTab.results, props.activeTab.isExecuting, props.activeTab.batchSqlExecution, props.activeOutputView, emptyResultView.value] as const,
   () => {
     // The output view belongs to the shared result surface. An editor-only
     // surface (a background group's editor) must never redirect the global
@@ -1725,12 +1731,12 @@ watch(
       emit("update:activeOutputView", props.activeTab.id, "summary");
       return;
     }
-    if (props.activeTab.isExecuting) return;
+    if (props.activeTab.isExecuting && !emptyResultView.value) return;
     if (props.activeOutputView === "graph" && !canShowGraphOutput.value) {
       emit("update:activeOutputView", props.activeTab.id, "result");
       return;
     }
-    if (!props.activeTab.resultOutput?.selectedViewWhileRunning && hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
+    if ((emptyResultView.value || !props.activeTab.resultOutput?.selectedViewWhileRunning) && hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
       const result = props.activeTab.result;
       emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, undefined, singleOutputStatement.value ? settingsStore.editorSettings.nonTabularOutput : undefined) : "summary");
       return;

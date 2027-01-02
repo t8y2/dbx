@@ -19,7 +19,7 @@ export const MCP_CAPABILITY_CATEGORIES = [
   { id: "database", toolsetIds: ["sql.query", "sql.session", "sql.schema", "redis"] },
   { id: "nacos", toolsetIds: ["nacos.config", "nacos.service"] },
   { id: "consul", toolsetIds: ["consul.kv", "consul.service"] },
-  { id: "mq", toolsetIds: ["mq"] },
+  { id: "mq", toolsetIds: ["mq", "rabbitmq.topology", "rabbitmq.monitoring"] },
   { id: "salesforce", toolsetIds: ["salesforce"] },
   { id: "dbx", toolsetIds: ["core.discovery", "workbench", "admin.connections", "plugin.router"] },
 ] as const;
@@ -134,6 +134,8 @@ export interface McpCoverageConnection {
   id: string;
   name: string;
   dbType: DatabaseType;
+  /** Set for RabbitMQ; other message queues share its connection type. */
+  isRabbitMq?: boolean;
 }
 
 export interface McpToolsetCoverageSummary {
@@ -157,7 +159,8 @@ export function summarizeMcpToolsetCoverage(toolset: McpToolCatalogToolset, conn
   const groups = new Map<string, McpToolCatalogTool[]>();
   for (const tool of bound) groups.set(coverageKey(tool), [...(groups.get(coverageKey(tool)) ?? []), tool]);
   const distinctToolCounts = groups.size > 1 ? [...groups.values()].map((tools) => ({ tools, typeCount: tools[0].databaseTypes.length })).sort((left, right) => right.typeCount - left.typeCount) : [];
-  const usableConnections = connections.filter((connection) => types.has(connection.dbType));
+  const rabbitMqOnly = toolset.id.startsWith("rabbitmq.");
+  const usableConnections = connections.filter((connection) => types.has(connection.dbType) && (!rabbitMqOnly || connection.isRabbitMq === true));
   const partialConnections = usableConnections.map((connection) => ({ connection, unsupportedTools: bound.filter((tool) => !tool.databaseTypes.includes(connection.dbType)) })).filter((entry) => entry.unsupportedTools.length > 0);
   return { typeCount: types.size, distinctToolCounts, usableConnections, partialConnections };
 }

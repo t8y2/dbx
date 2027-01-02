@@ -176,6 +176,18 @@ pub async fn mq_create_topic_core(
     adapter.create_topic(&topic, partitions).await
 }
 
+pub async fn mq_create_queue_core(
+    state: &AppState,
+    conn_id: &str,
+    topic: TopicRef,
+    durable: bool,
+    arguments: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    ensure_connection_writable(state, conn_id, "Create queue").await?;
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.create_queue(&topic, durable, arguments).await
+}
+
 pub async fn mq_delete_topic_core(state: &AppState, conn_id: &str, topic: TopicRef, force: bool) -> Result<(), String> {
     ensure_connection_writable(state, conn_id, "Delete topic").await?;
     let adapter = get_adapter(state, conn_id).await?;
@@ -1096,6 +1108,17 @@ mod tests {
         .await
         .expect_err("read-only write should fail");
 
+        assert!(err.contains("Read-only mode"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn create_queue_blocks_read_only_connections_before_adapter_build() {
+        let (state, dir) = test_state_with(mq_connection(true)).await;
+        let topic = TopicRef { topic: "orders".to_string(), ..TopicRef::default() };
+        let err = mq_create_queue_core(&state, "readonly-mq", topic, true, Default::default())
+            .await
+            .expect_err("read-only queue create should fail");
         assert!(err.contains("Read-only mode"));
         let _ = std::fs::remove_dir_all(dir);
     }

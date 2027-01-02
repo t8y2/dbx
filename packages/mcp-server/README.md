@@ -167,6 +167,26 @@ Ask the MCP client to:
 | `dbx_salesforce_apply_write` | Apply a prepared Salesforce write using its confirm token |
 | `dbx_peek_messages` | Read Kafka topic or RabbitMQ queue messages |
 | `dbx_send_message` | Send a message to a supported message queue topic |
+| `dbx_rabbitmq_list_vhosts` | List RabbitMQ virtual hosts visible to MCP |
+| `dbx_rabbitmq_list_queues` | List RabbitMQ queues in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_get_queue` | Read details for one RabbitMQ queue |
+| `dbx_rabbitmq_list_exchanges` | List RabbitMQ exchanges in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_list_bindings` | List RabbitMQ bindings in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_list_policies` | List RabbitMQ policies in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_create_queue` | Create a RabbitMQ queue |
+| `dbx_rabbitmq_create_exchange` | Create a RabbitMQ exchange |
+| `dbx_rabbitmq_bind` | Bind a RabbitMQ queue or exchange to a source exchange |
+| `dbx_rabbitmq_unbind` | Remove a RabbitMQ binding between an exchange and a queue or exchange |
+| `dbx_rabbitmq_purge_queue` | Purge ready messages from a RabbitMQ queue |
+| `dbx_rabbitmq_delete_queue` | Delete a RabbitMQ queue |
+| `dbx_rabbitmq_delete_exchange` | Delete a RabbitMQ exchange |
+| `dbx_rabbitmq_set_policy` | Create or update a RabbitMQ policy |
+| `dbx_rabbitmq_delete_policy` | Delete a RabbitMQ policy |
+| `dbx_rabbitmq_get_overview` | Read RabbitMQ cluster overview and message rates |
+| `dbx_rabbitmq_list_nodes` | List RabbitMQ cluster nodes |
+| `dbx_rabbitmq_list_consumers` | List the consumers of one RabbitMQ queue |
+| `dbx_rabbitmq_list_connections` | List RabbitMQ client connections in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_list_channels` | List RabbitMQ channels in a vhost or across all vhosts (`*`) |
 | `dbx_open_table` | Open a table in the running DBX desktop application |
 | `dbx_execute_and_show` | Execute a query and display the result in the DBX desktop application |
 
@@ -580,6 +600,26 @@ MCP 配置：
 | `dbx_salesforce_apply_write` | 使用确认令牌应用已准备的 Salesforce 写入 |
 | `dbx_peek_messages` | 读取 Kafka Topic 或 RabbitMQ 队列消息 |
 | `dbx_send_message` | 向支持的消息队列 Topic 发送消息 |
+| `dbx_rabbitmq_list_vhosts` | 列出当前连接对 MCP 可见的 RabbitMQ 虚拟主机 |
+| `dbx_rabbitmq_list_queues` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 队列 |
+| `dbx_rabbitmq_get_queue` | 读取指定 RabbitMQ 队列的详情 |
+| `dbx_rabbitmq_list_exchanges` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 交换机 |
+| `dbx_rabbitmq_list_bindings` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 绑定关系 |
+| `dbx_rabbitmq_list_policies` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 策略 |
+| `dbx_rabbitmq_create_queue` | 创建 RabbitMQ 队列 |
+| `dbx_rabbitmq_create_exchange` | 创建 RabbitMQ 交换机 |
+| `dbx_rabbitmq_bind` | 将 RabbitMQ 队列或交换机绑定到源交换机 |
+| `dbx_rabbitmq_unbind` | 解除 RabbitMQ 交换机与队列或交换机之间的绑定 |
+| `dbx_rabbitmq_purge_queue` | 清空 RabbitMQ 队列中的就绪消息 |
+| `dbx_rabbitmq_delete_queue` | 删除 RabbitMQ 队列 |
+| `dbx_rabbitmq_delete_exchange` | 删除 RabbitMQ 交换机 |
+| `dbx_rabbitmq_set_policy` | 创建或更新 RabbitMQ 策略 |
+| `dbx_rabbitmq_delete_policy` | 删除 RabbitMQ 策略 |
+| `dbx_rabbitmq_get_overview` | 读取 RabbitMQ 集群概览与消息速率 |
+| `dbx_rabbitmq_list_nodes` | 列出 RabbitMQ 集群节点 |
+| `dbx_rabbitmq_list_consumers` | 列出指定 RabbitMQ 队列的消费者 |
+| `dbx_rabbitmq_list_connections` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 客户端连接 |
+| `dbx_rabbitmq_list_channels` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 通道 |
 | `dbx_open_table` | 在 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 桌面端展示结果 |
 

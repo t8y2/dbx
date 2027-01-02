@@ -72,13 +72,15 @@ function savedRule(value: string): McpAccessRule | undefined {
   return rule;
 }
 
-const canAdd = computed(() => !mutationBlocked.value && !!newValue.value.trim() && !savedRule(newValue.value.trim()));
+// Whitespace is part of a RabbitMQ queue name, so a queue rule keeps it.
+const enteredValue = computed(() => (props.kind === "queue" && newValue.value.trim() ? newValue.value : newValue.value.trim()));
+const canAdd = computed(() => !mutationBlocked.value && !!enteredValue.value && !savedRule(enteredValue.value));
 
 async function addValue() {
   if (!canAdd.value) return;
-  const value = newValue.value.trim();
+  const value = enteredValue.value;
   if (await run(value, { visible: true }, mode.value === "all" ? "selected" : null)) {
-    if (newValue.value.trim() === value) newValue.value = "";
+    if (enteredValue.value === value) newValue.value = "";
   }
 }
 

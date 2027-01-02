@@ -12,6 +12,7 @@ import type { McpAccessPolicy, McpAccessRule, McpSubScopeMode } from "@/types/mc
 import McpPluginScopeEditor from "@/components/settings/McpPluginScopeEditor.vue";
 import McpDatabaseAccessDialog from "./McpDatabaseAccessDialog.vue";
 import { databaseConnectionRow, editableDatabaseAccess, type McpDatabaseAccess, type McpDatabaseAccessPolicy } from "@/lib/mcp/mcpDatabaseAccess";
+import { mcpProductScope } from "@/lib/mcp/mcpProductScopes";
 import { openMcpCallHistory } from "@/lib/mcp/mcpCallHistory";
 
 /**
@@ -54,14 +55,8 @@ const emit = defineEmits<{
   "plugin-scope-saved": [policy: McpAccessPolicy];
 }>();
 
-// Built-in product providers with a sub-scope the server enforces per call.
-// Consul's datacenter is the connection's own setting, so it has none here.
-const PRODUCT_SCOPES: Partial<Record<string, { kind: string; titleKey: string }>> = {
-  nacos: { kind: "namespace", titleKey: "settings.mcpAccessTreeNacosNamespace" },
-};
-
 function pluginScopeFor(row: Pick<McpTreeConnectionRow, "connection">): { kind: string; title: string } | null {
-  const product = PRODUCT_SCOPES[row.connection.db_type];
+  const product = mcpProductScope(row.connection);
   if (product) return { kind: product.kind, title: t(product.titleKey) };
   const pluginId = row.connection.plugin_id;
   return pluginId ? (props.pluginScopes[pluginId] ?? null) : null;
@@ -69,7 +64,7 @@ function pluginScopeFor(row: Pick<McpTreeConnectionRow, "connection">): { kind: 
 
 /** Database scope only applies to connections whose MCP tools take a database. */
 function showsDatabaseScope(row: McpTreeConnectionRow): boolean {
-  return !PRODUCT_SCOPES[row.connection.db_type] && row.connection.db_type !== "consul" && !row.connection.plugin_id;
+  return !mcpProductScope(row.connection) && row.connection.db_type !== "consul" && !row.connection.plugin_id;
 }
 
 const { t } = useI18n();

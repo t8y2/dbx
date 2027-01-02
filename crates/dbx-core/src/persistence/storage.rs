@@ -6221,7 +6221,10 @@ impl Storage {
         }
         let connection_id = normalized_setting_id(connection_id, "connection id")?;
         let kind = kind.trim().to_string();
-        let value = value.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string);
+        // Whitespace is part of a RabbitMQ queue name, so a queue rule keeps it.
+        let value = value
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| if kind == "queue" { value } else { value.trim() }.to_string());
         self.with_conn(move |conn| {
             // Read, merge and write under the same storage lock: edits on two
             // connection rows must not overwrite one another's saved rules.
@@ -17312,6 +17315,23 @@ mod tests {
             assert_eq!(storage.load_app_settings_json().await.unwrap(), before);
             assert!(storage.load_mcp_access_policy().await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_queue_rules_keep_whitespace_and_other_scopes_are_trimmed() {
+        use crate::mcp_access::{McpAccessRule, McpSubScopeMode};
+        let path = temp_db_path("mcp-queue-rule-names");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let hidden = || Some(McpAccessRule { visible: Some(false), ..Default::default() });
+        let all = Some(McpSubScopeMode::All);
+        storage.set_mcp_plugin_scope_rule("rabbit", "queue", Some(" orders "), hidden(), all).await.unwrap();
+        storage.set_mcp_plugin_scope_rule("nacos", "namespace", Some(" dev "), hidden(), all).await.unwrap();
+        let access = storage.load_mcp_access_policy().await.unwrap();
+        assert!(!access.sub_scope_visible("rabbit", "queue", " orders "));
+        assert!(access.sub_scope_visible("rabbit", "queue", "orders"));
+        assert!(!access.sub_scope_visible("nacos", "namespace", "dev"));
+        let access = storage.set_mcp_plugin_scope_rule("rabbit", "queue", Some(" orders "), None, None).await.unwrap();
+        assert!(access.sub_scope_visible("rabbit", "queue", " orders "));
     }
 
     #[tokio::test]

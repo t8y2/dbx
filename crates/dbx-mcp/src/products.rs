@@ -21,6 +21,9 @@ use serde_json::{json, Value};
 pub enum Product {
     Nacos,
     Consul,
+    /// RabbitMQ management. Authorized by `run_rabbitmq_tool`, because the
+    /// connection type is shared with other message queues.
+    RabbitMq,
 }
 
 impl Product {
@@ -28,6 +31,7 @@ impl Product {
         match self {
             Product::Nacos => "nacos",
             Product::Consul => "consul",
+            Product::RabbitMq => "rabbitmq",
         }
     }
 
@@ -38,6 +42,7 @@ impl Product {
         match self {
             Product::Nacos => Some("namespace"),
             Product::Consul => None,
+            Product::RabbitMq => Some("queue"),
         }
     }
 }
@@ -80,6 +85,10 @@ pub async fn dispatch_local(
     match call.product {
         Product::Nacos => dispatch_nacos(state, connection_id, call.operation, &call.args).await,
         Product::Consul => dispatch_consul(state, connection_id, call.operation, &call.args).await,
+        #[cfg(feature = "mq-admin")]
+        Product::RabbitMq => dispatch_rabbitmq(state, connection_id, call.operation, &call.args).await,
+        #[cfg(not(feature = "mq-admin"))]
+        Product::RabbitMq => Err("Message queue support is not compiled into this DBX MCP build.".to_string()),
     }
 }
 
@@ -288,6 +297,145 @@ async fn dispatch_consul(
             )
         }
         other => Err(format!("Unknown Consul operation `{other}`")),
+    }
+}
+
+/// Arguments shared by the RabbitMQ operations; each one reads its own fields.
+#[cfg(feature = "mq-admin")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RabbitMqArgs {
+    #[serde(default)]
+    vhost: String,
+    #[serde(default)]
+    queue: Option<String>,
+    #[serde(default)]
+    exchange: Option<String>,
+    #[serde(default)]
+    connection: Option<String>,
+    /// `null` lists every queue, so that the server can filter before paging.
+    #[serde(default)]
+    pagination: Option<dbx_core::mq::MqListPageRequest>,
+}
+
+#[cfg(feature = "mq-admin")]
+impl RabbitMqArgs {
+    fn namespace(&self) -> dbx_core::mq::NamespaceRef {
+        dbx_core::mq::NamespaceRef { tenant: RABBITMQ_TENANT.into(), namespace: self.vhost.clone() }
+    }
+
+    fn queue(&self) -> Result<dbx_core::mq::TopicRef, String> {
+        let queue = self.queue.clone().ok_or("INVALID_ARGUMENTS: queue is required")?;
+        Ok(dbx_core::mq::TopicRef {
+            tenant: RABBITMQ_TENANT.into(),
+            namespace: self.vhost.clone(),
+            topic: queue,
+            ..Default::default()
+        })
+    }
+}
+
+#[cfg(feature = "mq-admin")]
+const RABBITMQ_TENANT: &str = "_rabbitmq";
+
+#[cfg(feature = "mq-admin")]
+#[derive(Deserialize)]
+struct RabbitMqQueueOptions {
+    durable: bool,
+    arguments: serde_json::Map<String, Value>,
+}
+
+#[cfg(feature = "mq-admin")]
+#[derive(Deserialize)]
+struct RabbitMqNameArgs {
+    name: String,
+}
+
+#[cfg(feature = "mq-admin")]
+async fn dispatch_rabbitmq(
+    state: &dbx_core::connection::AppState,
+    id: &str,
+    operation: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    use dbx_core::mq::{service as mq, ListTopicsOpts, MqBindingInfo, MqExchangeInfo, MqPolicyInfo};
+    let target = parse::<RabbitMqArgs>(args)?;
+    let ns = target.namespace();
+    match operation {
+        "list_vhosts" => to_json(mq::mq_list_namespaces_core(state, id, RABBITMQ_TENANT).await?),
+        "list_queues" => match target.pagination {
+            Some(page) => to_json(mq::mq_list_topics_page_core(state, id, ns, ListTopicsOpts::default(), page).await?),
+            None => to_json(mq::mq_list_topics_core(state, id, ns, ListTopicsOpts::default()).await?),
+        },
+        "get_queue" => {
+            let queue = target.queue()?;
+            let stats = mq::mq_get_topic_stats_core(state, id, queue.clone()).await?;
+            let mut config = mq::mq_get_topic_internal_stats_core(state, id, queue).await?;
+            // The agent wraps the declared settings as `{"configs": {...}}`.
+            if let Some(configs) = config.get_mut("configs") {
+                config = configs.take();
+            }
+            Ok(json!({ "stats": to_json(stats)?, "config": config }))
+        }
+        "list_exchanges" => {
+            let page = target.pagination.ok_or("INVALID_ARGUMENTS: pagination is required")?;
+            to_json(mq::mq_list_exchanges_page_core(state, id, ns, page).await?)
+        }
+        "list_bindings" => to_json(mq::mq_list_bindings_core(state, id, ns, target.exchange, target.queue).await?),
+        "list_policies" => to_json(mq::mq_list_policies_core(state, id, ns).await?),
+        "list_connections" => to_json(mq::mq_list_client_connections_core(state, id, ns).await?),
+        "list_channels" => to_json(mq::mq_list_client_channels_core(state, id, ns, target.connection).await?),
+        "list_consumers" => to_json(mq::mq_list_consumers_core(state, id, target.queue()?, String::new()).await?),
+        "get_overview" => to_json(mq::mq_get_overview_core(state, id).await?),
+        "list_nodes" => to_json(mq::mq_list_nodes_core(state, id).await?),
+        "create_queue" => {
+            let options = parse::<RabbitMqQueueOptions>(args)?;
+            mq::mq_create_queue_core(state, id, target.queue()?, options.durable, options.arguments).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "create_exchange" => {
+            let exchange = parse::<MqExchangeInfo>(args)?;
+            mq::mq_create_exchange_core(
+                state,
+                id,
+                ns,
+                &exchange.name,
+                &exchange.exchange_type,
+                exchange.durable,
+                exchange.auto_delete,
+            )
+            .await?;
+            Ok(json!({ "ok": true }))
+        }
+        "bind" => {
+            mq::mq_bind_core(state, id, ns, parse::<MqBindingInfo>(args)?).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "unbind" => {
+            mq::mq_unbind_core(state, id, ns, parse::<MqBindingInfo>(args)?).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "purge_queue" => {
+            mq::mq_clear_backlog_core(state, id, target.queue()?, String::new()).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "delete_queue" => {
+            mq::mq_delete_topic_core(state, id, target.queue()?, false).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "delete_exchange" => {
+            mq::mq_delete_exchange_core(state, id, ns, &parse::<RabbitMqNameArgs>(args)?.name).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "set_policy" => {
+            mq::mq_set_policy_core(state, id, ns, parse::<MqPolicyInfo>(args)?).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "delete_policy" => {
+            mq::mq_delete_policy_core(state, id, ns, &parse::<RabbitMqNameArgs>(args)?.name).await?;
+            Ok(json!({ "ok": true }))
+        }
+        other => Err(format!("Unknown RabbitMQ operation `{other}`")),
     }
 }
 

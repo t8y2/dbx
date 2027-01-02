@@ -416,6 +416,9 @@ import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
 import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } from "@/lib/mcp/mcpDatabaseAccess";
 import McpAccessTree from "@/components/settings/McpAccessTree.vue";
+import McpDataMaskingPanel from "@/components/settings/McpDataMaskingPanel.vue";
+import DataMaskingStatusStrip from "@/components/settings/DataMaskingStatusStrip.vue";
+import { DEFAULT_DATA_MASKING_POLICY, normalizeDataMaskingPolicy, type DataMaskingChannel, type DataMaskingPolicy } from "@/lib/mcp/mcpMasking";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
 import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
@@ -792,6 +795,7 @@ function cancelUnsavedSettingsClose() {
 function discardUnsavedSettingsAndClose() {
   showUnsavedSettingsCloseConfirm.value = false;
   syncMcpPolicyBaseline(mcpPolicyBaseline.value);
+  syncDataMaskingPolicyBaseline(dataMaskingPolicyBaseline.value);
   finishSettingsClose(false);
 }
 
@@ -3235,7 +3239,8 @@ function hasChanges(): boolean {
     editDuckDbWorkerProcessIsolation.value !== settingsStore.desktopSettings.duckdb_worker_process_isolation ||
     normalizeDuckDbWorkerMaxProcesses(editDuckDbWorkerMaxProcesses.value) !== settingsStore.desktopSettings.duckdb_worker_max_processes ||
     editSidebarTablePageSize.value !== (settingsStore.desktopSettings.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE) ||
-    mcpPolicyHasUnsavedChanges()
+    mcpPolicyHasUnsavedChanges() ||
+    dataMaskingHasUnsavedChanges()
   );
 }
 
@@ -3318,6 +3323,7 @@ async function persistSettings() {
     await connectionStore.refreshSidebarObjectPagination();
   }
   await commitMcpPolicyDraft();
+  await commitDataMaskingPolicyDraft();
 }
 
 function applySettingsErrorToast(error: unknown) {
@@ -4571,6 +4577,7 @@ const settingsCategoryNav = computed<{ value: SettingsCategory; label: string }[
   { value: "sync", label: t("settings.syncTab") },
   { value: "ai", label: t("settings.aiTab") },
   { value: "mcp" as const, label: t("settings.mcpTab") },
+  { value: "masking" as const, label: t("settings.dataMaskingTab") },
   { value: "updates" as const, label: t("settings.updatesTab") },
   ...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),
   { value: "about", label: t("settings.aboutTab") },
@@ -5080,6 +5087,110 @@ const mcpInstallError = ref(false);
 const mcpPolicyDraft = ref<McpGlobalPolicy>(normalizeMcpGlobalPolicy(settingsStore.mcpGlobalPolicy));
 const mcpPolicyBaseline = ref<McpGlobalPolicy>(normalizeMcpGlobalPolicy(settingsStore.mcpGlobalPolicy));
 const mcpDatabaseEditedOverrides = new Map<string, Set<string>>();
+
+const dataMaskingLoading = ref(false);
+const dataMaskingSaving = ref(false);
+const dataMaskingLoadError = ref("");
+const dataMaskingPolicyDraft = ref<DataMaskingPolicy>(normalizeDataMaskingPolicy(settingsStore.dataMaskingPolicy));
+const dataMaskingPolicyBaseline = ref<DataMaskingPolicy>(normalizeDataMaskingPolicy(settingsStore.dataMaskingPolicy));
+const dataMaskingFocusChannel = ref<DataMaskingChannel | null>(null);
+const dataMaskingFocusRevision = ref(0);
+const dataMaskingControlsDisabled = computed(() => dataMaskingLoading.value || dataMaskingSaving.value || Boolean(dataMaskingLoadError.value));
+
+function navigateToDataMaskingChannel(channel: DataMaskingChannel) {
+  dataMaskingFocusChannel.value = channel;
+  dataMaskingFocusRevision.value += 1;
+  activeSettingsTab.value = "masking";
+}
+
+function syncDataMaskingPolicyBaseline(policy: DataMaskingPolicy) {
+  const next = normalizeDataMaskingPolicy(policy);
+  dataMaskingPolicyBaseline.value = next;
+  dataMaskingPolicyDraft.value = normalizeDataMaskingPolicy(next);
+}
+
+function dataMaskingPoliciesEqual(left: DataMaskingPolicy, right: DataMaskingPolicy): boolean {
+  return JSON.stringify(normalizeDataMaskingPolicy(left)) === JSON.stringify(normalizeDataMaskingPolicy(right));
+}
+
+function stageDataMaskingPolicy(next: DataMaskingPolicy) {
+  dataMaskingPolicyDraft.value = normalizeDataMaskingPolicy(next);
+}
+
+function dataMaskingHasUnsavedChanges(): boolean {
+  return !dataMaskingPoliciesEqual(dataMaskingPolicyDraft.value, dataMaskingPolicyBaseline.value);
+}
+
+const dataMaskingDirty = computed(() => dataMaskingHasUnsavedChanges());
+
+function showMaskingUnsavedDot(value: SettingsCategory): boolean {
+  return value === "masking" && dataMaskingDirty.value;
+}
+
+function maskingUnsavedDotClass(): string {
+  return activeSettingsTab.value === "masking" ? "bg-amber-200" : "bg-amber-500";
+}
+
+async function reloadDataMaskingPolicy() {
+  dataMaskingLoading.value = true;
+  dataMaskingLoadError.value = "";
+  try {
+    await settingsStore.initDataMaskingPolicy(true);
+    syncDataMaskingPolicyBaseline(settingsStore.dataMaskingPolicy);
+  } catch (e: any) {
+    dataMaskingLoadError.value = e?.message || String(e);
+  } finally {
+    dataMaskingLoading.value = false;
+  }
+}
+
+async function commitDataMaskingPolicyDraft(): Promise<void> {
+  if (dataMaskingSaving.value || !dataMaskingHasUnsavedChanges()) return;
+  const snapshot = normalizeDataMaskingPolicy(dataMaskingPolicyDraft.value);
+  dataMaskingSaving.value = true;
+  try {
+    await settingsStore.updateDataMaskingPolicy(snapshot);
+    if (dataMaskingPoliciesEqual(dataMaskingPolicyDraft.value, snapshot)) {
+      syncDataMaskingPolicyBaseline(settingsStore.dataMaskingPolicy);
+    }
+  } finally {
+    dataMaskingSaving.value = false;
+  }
+}
+
+function resetDataMaskingDefaults() {
+  if (dataMaskingControlsDisabled.value) return;
+  dataMaskingPolicyDraft.value = normalizeDataMaskingPolicy(DEFAULT_DATA_MASKING_POLICY);
+}
+
+function discardDataMaskingDraft() {
+  if (dataMaskingControlsDisabled.value) return;
+  syncDataMaskingPolicyBaseline(dataMaskingPolicyBaseline.value);
+}
+
+async function applyDataMaskingSettings(): Promise<boolean> {
+  const hadChanges = dataMaskingHasUnsavedChanges();
+  try {
+    await commitDataMaskingPolicyDraft();
+    if (hadChanges) {
+      toast(t("settings.mcpMasking.savedToast"), 2500);
+    }
+    return true;
+  } catch (error) {
+    applySettingsErrorToast(error);
+    return false;
+  }
+}
+
+async function applyDataMaskingAndClose() {
+  if (!dataMaskingHasUnsavedChanges()) {
+    closeSettings();
+    return;
+  }
+  if (await applyDataMaskingSettings()) {
+    closeSettings();
+  }
+}
 
 function syncMcpPolicyBaseline(policy: McpGlobalPolicy) {
   mcpDatabaseEditedOverrides.clear();
@@ -7391,6 +7502,7 @@ watch(
       } finally {
         mcpPolicyLoading.value = false;
       }
+      await reloadDataMaskingPolicy();
       await settingsStore.initAiConfigs();
       await settingsStore.initDesktopSettings();
       editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
@@ -7431,6 +7543,7 @@ watch(
       mcpPolicyRecoveryConfirmation.value = false;
       mcpCapabilityBrowserState.value = initialMcpCapabilityBrowserState();
       syncMcpPolicyBaseline(mcpPolicyBaseline.value);
+      syncDataMaskingPolicyBaseline(dataMaskingPolicyBaseline.value);
     }
   },
   { immediate: true },
@@ -9651,7 +9764,10 @@ onUnmounted(() => {
       <div class="settings-layout flex min-h-0 flex-1 flex-col gap-3 overflow-visible lg:flex-row">
         <nav class="settingsCategoryNav settings-category-nav flex min-h-0 shrink-0 gap-1 overflow-x-auto border-b pb-3 lg:w-52 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:border-b-0 lg:border-r lg:pb-0 lg:pr-3">
           <button v-for="category in settingsCategoryNav" :key="category.value" type="button" :class="settingsCategoryButton(category.value)" @click="onSettingsCategoryClick(category.value)">
-            {{ category.label }}
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ category.label }}</span>
+              <span v-show="showMaskingUnsavedDot(category.value)" class="size-1.5 shrink-0 rounded-full" :class="maskingUnsavedDotClass()" :title="t('settings.mcpMasking.unsavedBadge')" data-data-masking-nav-unsaved-dot />
+            </span>
           </button>
         </nav>
 
@@ -14357,6 +14473,7 @@ LIMIT 100;</pre>
 
             <!-- AI Settings Tab -->
             <section v-else-if="activeSettingsTab === 'ai'" data-settings-search-id="ai" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('ai')]">
+              <DataMaskingStatusStrip :masking="dataMaskingPolicyDraft" channel="ai_chat" :has-unsaved="dataMaskingDirty" @navigate="navigateToDataMaskingChannel" />
               <!-- Config List View -->
               <div v-if="aiConfigListMode === 'list'" class="space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -15357,6 +15474,8 @@ LIMIT 100;</pre>
                 </div>
               </div>
 
+              <DataMaskingStatusStrip :masking="dataMaskingPolicyDraft" channel="mcp" :has-unsaved="dataMaskingDirty" @navigate="navigateToDataMaskingChannel" />
+
               <Tabs v-model="mcpManagementTab" class="space-y-4">
                 <TabsList class="grid h-9 w-full grid-cols-3">
                   <TabsTrigger value="access">{{ t("settings.mcpManagementAccess") }}</TabsTrigger>
@@ -16070,6 +16189,28 @@ LIMIT 100;</pre>
               </Tabs>
             </section>
 
+            <section v-else-if="activeSettingsTab === 'masking'" data-settings-search-id="masking" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('masking')]">
+              <div v-if="dataMaskingLoadError" role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+                <span>{{ t("settings.mcpPolicyLoadFailed", { error: dataMaskingLoadError }) }}</span>
+                <Button variant="outline" size="sm" :disabled="dataMaskingLoading" @click="reloadDataMaskingPolicy">{{ t("settings.mcpPolicyRetry") }}</Button>
+              </div>
+              <McpDataMaskingPanel
+                v-else
+                :masking="dataMaskingPolicyDraft"
+                :mcp-policy="mcpPolicyDraft"
+                :layout="connectionStore.sidebarLayout"
+                :connections="mcpSelectableConnections"
+                :disabled="dataMaskingControlsDisabled"
+                :focus-channel="dataMaskingFocusChannel"
+                :focus-channel-revision="dataMaskingFocusRevision"
+                :has-unsaved="dataMaskingDirty"
+                :load-databases="loadMcpTreeDatabases"
+                @update:masking="stageDataMaskingPolicy"
+                @apply="applyDataMaskingSettings"
+                @discard="discardDataMaskingDraft"
+              />
+            </section>
+
             <section v-else-if="activeSettingsTab === 'updates'" data-settings-search-id="updates" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('updates')]">
               <div class="space-y-3 rounded-lg border bg-muted/20 p-4">
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -16490,6 +16631,26 @@ LIMIT 100;</pre>
           {{ t("settings.apply") }}
         </Button>
         <Button :disabled="hasApplyBlocker" @click="applySettingsAndClose">
+          {{ t("settings.applyAndClose") }}
+        </Button>
+      </DialogFooter>
+
+      <DialogFooter v-else-if="activeSettingsTab === 'masking'" class="shrink-0 mx-0 mb-0 flex-row flex-wrap items-center justify-end gap-2 rounded-none border-t border-border/60 bg-transparent px-0 pb-0 pt-3 sm:flex-row sm:gap-2 [&>button]:w-auto [&>button]:shrink-0">
+        <Button variant="outline" :disabled="dataMaskingControlsDisabled" @click="resetDataMaskingDefaults">
+          {{ t("settings.resetDefaults") }}
+        </Button>
+        <div class="flex-1" />
+        <span v-show="dataMaskingDirty" class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200" data-data-masking-footer-unsaved>
+          <span class="size-1.5 rounded-full bg-amber-500" />
+          <span>{{ t("settings.mcpMasking.unsavedBadge") }}</span>
+        </span>
+        <Button variant="outline" @click="closeSettings">
+          {{ t("common.close") }}
+        </Button>
+        <Button :disabled="!dataMaskingHasUnsavedChanges() || dataMaskingControlsDisabled" data-data-masking-apply @click="applyDataMaskingSettings">
+          {{ t("settings.apply") }}
+        </Button>
+        <Button :disabled="dataMaskingControlsDisabled" data-data-masking-apply-and-close @click="applyDataMaskingAndClose">
           {{ t("settings.applyAndClose") }}
         </Button>
       </DialogFooter>

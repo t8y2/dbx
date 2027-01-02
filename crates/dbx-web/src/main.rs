@@ -1616,6 +1616,14 @@ async fn serve() -> Result<(), String> {
             get(routes::app_settings::load_mcp_global_policy).put(routes::app_settings::save_mcp_global_policy),
         )
         .route(
+            "/app-settings/data-masking-policy",
+            get(routes::app_settings::load_data_masking_policy).put(routes::app_settings::save_data_masking_policy),
+        )
+        .route("/app-settings/data-masking/preview-sql", post(routes::app_settings::preview_data_masking_sql))
+        .route("/app-settings/data-masking/compute-hashes", post(routes::app_settings::compute_data_masking_hashes))
+        .route("/app-settings/mcp-masking/preview-sql", post(routes::app_settings::preview_mcp_masking_sql))
+        .route("/app-settings/mcp-masking/compute-hashes", post(routes::app_settings::compute_mcp_masking_hashes))
+        .route(
             "/app-settings/web-login-captcha",
             get(routes::app_settings::load_web_login_captcha).put(routes::app_settings::save_web_login_captcha),
         )

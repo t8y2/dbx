@@ -1,3 +1,4 @@
+import { createI18n } from "vue-i18n";
 import { describe, expect, it, vi } from "vitest";
 import i18nSource from "@/i18n/index.ts?raw";
 
@@ -41,7 +42,7 @@ const keys = [
 ];
 
 function mcpMessages(value: unknown, prefix = ""): Record<string, string> {
-  if (typeof value === "string") return /^(settings\.mcp|history\.detail\.mcp|pluginPlatform\.(mcpTools|externalMcp))/.test(prefix) ? { [prefix]: value } : {};
+  if (typeof value === "string") return /^(settings\.(?:dataMaskingTab$|mcp)|history\.detail\.mcp|pluginPlatform\.(mcpTools|externalMcp))/.test(prefix) ? { [prefix]: value } : {};
   if (!value || typeof value !== "object") return {};
   return Object.assign({}, ...Object.entries(value).map(([key, child]) => mcpMessages(child, prefix ? `${prefix}.${key}` : key)));
 }
@@ -50,7 +51,7 @@ const placeholders = (message: string) => [...message.matchAll(/\{([\w]+)\}/g)].
 // New capability/access-control messages must be translated explicitly. Older
 // installation and SQL-approval labels still use the supported English fallback.
 const requiresOwnTranslation = (key: string) =>
-  /^(settings\.mcp(?:AccessLevel|AccessTree|Database(?:Configure|Apply|SaveHint|SavedInherited|SelectResults|Batch|ShowMore|RemoveConfirm)|Browser|Capabilities|Confirmation|Coverage|ManagementCapabilities$|OpenCallHistory$|PermissionsDraftHint$|Plugin|Tool(?:Approval|Consul|Detail|Nacos|SkippedConnections)|Toolset)|history\.detail\.mcp(?:Client|Transport|Access|Confirmation)$|pluginPlatform\.(?:mcpTools|externalMcp))/.test(
+  /^(settings\.(?:dataMaskingTab$|mcp(?:AccessLevel|AccessTree|Database(?:Configure|Apply|SaveHint|SavedInherited|SelectResults|Batch|ShowMore|RemoveConfirm)|Browser|Capabilities|Confirmation|Coverage|ManagementCapabilities$|ManagementMasking$|Masking\.|OpenCallHistory$|PermissionsDraftHint$|Plugin|Tool(?:Approval|Consul|Detail|Nacos|SkippedConnections)|Toolset))|history\.detail\.mcp(?:Client|Transport|Access|Confirmation)$|pluginPlatform\.(?:mcpTools|externalMcp))/.test(
     key,
   );
 
@@ -63,12 +64,20 @@ describe("MCP permission text", () => {
     const { withEnglishFallback } = await vi.importActual<typeof import("@/i18n/locales/fallback")>("@/i18n/locales/fallback");
     const translated = mcpMessages(withEnglishFallback(messages));
     expect(Object.keys(translated).sort(), locale).toEqual(Object.keys(english).sort());
+    const i18n = createI18n({ legacy: false, locale, messages: { [locale]: messages } });
     for (const [key, message] of Object.entries(english)) {
       // Legacy sentence fragments may intentionally be empty (e.g. Korean
       // puts the entire listener hint after its interpolated host).
       expect(translated[key], `${locale}.${key}`).toEqual(requiresOwnTranslation(key) ? expect.stringMatching(/\S/) : expect.any(String));
       expect(placeholders(translated[key]), `${locale}.${key}`).toEqual(placeholders(message));
+      if (key.startsWith("settings.mcpMasking.") || key === "settings.mcpManagementMasking" || key === "settings.dataMaskingTab") {
+        const params = Object.fromEntries(placeholders(translated[key]).map((name) => [name, "1"]));
+        const compiled = i18n.global.t(key, params);
+        expect(compiled, `${locale}.${key} vue-i18n compile`).toEqual(expect.stringMatching(/\S/));
+      }
     }
+    expect(i18n.global.t("settings.mcpMasking.builtin.email.matchHint")).toContain("user@domain");
+    expect(i18n.global.t("settings.mcpMasking.ruleColumnRegexPlaceholder")).toContain("^(?:secret|private)_.*$");
     if (locale !== "en") {
       for (const key of [
         "settings.mcpToolNacosSearchConfigs",

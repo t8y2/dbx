@@ -769,6 +769,33 @@ pub async fn execute_tool(
     execute_tool_scoped(tool_call, state, connection_id, database, &[], default_schema, db_type, sql_permissions).await
 }
 
+/// Execute a tool call without applying `DataMaskingChannel::AiChat` masking.
+///
+/// Reserved for `dbx-mcp`'s `LocalBackend`, where `DbxMcpServer` owns
+/// channel-specific masking (`Mcp` vs CLI `AiChat`) on the outer MCP wire layer.
+pub async fn execute_tool_unmasked(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+) -> ToolResult {
+    Box::pin(execute_tool_scoped_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        &[],
+        default_schema,
+        db_type,
+        sql_permissions,
+        false,
+    ))
+    .await
+}
+
 /// Execute a tool call with the run's database scope.
 ///
 /// `database_scope` lists the databases this run is allowed to touch: the
@@ -786,6 +813,63 @@ pub async fn execute_tool_scoped(
     default_schema: Option<&str>,
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
+) -> ToolResult {
+    Box::pin(execute_tool_scoped_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        database_scope,
+        default_schema,
+        db_type,
+        sql_permissions,
+        true,
+    ))
+    .await
+}
+
+async fn compile_ai_chat_masker(
+    state: &Arc<AppState>,
+    connection_id: &str,
+    sub_scope: Option<&str>,
+    mask_for_ai_chat: bool,
+) -> Result<Box<crate::mcp_masking::CompiledMasker>, String> {
+    if !mask_for_ai_chat {
+        return Ok(Box::new(crate::mcp_masking::CompiledMasker::disabled()));
+    }
+    let policy = state.storage.load_data_masking_policy().await?;
+    if !policy.is_enabled_for_ai_chat() {
+        return Ok(Box::new(crate::mcp_masking::CompiledMasker::disabled()));
+    }
+    let hmac_key = if policy.uses_stable_hash_for_channel(crate::mcp_masking::DataMaskingChannel::AiChat) {
+        Some(state.storage.load_or_create_data_masking_hmac_key().await.map_err(|err| {
+            format!("DATA_MASKING_POLICY_INVALID: Data masking StableHash HMAC key could not be loaded: {err}")
+        })?)
+    } else {
+        None
+    };
+    crate::mcp_masking::CompiledMasker::compile_for_channel(
+        &policy,
+        crate::mcp_masking::DataMaskingChannel::AiChat,
+        connection_id,
+        sub_scope,
+        hmac_key.as_deref(),
+    )
+    .map(Box::new)
+    .map_err(|err| format!("{}: {}", err.code(), err.message()))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_tool_scoped_inner(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    database_scope: &[String],
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    mask_for_ai_chat: bool,
 ) -> ToolResult {
     // Agent loops for different conversations may share a physical connection.
     // Lock only the database tool future; model generation and non-DB tools stay
@@ -808,17 +892,46 @@ pub async fn execute_tool_scoped(
         "list_tables" => execute_list_tables(tool_call, state, connection_id, database, default_schema, db_type).await,
         "get_columns" => execute_get_columns(tool_call, state, connection_id, database, default_schema, db_type).await,
         "execute_query" => {
-            execute_execute_query(tool_call, state, connection_id, database, default_schema, db_type, sql_permissions)
-                .await
+            execute_execute_query(
+                tool_call,
+                state,
+                connection_id,
+                database,
+                default_schema,
+                db_type,
+                sql_permissions,
+                mask_for_ai_chat,
+            )
+            .await
         }
         "get_sample_data" => {
-            execute_get_sample_data(tool_call, state, connection_id, database, default_schema, db_type).await
+            Box::pin(execute_get_sample_data(
+                tool_call,
+                state,
+                connection_id,
+                database,
+                default_schema,
+                db_type,
+                mask_for_ai_chat,
+            ))
+            .await
         }
         "list_collections" => execute_list_collections(tool_call, state, connection_id, database, db_type).await,
-        "browse_collection" => execute_browse_collection(tool_call, state, connection_id, database, db_type).await,
+        "browse_collection" => {
+            Box::pin(execute_browse_collection(tool_call, state, connection_id, database, db_type, mask_for_ai_chat))
+                .await
+        }
         "explain_query" => {
-            let (text_result, explain_data) =
-                execute_explain_query(tool_call, state, connection_id, database, default_schema, db_type).await;
+            let (text_result, explain_data) = Box::pin(execute_explain_query(
+                tool_call,
+                state,
+                connection_id,
+                database,
+                default_schema,
+                db_type,
+                mask_for_ai_chat,
+            ))
+            .await;
             match text_result {
                 Ok(content) => {
                     return ToolResult {
@@ -841,7 +954,8 @@ pub async fn execute_tool_scoped(
             }
         }
         "execute_redis_command" => {
-            execute_redis_command(tool_call, state, connection_id, database, database_scope).await
+            Box::pin(execute_redis_command(tool_call, state, connection_id, database, database_scope, mask_for_ai_chat))
+                .await
         }
         "get_current_time" => execute_get_current_time(tool_call),
         // Skill tools are filesystem-only: `tool_uses_database` must keep
@@ -1114,6 +1228,7 @@ fn sql_matches_confirmed_write(executed_sql: &str, confirmed: &Option<String>) -
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_execute_query(
     tool_call: &ToolCall,
     state: &Arc<AppState>,
@@ -1122,34 +1237,8 @@ async fn execute_execute_query(
     default_schema: Option<&str>,
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
+    mask_for_ai_chat: bool,
 ) -> Result<String, String> {
-    execute_execute_query_with_result(
-        tool_call,
-        state,
-        connection_id,
-        database,
-        default_schema,
-        db_type,
-        sql_permissions,
-    )
-    .await
-    .map(|(text, _)| text)
-}
-
-/// Shared core of the `execute_query` agent tool. Safety gates, session
-/// pinning, and text formatting are identical to the tool executed through
-/// `execute_tool`; the raw result rides along so the MCP server can emit
-/// `structuredContent` without executing the query twice (#15149). The
-/// MongoDB shell branch carries no SQL result.
-async fn execute_execute_query_with_result(
-    tool_call: &ToolCall,
-    state: &Arc<AppState>,
-    connection_id: &str,
-    database: &str,
-    default_schema: Option<&str>,
-    db_type: &DatabaseType,
-    sql_permissions: AgentSqlPermissions,
-) -> Result<(String, Option<QueryResult>), String> {
     Box::pin(execute_execute_query_with_result_inner(
         tool_call,
         state,
@@ -1159,8 +1248,10 @@ async fn execute_execute_query_with_result(
         db_type,
         sql_permissions,
         None,
+        mask_for_ai_chat,
     ))
     .await
+    .map(|(text, _)| text)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1173,6 +1264,7 @@ async fn execute_execute_query_with_result_inner(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
     snapshot_row_limit: Option<usize>,
+    mask_for_ai_chat: bool,
 ) -> Result<(String, Option<QueryResult>), String> {
     let sql = tool_call.arguments.get("sql").and_then(|v| v.as_str()).ok_or("Missing required parameter: sql")?.trim();
 
@@ -1185,9 +1277,17 @@ async fn execute_execute_query_with_result_inner(
     let cell_window = QueryCellWindow::from_arguments(&tool_call.arguments);
 
     if *db_type == DatabaseType::MongoDb {
-        return execute_mongo_query(state, connection_id, database, sql, limit.max(1), cell_window)
-            .await
-            .map(|text| (text, None));
+        return Box::pin(execute_mongo_query(
+            state,
+            connection_id,
+            database,
+            sql,
+            limit.max(1),
+            cell_window,
+            mask_for_ai_chat,
+        ))
+        .await
+        .map(|text| (text, None));
     }
 
     // Classify SQL risk using the concrete database dialect.
@@ -1235,6 +1335,8 @@ async fn execute_execute_query_with_result_inner(
         ));
     }
 
+    let masker = compile_ai_chat_masker(state, connection_id, Some(database), mask_for_ai_chat).await?;
+
     // Stateful callers (e.g. MCP sessions) pin the query to their dedicated
     // connection pool so USE/SET and other session state is preserved.
     let client_session_id =
@@ -1277,7 +1379,7 @@ async fn execute_execute_query_with_result_inner(
         execution_id: Some(execution_id.clone()),
         ..Default::default()
     };
-    let query = crate::query::execute_sql_statement_with_options(
+    let query = Box::pin(crate::query::execute_sql_statement_with_options(
         state,
         connection_id,
         database,
@@ -1285,7 +1387,7 @@ async fn execute_execute_query_with_result_inner(
         default_schema,
         Some(cancel_token),
         options,
-    );
+    ));
     let executed = match snapshot_row_limit {
         Some(rows) => {
             use crate::db::QuerySnapshotBudget;
@@ -1303,7 +1405,38 @@ async fn execute_execute_query_with_result_inner(
     }
     cancel_guard.execution_id = None;
     drop(registered);
-    let result = executed?;
+    let mut result = match executed {
+        Ok(res) => res,
+        Err(error) => {
+            if mask_for_ai_chat {
+                let (scrubbed, _) = masker.mask_text_for_sql(&error, Some(*db_type), Some(database), sql);
+                return Err(scrubbed);
+            }
+            return Err(error);
+        }
+    };
+
+    if mask_for_ai_chat {
+        let non_sql_rest = matches!(
+            *db_type,
+            DatabaseType::Solr
+                | DatabaseType::Elasticsearch
+                | DatabaseType::Qdrant
+                | DatabaseType::Milvus
+                | DatabaseType::Weaviate
+                | DatabaseType::ChromaDb
+                | DatabaseType::Neo4j
+        );
+        let ctx = crate::mcp_masking::TabularMaskContext {
+            sql: (!non_sql_rest).then_some(sql),
+            db_type: Some(*db_type),
+            active_database: Some(database),
+            ..Default::default()
+        };
+        masker
+            .mask_tabular_with_context(&mut result, ctx)
+            .map_err(|err| format!("{}: {}", err.code(), err.message()))?;
+    }
 
     // Snapshot callers slice and format only the returned page so they do not
     // waste CPU rendering rows held back for subsequent cursor pages.
@@ -1394,6 +1527,7 @@ async fn execute_query_tool_with_snapshot_limit_inner(
         db_type,
         sql_permissions,
         snapshot_row_limit,
+        false,
     ))
     .await
     {
@@ -1427,6 +1561,7 @@ async fn execute_mongo_query(
     source: &str,
     limit: usize,
     cell_window: QueryCellWindow,
+    mask_for_ai_chat: bool,
 ) -> Result<String, String> {
     let command = crate::mongo_shell::parse(source).map_err(|error| {
         format!(
@@ -1440,7 +1575,35 @@ async fn execute_mongo_query(
         );
     }
 
-    let result = crate::mongo_ops::execute_mongo_command_core(state, connection_id, database, &command, limit).await?;
+    let (mongo_effective_db, mongo_collection, mongo_distinct_field) =
+        crate::mcp_masking::resolve_mongo_masking_target(&command, database);
+    let masker = compile_ai_chat_masker(state, connection_id, Some(mongo_effective_db), mask_for_ai_chat).await?;
+
+    let mut result =
+        match crate::mongo_ops::execute_mongo_command_core(state, connection_id, database, &command, limit).await {
+            Ok(res) => res,
+            Err(error) => {
+                if mask_for_ai_chat {
+                    let (scrubbed, _) = masker.mask_text(&error);
+                    return Err(scrubbed);
+                }
+                return Err(error);
+            }
+        };
+
+    if mask_for_ai_chat {
+        let mongo_ctx = crate::mcp_masking::TabularMaskContext {
+            sql: None,
+            db_type: Some(DatabaseType::MongoDb),
+            active_database: Some(mongo_effective_db),
+            default_source_table: mongo_collection.as_deref(),
+            default_source_column: mongo_distinct_field.as_deref(),
+        };
+        masker
+            .mask_tabular_with_context(&mut result, mongo_ctx)
+            .map_err(|err| format!("{}: {}", err.code(), err.message()))?;
+    }
+
     format_query_result_as_text(&result, limit, cell_window)
 }
 
@@ -1456,6 +1619,7 @@ async fn execute_redis_command(
     connection_id: &str,
     database: &str,
     database_scope: &[String],
+    mask_for_ai_chat: bool,
 ) -> Result<String, String> {
     let command = tool_call
         .arguments
@@ -1479,10 +1643,26 @@ async fn execute_redis_command(
     }
 
     let db = redis_target_database(tool_call, state, connection_id, database, database_scope).await?;
+    let db_scope = db.to_string();
+    let masker = compile_ai_chat_masker(state, connection_id, Some(&db_scope), mask_for_ai_chat).await?;
 
-    let result = crate::redis_ops::redis_execute_command_core(state, connection_id, db, &command, false)
-        .await
-        .map_err(|error| format!("Failed to execute {command_name}: {error}"))?;
+    let mut result = match crate::redis_ops::redis_execute_command_core(state, connection_id, db, &command, false).await
+    {
+        Ok(res) => res,
+        Err(error) => {
+            let msg = format!("Failed to execute {command_name}: {error}");
+            if mask_for_ai_chat {
+                return Err(masker.mask_text(&msg).0);
+            }
+            return Err(msg);
+        }
+    };
+
+    if mask_for_ai_chat {
+        masker
+            .mask_redis_command_value(&command, &mut result.value)
+            .map_err(|err| format!("{}: {}", err.code(), err.message()))?;
+    }
 
     Ok(format_redis_result_as_text(&result, QueryCellWindow::from_arguments(&tool_call.arguments)))
 }
@@ -1754,6 +1934,7 @@ async fn execute_get_sample_data(
     database: &str,
     default_schema: Option<&str>,
     db_type: &DatabaseType,
+    mask_for_ai_chat: bool,
 ) -> Result<String, String> {
     let database = effective_database(tool_call, database);
     let table =
@@ -1803,6 +1984,7 @@ async fn execute_get_sample_data(
         schema.as_deref(),
         db_type,
         AgentSqlPermissions::default(),
+        mask_for_ai_chat,
     )
     .await
 }
@@ -1837,6 +2019,7 @@ async fn execute_explain_query(
     database: &str,
     default_schema: Option<&str>,
     db_type: &DatabaseType,
+    mask_for_ai_chat: bool,
 ) -> (Result<String, String>, Option<serde_json::Value>) {
     let sql = match tool_call.arguments.get("sql").and_then(|v| v.as_str()) {
         Some(s) => s.trim(),
@@ -1865,6 +2048,11 @@ async fn execute_explain_query(
         }
     }
 
+    let masker = match compile_ai_chat_masker(state, connection_id, Some(database), mask_for_ai_chat).await {
+        Ok(masker) => masker,
+        Err(error) => return (Err(error), None),
+    };
+
     let connection_config = state.configs.read().await.get(connection_id).cloned();
     let explain_timeout_secs = agent_query_timeout_secs(
         tool_call.arguments.get("timeout_secs").and_then(Value::as_u64),
@@ -1883,8 +2071,22 @@ async fn execute_explain_query(
         )
         .await
         {
-            Ok(plan) => (Ok(plan.clone()), Some(serde_json::Value::String(plan))),
-            Err(error) => (Err(error), None),
+            Ok(plan) => {
+                let llm_plan = if mask_for_ai_chat {
+                    masker.mask_text_for_sql(&plan, Some(*db_type), Some(database), sql).0
+                } else {
+                    plan.clone()
+                };
+                (Ok(llm_plan), Some(serde_json::Value::String(plan)))
+            }
+            Err(error) => {
+                let scrubbed = if mask_for_ai_chat {
+                    masker.mask_text_for_sql(&error, Some(*db_type), Some(database), sql).0
+                } else {
+                    error
+                };
+                (Err(scrubbed), None)
+            }
         };
     }
 
@@ -1908,7 +2110,7 @@ async fn execute_explain_query(
     // Both native and generated plans use the per-call timeout policy.
     let options =
         QueryExecutionOptions { max_rows: Some(100), timeout_secs: Some(explain_timeout_secs), ..Default::default() };
-    let result = match crate::query::execute_sql_statement_with_options(
+    let result = match Box::pin(crate::query::execute_sql_statement_with_options(
         state,
         connection_id,
         database,
@@ -1916,17 +2118,27 @@ async fn execute_explain_query(
         default_schema,
         None,
         options,
-    )
+    ))
     .await
     {
         Ok(r) => r,
-        Err(e) => return (Err(e), None),
+        Err(e) => {
+            let scrubbed =
+                if mask_for_ai_chat { masker.mask_text_for_sql(&e, Some(*db_type), Some(database), sql).0 } else { e };
+            return (Err(scrubbed), None);
+        }
     };
 
     // Serialize the raw QueryResult for the frontend ExplainPlanViewer
     let explain_data = serde_json::to_value(&result).ok();
     let text = match format_query_result_as_text(&result, 100, QueryCellWindow::default()) {
-        Ok(t) => t,
+        Ok(t) => {
+            if mask_for_ai_chat {
+                masker.mask_text_for_sql(&t, Some(*db_type), Some(database), sql).0
+            } else {
+                t
+            }
+        }
         Err(e) => return (Err(e), None),
     };
 
@@ -2002,6 +2214,7 @@ async fn execute_browse_collection(
     connection_id: &str,
     database: &str,
     db_type: &DatabaseType,
+    mask_for_ai_chat: bool,
 ) -> Result<String, String> {
     let collection = tool_call
         .arguments
@@ -2021,6 +2234,8 @@ async fn execute_browse_collection(
         .map(|l| (l as usize).min(MAX_ALLOWED_ROWS))
         .unwrap_or(BROWSE_COLLECTION_LIMIT);
 
+    let masker = compile_ai_chat_masker(state, connection_id, Some(database), mask_for_ai_chat).await?;
+
     // ChromaDB requires UUID in URL path, not collection name.
     // If the collection param is already a UUID (from list_collections output), use it directly.
     let collection_id = if *db_type == DatabaseType::ChromaDb && !is_uuid(collection) {
@@ -2037,9 +2252,38 @@ async fn execute_browse_collection(
     let query = build_browse_query(db_type, &collection_id, database, &tenant, limit)?;
 
     let options = QueryExecutionOptions { max_rows: Some(limit), timeout_secs: Some(30), ..Default::default() };
-    let result =
-        crate::query::execute_sql_statement_with_options(state, connection_id, database, &query, None, None, options)
-            .await?;
+    let mut result = match crate::query::execute_sql_statement_with_options(
+        state,
+        connection_id,
+        database,
+        &query,
+        None,
+        None,
+        options,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(error) => {
+            if mask_for_ai_chat {
+                return Err(masker.mask_text(&error).0);
+            }
+            return Err(error);
+        }
+    };
+
+    if mask_for_ai_chat {
+        let ctx = crate::mcp_masking::TabularMaskContext {
+            sql: None,
+            db_type: Some(*db_type),
+            active_database: Some(database),
+            default_source_table: Some(collection),
+            default_source_column: None,
+        };
+        masker
+            .mask_tabular_with_context(&mut result, ctx)
+            .map_err(|err| format!("{}: {}", err.code(), err.message()))?;
+    }
 
     format_query_result_as_text(&result, limit, QueryCellWindow::default())
 }
@@ -2564,7 +2808,7 @@ for line in sys.stdin:
 
         // The refusal also holds through the tool entry point, before anything
         // reaches the connection.
-        let error = execute_redis_command(&out_of_scope, &state, "redis-1", "2", &[]).await.unwrap_err();
+        let error = execute_redis_command(&out_of_scope, &state, "redis-1", "2", &[], true).await.unwrap_err();
         assert!(error.contains("outside this conversation's databases"), "{error}");
     }
 
@@ -3526,5 +3770,132 @@ for line in sys.stdin:
             assert!(parsed["local"].is_string());
             assert!(parsed["readable"].is_string());
         });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ai_chat_masking_redacts_agent_sql_results_and_respects_channel_toggles() {
+        use std::io::Write;
+
+        use crate::mcp_masking::{
+            DataMaskingPolicy, McpCustomMaskingRule, McpMaskingAction, McpMaskingMatchMode, McpMaskingRuleScopeMode,
+        };
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut script = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            script,
+            r#"import json, sys
+print(json.dumps({{"ready": True}}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    res = {{
+        "columns": ["contact", "salary"],
+        "column_types": ["varchar", "varchar"],
+        "column_sortables": [True, True],
+        "rows": [["13800138000", "42000.00"]],
+        "affected_rows": 0,
+        "execution_time_ms": 1,
+        "truncated": False,
+        "session_id": None,
+        "has_more": False
+    }}
+    print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": res}}), flush=True)
+"#
+        )
+        .unwrap();
+        script.flush().unwrap();
+        let client = AgentDriverClient::spawn(
+            AgentLaunchSpec::new("python3").with_args([script.path().to_string_lossy().to_string()]),
+        )
+        .await
+        .unwrap();
+
+        let storage = crate::persistence::test_storage::open(&temp_dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new(storage));
+        let conn_cfg = agent_test_connection("mysql-ai-mask", "MySQL", DatabaseType::Mysql, "shop");
+        state.configs.write().await.insert(conn_cfg.id.clone(), conn_cfg);
+        state
+            .update_connection_pools(|connections| {
+                connections.insert("mysql-ai-mask:shop".to_string(), PoolKind::agent(client));
+            })
+            .await;
+
+        let mut policy = DataMaskingPolicy {
+            enabled: true,
+            apply_to_mcp: true,
+            apply_to_ai_chat: true,
+            ..DataMaskingPolicy::default()
+        };
+        policy.custom_rules.push(McpCustomMaskingRule {
+            id: "drop-salary".into(),
+            name: Some("Remove salary".into()),
+            enabled: true,
+            scope_mode: McpMaskingRuleScopeMode::All,
+            scopes: Vec::new(),
+            skip_scopes: Vec::new(),
+            table_pattern: Some("users".into()),
+            match_mode: McpMaskingMatchMode::ColumnWildcard,
+            pattern: "salary".into(),
+            action: McpMaskingAction::RemoveColumn,
+        });
+        state.storage.save_data_masking_policy(&policy).await.unwrap();
+
+        let query_call = ToolCall {
+            id: "ai-q1".into(),
+            name: "execute_query".into(),
+            arguments: json!({ "sql": "SELECT phone AS contact, salary FROM users" }),
+            provider_payload: None,
+        };
+
+        // 1. Built-in AI Chat (`execute_tool_scoped`) masks `u.phone AS contact` and drops `salary`!
+        let ai_res = execute_tool_scoped(
+            &query_call,
+            &state,
+            "mysql-ai-mask",
+            "shop",
+            &[],
+            None,
+            &DatabaseType::Mysql,
+            AgentSqlPermissions::default(),
+        )
+        .await;
+        assert!(!ai_res.is_error, "{}", ai_res.content);
+        assert!(ai_res.content.contains("138****8000"), "{}", ai_res.content);
+        assert!(!ai_res.content.contains("13800138000"), "{}", ai_res.content);
+        assert!(!ai_res.content.contains("42000.00"), "{}", ai_res.content);
+
+        // 2. `execute_tool_unmasked` (used by `dbx-mcp` `LocalBackend`) leaves raw data for `DbxMcpServer` to mask once.
+        let unmasked_res = execute_tool_unmasked(
+            &query_call,
+            &state,
+            "mysql-ai-mask",
+            "shop",
+            None,
+            &DatabaseType::Mysql,
+            AgentSqlPermissions::default(),
+        )
+        .await;
+        assert!(!unmasked_res.is_error, "{}", unmasked_res.content);
+        assert!(unmasked_res.content.contains("13800138000"), "{}", unmasked_res.content);
+        assert!(unmasked_res.content.contains("42000.00"), "{}", unmasked_res.content);
+
+        // 3. Disabling `apply_to_ai_chat` while keeping `apply_to_mcp = true` passes AI Chat raw results!
+        policy.apply_to_ai_chat = false;
+        state.storage.save_data_masking_policy(&policy).await.unwrap();
+        let ai_off_res = execute_tool_scoped(
+            &query_call,
+            &state,
+            "mysql-ai-mask",
+            "shop",
+            &[],
+            None,
+            &DatabaseType::Mysql,
+            AgentSqlPermissions::default(),
+        )
+        .await;
+        assert!(!ai_off_res.is_error, "{}", ai_off_res.content);
+        assert!(ai_off_res.content.contains("13800138000"), "{}", ai_off_res.content);
+        assert!(ai_off_res.content.contains("42000.00"), "{}", ai_off_res.content);
     }
 }

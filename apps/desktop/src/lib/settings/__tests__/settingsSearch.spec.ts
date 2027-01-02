@@ -25,6 +25,7 @@ const categoryLabels = {
   sync: "Sync",
   ai: "AI",
   mcp: "MCP",
+  masking: "Data Masking",
   updates: "Updates",
   security: "Security",
   about: "About",

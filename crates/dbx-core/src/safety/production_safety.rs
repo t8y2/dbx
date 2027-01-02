@@ -388,6 +388,80 @@ fn normalize_database_name(value: &str) -> String {
     value.trim().trim_matches(|ch| matches!(ch, '`' | '"' | '[' | ']')).to_ascii_lowercase()
 }
 
+/// Extract all database/catalog scopes statically referenced by a SQL statement
+/// (or multi-statement script with `USE`), plus an `uncertain` flag when the
+/// lightweight scanner encounters an ambiguous target list.
+pub(crate) fn sql_referenced_databases_for_masking(
+    sql: &str,
+    db_type: DatabaseType,
+    active_database: &str,
+) -> (std::collections::BTreeSet<String>, bool) {
+    let mysql_cte_qualifiers = static_mysql_cte_qualifiers(sql, &db_type);
+    let assessment = referenced_databases(sql, &db_type, active_database, true, mysql_cte_qualifiers.is_some());
+    let mut databases = std::collections::BTreeSet::new();
+    for db in assessment.databases {
+        if !db.is_empty() {
+            databases.insert(db);
+        }
+    }
+    if let Some(qualifiers) = mysql_cte_qualifiers {
+        for q in qualifiers {
+            let norm = normalize_database_name(&q);
+            if !norm.is_empty() {
+                databases.insert(norm);
+            }
+        }
+    }
+    if databases.is_empty() {
+        let norm_active = normalize_database_name(active_database);
+        if !norm_active.is_empty() {
+            databases.insert(norm_active);
+        }
+    }
+    (databases, assessment.uncertain)
+}
+
+/// Resolve the database/catalog component of a qualified SQL object identifier
+/// (e.g. `prod_db.users` on MySQL, `prod_db.dbo.users` or `srv.prod_db.dbo.users`
+/// on SQL Server, `dbo.users` / `public.users` falling back to `active_database`).
+pub(crate) fn resolve_qualified_object_database<'a>(
+    parts: &[&'a str],
+    db_type: Option<DatabaseType>,
+    active_database: Option<&'a str>,
+) -> Option<&'a str> {
+    let fallback = active_database.map(str::trim).filter(|s| !s.is_empty());
+    if parts.len() < 2 {
+        return fallback;
+    }
+    if let Some(dt) = db_type {
+        if matches!(dt, DatabaseType::SqlServer) && parts.len() >= 4 {
+            return parts.get(1).copied().filter(|s| !s.is_empty()).or(fallback);
+        }
+        if qualified_first_part_is_database(&dt, parts.len()) {
+            return parts.first().copied().filter(|s| !s.is_empty()).or(fallback);
+        }
+        if parts.len() >= 3
+            && !matches!(dt, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng)
+        {
+            return parts.first().copied().filter(|s| !s.is_empty()).or(fallback);
+        }
+        return fallback;
+    }
+    // When `db_type` is unspecified, 3+ parts (`catalog.schema.table`) always start
+    // with the catalog; 2 parts (`db_or_schema.table`) treat common schema names as
+    // schemas and otherwise treat the leading qualifier as a database.
+    if parts.len() >= 3 {
+        return parts.first().copied().filter(|s| !s.is_empty()).or(fallback);
+    }
+    let first = parts[0].trim();
+    if !first.is_empty()
+        && !matches!(first.to_ascii_lowercase().as_str(), "public" | "dbo" | "pg_catalog" | "sys" | "guest")
+    {
+        return Some(first);
+    }
+    fallback
+}
+
 fn referenced_databases(
     sql: &str,
     db_type: &DatabaseType,

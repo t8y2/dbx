@@ -45,6 +45,7 @@ pub struct CursorOwnerContext {
     pub allow_database_switch: bool,
     pub was_read_only_sql: bool,
     pub auth_generation: Option<u64>,
+    pub masking_policy: dbx_core::mcp_masking::McpMaskingPolicy,
 }
 
 /// One page served by [`QueryCursorStore`] together with pagination signals.
@@ -499,6 +500,7 @@ mod tests {
             allow_database_switch: false,
             was_read_only_sql: true,
             auth_generation: None,
+            masking_policy: dbx_core::mcp_masking::McpMaskingPolicy::default(),
         }
     }
 

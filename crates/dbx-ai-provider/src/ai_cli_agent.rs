@@ -127,6 +127,7 @@ pub fn dbx_mcp_scope_env(options: &CliAgentRunOptions) -> Vec<(&'static str, Str
     // bounds. MCP's persisted connection/database policy still applies.
     let database_scope = if multiple_databases { "" } else { databases.first().copied().unwrap_or(&options.database) };
     let mut env = vec![
+        ("DBX_MCP_CHANNEL", "ai_chat".to_string()),
         ("DBX_MCP_ALLOW_WRITES", if options.allow_writes { "1" } else { "0" }.to_string()),
         ("DBX_MCP_ALLOW_DANGEROUS_SQL", if options.allow_dangerous { "1" } else { "0" }.to_string()),
         ("DBX_MCP_SCOPE_CONNECTION_ID", options.connection_id.clone()),
@@ -170,6 +171,7 @@ mod scope_env_tests {
                 plugin_enabled_tools: Vec::new(),
             };
             let env: std::collections::HashMap<_, _> = dbx_mcp_scope_env(&options).into_iter().collect();
+            assert_eq!(env["DBX_MCP_CHANNEL"], "ai_chat");
             assert_eq!(env["DBX_MCP_SCOPE_DATABASE"], expected_database);
             assert_eq!(env["DBX_MCP_SCOPE_SCHEMA"], expected_schema);
             assert_eq!(env["DBX_MCP_SCOPE_CONNECTION_ID"], "conn-1");

@@ -248,6 +248,61 @@ pub async fn save_mcp_global_policy(
     Ok(Json(()))
 }
 
+pub async fn load_data_masking_policy(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<dbx_core::mcp_masking::DataMaskingPolicy>, AppError> {
+    state.app.storage.load_data_masking_policy().await.map(Json).map_err(AppError::from)
+}
+
+pub async fn save_data_masking_policy(
+    State(state): State<Arc<WebState>>,
+    Json(policy): Json<dbx_core::mcp_masking::DataMaskingPolicy>,
+) -> Result<Json<()>, AppError> {
+    state.app.storage.save_data_masking_policy(&policy).await.map_err(AppError::bad_request)?;
+    Ok(Json(()))
+}
+
+pub async fn preview_data_masking_sql(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<dbx_core::mcp_masking::DataMaskingSqlPreviewRequest>,
+) -> Result<Json<dbx_core::mcp_masking::DataMaskingSqlPreviewSnapshot>, AppError> {
+    dbx_core::mcp_masking::preview_data_masking_sql(&state.app, body).await.map(Json).map_err(AppError::bad_request)
+}
+
+pub async fn preview_mcp_masking_sql(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<dbx_core::mcp_masking::McpMaskingSqlPreviewRequest>,
+) -> Result<Json<dbx_core::mcp_masking::McpMaskingSqlPreviewSnapshot>, AppError> {
+    dbx_core::mcp_masking::preview_mcp_masking_sql(&state.app, body).await.map(Json).map_err(AppError::bad_request)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeMcpMaskingHashesRequest {
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+pub async fn compute_data_masking_hashes(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<ComputeMcpMaskingHashesRequest>,
+) -> Result<Json<std::collections::HashMap<String, String>>, AppError> {
+    dbx_core::mcp_masking::compute_data_masking_hashes(&state.app, body.values)
+        .await
+        .map(Json)
+        .map_err(AppError::bad_request)
+}
+
+pub async fn compute_mcp_masking_hashes(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<ComputeMcpMaskingHashesRequest>,
+) -> Result<Json<std::collections::HashMap<String, String>>, AppError> {
+    dbx_core::mcp_masking::compute_mcp_masking_hashes(&state.app, body.values)
+        .await
+        .map(Json)
+        .map_err(AppError::bad_request)
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebCapabilities {

@@ -1223,6 +1223,7 @@ export interface EditorSettings {
   colorizeConnectionSidebar: boolean;
   colorizeConnectionTabs: boolean;
   colorizeConnectionTabsScope: ConnectionTabColorScope;
+  dockIconFollowsSystem: boolean;
   tabGroupMode: TabGroupMode;
   tabGroupCustomizations: Record<string, TabGroupCustomization>;
   tabGroupOrders: Partial<Record<TabGroupMode, string[]>>;
@@ -1738,6 +1739,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   colorizeConnectionSidebar: true,
   colorizeConnectionTabs: true,
   colorizeConnectionTabsScope: "all",
+  dockIconFollowsSystem: false,
   tabGroupMode: "none",
   tabGroupCustomizations: {},
   tabGroupOrders: {},
@@ -2623,6 +2625,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     colorizeConnectionSidebar: typeof settings.colorizeConnectionSidebar === "boolean" ? settings.colorizeConnectionSidebar : DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar,
     colorizeConnectionTabs: typeof settings.colorizeConnectionTabs === "boolean" ? settings.colorizeConnectionTabs : DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs,
     colorizeConnectionTabsScope: normalizeConnectionTabColorScope(settings.colorizeConnectionTabsScope),
+    dockIconFollowsSystem: settings.dockIconFollowsSystem === true,
     tabGroupMode: normalizeTabGroupMode(settings.tabGroupMode),
     tabGroupCustomizations: normalizeTabGroupCustomizations(settings.tabGroupCustomizations),
     tabGroupOrders: normalizeTabGroupOrders(settings.tabGroupOrders),
@@ -3226,7 +3229,11 @@ export const useSettingsStore = defineStore("settings", () => {
 
   async function initDesktopSettings() {
     if (isDesktopSettingsLoaded.value) return;
-    desktopSettings.value = normalizeDesktopSettings(await api.loadDesktopSettings().catch(() => null));
+    const loaded = await api.loadDesktopSettings().catch(() => null);
+    // Dock updates persist the entire snapshot. Never save fallback defaults
+    // over unread preferences, and let the next initialization retry.
+    if (!loaded) return;
+    desktopSettings.value = normalizeDesktopSettings(loaded);
     setDebugLoggingEnabled(desktopSettings.value.debug_logging_enabled);
     configureMetadataRuntimeCache(desktopSettings.value.metadata_cache_max_memory_mb);
     isDesktopSettingsLoaded.value = true;
@@ -3733,6 +3740,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.colorizeConnectionSidebar !== undefined) editorSettings.value.colorizeConnectionSidebar = partial.colorizeConnectionSidebar === true;
     if (partial.colorizeConnectionTabs !== undefined) editorSettings.value.colorizeConnectionTabs = partial.colorizeConnectionTabs === true;
     if (partial.colorizeConnectionTabsScope !== undefined) editorSettings.value.colorizeConnectionTabsScope = normalizeConnectionTabColorScope(partial.colorizeConnectionTabsScope);
+    if (partial.dockIconFollowsSystem !== undefined) editorSettings.value.dockIconFollowsSystem = partial.dockIconFollowsSystem === true;
     if (partial.tabGroupMode !== undefined) editorSettings.value.tabGroupMode = normalizeTabGroupMode(partial.tabGroupMode);
     if (partial.tabGroupCustomizations !== undefined) editorSettings.value.tabGroupCustomizations = normalizeTabGroupCustomizations(partial.tabGroupCustomizations);
     if (partial.tabGroupOrders !== undefined) editorSettings.value.tabGroupOrders = normalizeTabGroupOrders(partial.tabGroupOrders);
@@ -4239,6 +4247,7 @@ export const useSettingsStore = defineStore("settings", () => {
     updateEditorSettings,
     updateEditorSettingsAndPersist,
     persistEditorSettings,
+    isDesktopSettingsLoaded,
     initDesktopSettings,
     updateDesktopSettings,
     initMcpGlobalPolicy,

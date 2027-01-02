@@ -134,6 +134,7 @@ import { followMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { followWindowLimit } from "@/lib/settings/mainWindowSize";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { followDockAppearance } from "@/lib/settings/dockAppearance";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
@@ -459,6 +460,15 @@ if (isDesktop && windowContext.kind === "main") {
   );
 }
 const detachedContextTabId = windowContext.kind === "detached-tab" ? windowContext.tabId : undefined;
+if (isDesktop && isMacOS() && windowContext.kind === "main") {
+  followDockAppearance(
+    () => settingsStore.isDesktopSettingsLoaded && settingsStore.editorSettings.dockIconFollowsSystem,
+    async () => (await import("@tauri-apps/api/core")).invoke<boolean>("macos_system_dark_mode"),
+    () => settingsStore.desktopSettings.icon_theme,
+    (icon_theme) => settingsStore.updateDesktopSettings({ icon_theme }),
+    async (refresh) => (await import("@tauri-apps/api/event")).listen("dbx:macos-appearance-changed", refresh),
+  );
+}
 let updateWindowReady = false;
 let updatePreparation: Awaited<ReturnType<typeof setupUpdatePreparation>> | undefined;
 const translateUpdateSurface: UpdateConfigTranslator = (key, named) => (named ? t(key, named) : t(key));

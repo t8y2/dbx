@@ -11194,6 +11194,7 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    dockIconFollowsSystem: "Dock 圖示跟隨系統外觀",
     allowSmallMainWindow: "允許視窗管理員將主視窗縮小至 760 × 600 以下",
   },
   driverStore: {

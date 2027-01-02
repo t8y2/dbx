@@ -423,6 +423,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   },
   { id: "appearance-title", category: "appearance", titleKey: "settings.mainWindowTitle", targetId: "appearance", visible: desktopOnly },
   { id: "appearance-icons", category: "appearance", titleKey: "settings.iconTheme", targetId: "appearance", visible: desktopOnly },
+  { id: "appearance-dock-icon", category: "appearance", titleKey: "settings.dockIconFollowsSystem", targetId: "appearance", visible: (context) => !context.isWeb && getPlatform() === "macos" },
   { id: "appearance-window-size", category: "appearance", titleKey: "settings.allowSmallMainWindow", visible: desktopOnly, targetId: "appearance" },
   { id: "appearance-connection-icon-style", category: "appearance", titleKey: "settings.sidebarConnectionIconStyle", descriptionKey: "settings.sidebarConnectionIconStyleDescription", targetId: "appearance" },
   {

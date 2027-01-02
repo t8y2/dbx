@@ -12499,6 +12499,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "No DuckDB, expande referências $name por meio de declarações de variáveis inline.",
     dataGridAutoLoadTableText: "Carregar automaticamente o texto completo da página atual",
     dataGridAutoLoadTableTextDescription: "Ao navegar pelos dados da tabela, carrega automaticamente o conteúdo completo de textos longos da página atual. Em páginas grandes, isso pode aumentar o tempo de carregamento e o uso de memória.",
+    dockIconFollowsSystem: "Ícone do Dock segue a aparência do sistema",
     allowSmallMainWindow: "Permitir que o gerenciador de janelas reduza a janela principal para menos de 760 × 600",
   },
   driverStore: {

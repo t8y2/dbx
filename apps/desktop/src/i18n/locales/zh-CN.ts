@@ -11717,6 +11717,7 @@ export default withEnglishFallback({
     iconTheme: "图标与 Logo 样式",
     mainWindowTitle: "主窗口标题（留空使用 DBX）",
     iconThemeDefault: "默认",
+    dockIconFollowsSystem: "Dock 图标跟随系统外观",
     iconThemeDefaultDescription: "使用彩色 DBX 应用图标。",
     iconThemeBlack: "黑色",
     iconThemeBlackDescription: "应用内使用黑色 DBX 标识。",

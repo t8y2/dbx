@@ -11762,6 +11762,7 @@ export default {
     iconTheme: "Icon and logo style",
     mainWindowTitle: "Main window title (leave blank for DBX)",
     iconThemeDefault: "Default",
+    dockIconFollowsSystem: "Match Dock icon to system appearance",
     iconThemeDefaultDescription: "Use the color DBX app icon.",
     iconThemeBlack: "Black",
     iconThemeBlackDescription: "Use the black DBX logo in the app.",

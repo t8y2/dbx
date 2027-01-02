@@ -1,5 +1,6 @@
 import { displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import { formatBinaryColumnValue, isBinaryColumnFormat, type BinaryColumnFormat } from "@/lib/dataGrid/binaryCellDownload";
+import type { DataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import dayjs, { Dayjs } from "dayjs";
 import customParseFormat from "dayjs/plugin/customParseFormat";
@@ -380,6 +381,12 @@ export function isTemporalColumnType(dataType: string | null | undefined): boole
     normalized.startsWith("time with ") ||
     normalized.startsWith("time without ")
   );
+}
+
+const groupedNumberDisplay: ColumnFormatterConfig = { kind: "number", useGrouping: true };
+
+export function withNumberGrouping(formatter: ColumnFormatterConfig | undefined, kind: DataGridTypeVisualKind | undefined, enabled: boolean): ColumnFormatterConfig | undefined {
+  return !formatter && enabled && (kind === "integer" || kind === "numeric") ? groupedNumberDisplay : formatter;
 }
 
 export function resolveColumnFormatter(formatter: ColumnFormatterConfig | undefined, customFormatters: Record<string, CustomColumnFormatterConfig>, globalDateTime?: { pattern?: string; columnType?: string | null }): ColumnFormatterConfig | undefined {

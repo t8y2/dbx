@@ -217,6 +217,7 @@ fn index_info_from_row(row: &mysql_async::Row) -> IndexInfo {
         column_opclasses: vec![],
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     }
 }
 

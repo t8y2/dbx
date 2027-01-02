@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use reqwest::Method;
@@ -52,15 +53,15 @@ pub struct ConsulAclToken {
     pub local: bool,
     #[serde(default)]
     pub auth_method: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub policies: Vec<ConsulAclLink>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub roles: Vec<ConsulAclLink>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub service_identities: Vec<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub node_identities: Vec<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub templated_policies: Vec<serde_json::Value>,
     #[serde(default)]
     pub create_index: u64,
@@ -79,7 +80,7 @@ pub struct ConsulAclPolicy {
     pub description: String,
     #[serde(default)]
     pub rules: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub datacenters: Vec<String>,
     #[serde(default)]
     pub create_index: u64,
@@ -96,13 +97,13 @@ pub struct ConsulAclRole {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub policies: Vec<ConsulAclLink>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub service_identities: Vec<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub node_identities: Vec<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub templated_policies: Vec<serde_json::Value>,
     #[serde(default)]
     pub create_index: u64,
@@ -170,6 +171,8 @@ pub struct ConsulAclTemplatedPolicy {
     pub template_name: String,
     #[serde(default)]
     pub schema: serde_json::Value,
+    #[serde(default)]
+    pub template: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -268,9 +271,9 @@ pub async fn consul_acl_list_core(
         ConsulAclKind::BindingRule => {
             Ok(ConsulAclList::BindingRule(list(&client, "/v1/acl/binding-rules", "list ACL binding rules").await?))
         }
-        ConsulAclKind::TemplatedPolicy => Ok(ConsulAclList::TemplatedPolicy(
-            list(&client, "/v1/acl/templated-policies", "list ACL templated policies").await?,
-        )),
+        ConsulAclKind::TemplatedPolicy => {
+            Ok(ConsulAclList::TemplatedPolicy(templated_policies(&client).await?.into_values().collect()))
+        }
     }
 }
 
@@ -282,10 +285,9 @@ pub async fn consul_acl_get_core(
 ) -> Result<ConsulAclItem, String> {
     let client = client_for_state(state, connection_id).await?;
     if kind == ConsulAclKind::TemplatedPolicy {
-        return list::<ConsulAclTemplatedPolicy>(&client, "/v1/acl/templated-policies", "list ACL templated policies")
+        return templated_policies(&client)
             .await?
-            .into_iter()
-            .find(|policy| policy.template_name == id)
+            .remove(id)
             .map(ConsulAclItem::TemplatedPolicy)
             .ok_or_else(|| "CONSUL_ACL_NOT_FOUND: Templated policy not found".to_string());
     }
@@ -422,6 +424,12 @@ pub async fn consul_acl_references_core(
     Ok(result)
 }
 
+/// The policies that Consul makes from a name, by the name of their template.
+async fn templated_policies(client: &ConsulClient) -> Result<BTreeMap<String, ConsulAclTemplatedPolicy>, String> {
+    let url = client.api_url("/v1/acl/templated-policies")?;
+    client.request_json(Method::GET, url, None::<&()>, true, "list ACL templated policies").await
+}
+
 async fn list<T: serde::de::DeserializeOwned>(
     client: &ConsulClient,
     path: &str,
@@ -528,6 +536,17 @@ fn item_path(kind: ConsulAclKind, id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_that_consul_leaves_out_are_empty() {
+        let policy: ConsulAclPolicy =
+            serde_json::from_value(serde_json::json!({"Name": "a", "Datacenters": null})).unwrap();
+        assert!(policy.datacenters.is_empty());
+        let token: ConsulAclToken =
+            serde_json::from_value(serde_json::json!({"AccessorID": "a", "Policies": null, "Roles": null})).unwrap();
+        assert!(token.policies.is_empty() && token.roles.is_empty());
+    }
+
     #[test]
     fn acl_paths_are_safe() {
         assert_eq!(item_path(ConsulAclKind::Policy, "team/a").unwrap(), "/v1/acl/policy/team%2Fa");

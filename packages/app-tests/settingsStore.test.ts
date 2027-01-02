@@ -406,6 +406,12 @@ test("defaults statement run buttons to enabled and preserves saved booleans", (
   assert.equal(normalizeEditorSettings({ showStatementRunButtons: "nope" as any }).showStatementRunButtons, true);
 });
 
+test("preserves the existing end fold markers for unset or invalid settings", () => {
+  assert.equal(normalizeEditorSettings({}).showStatementEndFoldMarkers, true);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: false }).showStatementEndFoldMarkers, false);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: "false" as any }).showStatementEndFoldMarkers, true);
+});
+
 test("normalizes SQL snippet enabled state", () => {
   const settings = normalizeEditorSettings({
     snippets: [
@@ -526,6 +532,14 @@ test("defaults sidebar table search to disabled and preserves saved booleans", (
   assert.equal(normalizeEditorSettings({ sidebarTableSearchLocal: false }).sidebarTableSearchLocal, false);
   assert.equal(DEFAULT_EDITOR_SETTINGS.sidebarGlobalSearchLocal, false);
   assert.equal(normalizeEditorSettings({ sidebarGlobalSearchLocal: true }).sidebarGlobalSearchLocal, true);
+});
+
+test("defaults search history to disabled and preserves saved booleans", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.searchHistoryEnabled, false);
+  assert.equal(normalizeEditorSettings({}).searchHistoryEnabled, false);
+  assert.equal(normalizeEditorSettings({ searchHistoryEnabled: true }).searchHistoryEnabled, true);
+  assert.equal(normalizeEditorSettings({ searchHistoryEnabled: false }).searchHistoryEnabled, false);
+  assert.equal(normalizeEditorSettings({ searchHistoryEnabled: "yes" as any }).searchHistoryEnabled, false);
 });
 
 test("defaults shortcut settings", () => {

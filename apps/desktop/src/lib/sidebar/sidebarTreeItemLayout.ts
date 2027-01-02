@@ -46,6 +46,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "database-job-admin",
   "saved-sql-file",
   "table-search-control",
+  "nacos-namespace-search-control",
   "load-more",
   "extension",
   "datafile",
@@ -53,7 +54,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
 
 // Controls stay viewport-sized. Names, including connections and groups, may
 // contribute their natural width when the user allows horizontal scrolling.
-const nonNaturalWidthTypes: Set<TreeNodeType> = new Set(["table-search-control", "load-more"]);
+const nonNaturalWidthTypes: Set<TreeNodeType> = new Set(["table-search-control", "nacos-namespace-search-control", "load-more"]);
 
 const emptyContainerTypes: Set<TreeNodeType> = new Set(["connection-group", "table-vgroup", "redis-db", "saved-sql-root", "saved-sql-folder", "type"]);
 

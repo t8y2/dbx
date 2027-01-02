@@ -12,7 +12,8 @@ export function savedSqlClipboardFileIds(nodes: readonly TreeNode[]): string[] {
   return [...new Set(nodes.filter((node) => node.type === "saved-sql-file" && !!node.savedSqlId).map((node) => node.savedSqlId!))];
 }
 
-export function savedSqlPasteTargetForNode(node: Pick<TreeNode, "type" | "connectionId" | "catalog" | "database" | "schema">): SavedSqlPasteTarget | null {
+export function savedSqlPasteTargetForNode(node: Pick<TreeNode, "type" | "connectionId" | "catalog" | "database" | "schema" | "savedSqlFolderId">): SavedSqlPasteTarget | null {
+  if (node.savedSqlFolderId) return null;
   if (node.type !== "database" && node.type !== "saved-sql-root" && node.type !== "saved-sql-file" && node.type !== "saved-sql-folder") return null;
   if (!node.connectionId || node.database === undefined) return null;
   return {

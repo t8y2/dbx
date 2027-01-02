@@ -414,6 +414,7 @@ async function importDirectoryIntoLibrary(targetFolder?: SavedSqlFolder, browser
         name: displayName,
         database: importTarget.database,
         catalog: importTarget.catalog,
+        schema: importTarget.schema,
         sql: content,
       });
     }

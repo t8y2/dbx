@@ -1342,6 +1342,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Cerca in {name}",
   },
   savedSql: {
+    tableFolder: "Cartella SQL della tabella",
+    tableFolderHint: "Il collegamento è locale. File e sottocartelle restano nella libreria SQL. Devono coincidere la connessione e il database, oltre al catalogo e allo schema se specificati. Ogni query si apre con la destinazione salvata.",
+    unlinkTableFolder: "Scollega e conserva i file",
+    tableFolderUnavailable: "Controlla la cartella della libreria SQL e lo spazio locale.",
     mysqlReplacementScript: "Script di sostituzione MySQL",
     mysqlReplacementInvalidSource: "Usa una sola definizione CREATE per la routine MySQL corrente.",
     openDefaultQuery: "Apri query predefinita",

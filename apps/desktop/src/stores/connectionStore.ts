@@ -179,7 +179,9 @@ import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilit
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
-import { decorateDatabaseSavedSqlTreeNodes, indexSavedSqlFilesByDatabase, stripDatabaseSavedSqlTreeNodes, supportsDatabaseSavedSqlTree, withDatabaseSavedSqlRoot } from "@/lib/savedSql/savedSqlDatabaseTree";
+import { safeLocalStorageGet } from "@/lib/backend/safeStorage";
+import { tableSqlFolderKey, withTableSqlFolder } from "@/lib/savedSql/savedSqlTableFolders";
+import { decorateDatabaseSavedSqlTreeNodes, indexSavedSqlFilesByDatabase, savedSqlFilesForDatabase, stripDatabaseSavedSqlTreeNodes, supportsDatabaseSavedSqlTree, withDatabaseSavedSqlRoot } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { encodeSqlServerLinkedSchema, parseSqlServerLinkedSchema } from "@/lib/database/sqlServerLinkedServers";
 import { isMongoLegacyDriverProfile } from "@/lib/mongo/mongoCapabilities";
 import { mongoCollectionKindFromNode, toMongoCollectionKind, visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
@@ -674,6 +676,7 @@ export const useConnectionStore = defineStore("connection", () => {
     reclaimTreeNodeLoad,
     finishTreeNodeLoad,
     findSidebarSearchDetailNode,
+    sidebarSearchDetailTables,
     treeNodeLoadTarget,
     treeNodeInSidebarTree,
     treeNodeLoadRelatedTarget,
@@ -2140,20 +2143,34 @@ export const useConnectionStore = defineStore("connection", () => {
     return withConnectionUtilityNodes(connectionId, children, existingConnectionNode);
   }
 
+  function tableSqlChildren(table: TreeNode, children: TreeNode[]) {
+    if (table.type !== "table" || !table.connectionId || table.database === undefined) return children;
+    const folderId = safeLocalStorageGet(tableSqlFolderKey(table));
+    if (!folderId && !children.some((child) => child.type === "saved-sql-folder")) return children;
+    const scope = { connectionId: table.connectionId, database: table.database };
+    const files = savedSqlFilesForDatabase(savedSqlFilesByDatabase, scope);
+    const candidates = table.catalog ? [...savedSqlFilesForDatabase(savedSqlFilesByDatabase, { ...scope, catalog: table.catalog }), ...files] : files;
+    return withTableSqlFolder(table, children, folderId, savedSqlStore.allFolders, candidates);
+  }
+
   function refreshDatabaseSavedSqlTrees(nodes: TreeNode[] = treeNodes.value) {
     for (const node of nodes) {
       if (supportsDatabaseSavedSqlTree(node.type)) {
         node.children = withDatabaseSavedSqlRoot(node, node.children || [], savedSqlFilesByDatabase);
+      } else if (node.type === "table" && node.children?.length) {
+        const children = tableSqlChildren(node, node.children);
+        if (children !== node.children) node.children = children;
       }
       if (node.children) refreshDatabaseSavedSqlTrees(node.children);
     }
   }
 
   watch(
-    () => savedSqlStore.treeVersion,
+    [() => savedSqlStore.treeVersion, () => savedSqlStore.allFolders],
     () => {
       savedSqlFilesByDatabase = indexSavedSqlFilesByDatabase(savedSqlStore.allFiles);
       refreshDatabaseSavedSqlTrees();
+      refreshDatabaseSavedSqlTrees([...sidebarSearchDetailTables.values()]);
     },
     { flush: "post" },
   );
@@ -7691,7 +7708,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
-      setTableDetailChildren(targetNode, children);
+      setTableDetailChildren(targetNode, tableSqlChildren(targetNode, children));
       if (lazyChildGroup) syncTablePartitionGroups(targetNode);
       targetNode.isExpanded = true;
       // Errors are recorded by the child load itself; the table's own groups stay usable.

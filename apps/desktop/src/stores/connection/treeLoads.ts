@@ -155,6 +155,7 @@ export function createTreeLoads({ treeNodes, connectedIds }: TreeLoadsOptions) {
     reclaimTreeNodeLoad,
     finishTreeNodeLoad,
     findSidebarSearchDetailNode,
+    sidebarSearchDetailTables,
     treeNodeLoadTarget,
     treeNodeInSidebarTree,
     treeNodeLoadRelatedTarget,

@@ -1034,6 +1034,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Cari {name}",
   },
   savedSql: {
+    tableFolder: "Folder SQL tabel",
+    tableFolderHint: "Tautan disimpan secara lokal. File dan subfolder tetap di pustaka SQL. Koneksi dan basis data harus sama, begitu pula katalog dan skema jika ditentukan. Kueri dibuka dengan target yang tersimpan.",
+    unlinkTableFolder: "Lepas tautan tanpa menghapus file",
+    tableFolderUnavailable: "Periksa folder pustaka SQL dan penyimpanan lokal.",
     mysqlReplacementScript: "Skrip penggantian MySQL",
     mysqlReplacementInvalidSource: "Gunakan satu definisi CREATE untuk rutin MySQL saat ini.",
     openDefaultQuery: "Buka kueri default",

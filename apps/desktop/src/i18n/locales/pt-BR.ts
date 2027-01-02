@@ -1353,6 +1353,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Pesquisar {name}",
   },
   savedSql: {
+    tableFolder: "Pasta SQL da tabela",
+    tableFolderHint: "O vínculo é local. Arquivos e subpastas ficam na biblioteca SQL. A conexão e o banco devem coincidir, assim como o catálogo e o esquema, se informados. Cada consulta abre com o destino salvo.",
+    unlinkTableFolder: "Desvincular e manter arquivos",
+    tableFolderUnavailable: "Verifique a pasta na biblioteca SQL e o armazenamento local.",
     mysqlReplacementScript: "Script de substituição MySQL",
     mysqlReplacementInvalidSource: "Use uma única definição CREATE para a rotina MySQL atual.",
     openDefaultQuery: "Abrir consulta padrão",

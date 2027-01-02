@@ -1427,6 +1427,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "ค้นหา {name}",
   },
   savedSql: {
+    tableFolder: "โฟลเดอร์ SQL ของตาราง",
+    tableFolderHint: "บันทึกลิงก์ในเครื่อง ไฟล์และโฟลเดอร์ย่อยยังอยู่ในคลัง SQL การเชื่อมต่อและฐานข้อมูลต้องตรงกัน หากระบุแค็ตตาล็อกหรือสคีมาไว้ก็ต้องตรงกันด้วย คำสั่งจะเปิดโดยใช้ปลายทางที่บันทึกไว้",
+    unlinkTableFolder: "ยกเลิกลิงก์โดยเก็บไฟล์ไว้",
+    tableFolderUnavailable: "ตรวจสอบโฟลเดอร์คลัง SQL และพื้นที่จัดเก็บในเครื่อง",
     mysqlReplacementScript: "สคริปต์แทนที่ MySQL",
     mysqlReplacementInvalidSource: "ใช้คำสั่ง CREATE เพียงรายการเดียวสำหรับรูทีน MySQL ปัจจุบัน",
     openDefaultQuery: "เปิดคำสั่งค้นหาเริ่มต้น",

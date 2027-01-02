@@ -104,6 +104,7 @@ import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
+import { matchesTableSqlScope } from "@/lib/savedSql/savedSqlTableFolders";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { useToast } from "@/composables/useToast";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
@@ -515,6 +516,21 @@ const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
 
 const savedSqlStore = useSavedSqlStore();
+const TableSqlFolderDialog = defineAsyncComponent(() => import("./TableSqlFolderDialog.vue"));
+const tableSqlDialog = shallowRef<{ node: SidebarActionTarget; file: boolean } | null>(null);
+
+function visibleTableSqlNode(target: SidebarActionTarget) {
+  return visibleTreeNodes().find((node) => matchesSidebarActionTarget(node, target) && (node.tableName || node.label) === (target.tableName || target.label) && node.savedSqlFolderId === target.savedSqlFolderId);
+}
+
+function openTableSqlDialog(node: TreeNode, file = false) {
+  const target = createSidebarActionTarget(node);
+  if (target.type === "table") {
+    const visible = visibleTableSqlNode(target);
+    if (visible) sidebarTreeContext?.retainSearchDetailTable?.(visible);
+  }
+  tableSqlDialog.value = { node: target, file };
+}
 
 const { toast, dismissToast } = useToast();
 const mongoCreateCollectionTarget = ref<{ connectionId: string; database: string } | null>(null);
@@ -2286,8 +2302,9 @@ async function openSavedSqlFile() {
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
   const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
   if (!file) return;
+  if (node.savedSqlFolderId && (node.savedSqlFolderId !== file.folderId || !matchesTableSqlScope(node, file))) return;
   await refreshSavedSqlEditorPositions();
-  const tabId = queryStore.openSavedSql(file);
+  const tabId = queryStore.openSavedSql(file, node.savedSqlFolderId ? { targetMode: "saved" } : undefined);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
 }
@@ -9002,6 +9019,12 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
 
+  if (node.type === "saved-sql-folder" && node.savedSqlFolderId) {
+    items.push({ label: t("savedSql.newQuery"), action: () => openTableSqlDialog(node, true), icon: FilePlus2 });
+    items.push({ label: t("savedSql.newSubfolder"), action: () => openTableSqlDialog(node), icon: FolderPlus });
+    return true;
+  }
+
   if (node.type === "saved-sql-root" || node.type === "saved-sql-folder") {
     if (supportsConnectionQueryActions(currentDatabaseType())) {
       items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
@@ -9374,6 +9397,9 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     const destructiveActions: ContextMenuItem[] = [];
     items.push(copyNameMenuItem());
     items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+    if (node.type === "table" && node.connectionId && hasTreeNodeDatabaseContext(node) && supportsConnectionQueryActions(currentDatabaseType())) {
+      items.push({ label: t("savedSql.tableFolder"), action: () => openTableSqlDialog(node), icon: FolderPlus });
+    }
     if (node.type === "table" && supportsAiAssistantContext(currentDatabaseType())) {
       items.push(addToAiMenuItem(node));
     }
@@ -10540,6 +10566,7 @@ defineExpose({
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
+  <TableSqlFolderDialog v-if="tableSqlDialog" :node="tableSqlDialog.node" :file="tableSqlDialog.file" :find-visible-node="visibleTableSqlNode" @close="tableSqlDialog = null" />
   <Dialog
     :open="!!aliasDialog"
     @update:open="

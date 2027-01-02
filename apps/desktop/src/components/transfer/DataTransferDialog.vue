@@ -3,7 +3,7 @@ import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch }
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
-import { mappingColumns, mappingTargetName, supportsColumnMapping, normalizeTransferColumnMappings, type TransferColumnMappings } from "./transferColumnMapping";
+import { selectedColumnMappings, type ColumnMappingRow, mappingColumns, mappingTargetName, supportsColumnMapping, normalizeTransferColumnMappings, type TransferColumnMappings } from "./transferColumnMapping";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { buildTransferObjectSelectionField, countTransferObjects } from "./transferSelections";
@@ -303,12 +303,13 @@ const targetTableNames = ref<Record<string, string>>({});
 const targetColumnNames = ref<TransferColumnMappings>({});
 const mappingOpen = ref(false);
 const mappingTable = ref("");
-const mappingRows = ref<Array<{ source: string; target: string }>>([]);
+const mappingRows = ref<ColumnMappingRow[]>([]);
 const mappingChoices = ref<string[]>([]);
 const mappingLoading = ref(false);
 const mappingError = ref("");
+const selectedMapping = computed(() => selectedColumnMappings(mappingRows.value, mappingChoices.value));
 const duplicateMapping = computed(() => {
-  const names = mappingRows.value.map((row) => row.target).filter(Boolean);
+  const names = mappingRows.value.map((row) => row.target || row.implicitGenerated).filter(Boolean);
   return new Set(names).size !== names.length;
 });
 const mappingSupported = computed(() => transferContent.value === "dataOnly" && targetTableStrategy.value !== "overwrite" && targetTableStrategy.value !== "rebuild" && supportsColumnMapping(sourceTransferType.value, targetTransferType.value) && !pendingDatabase.value);
@@ -352,9 +353,8 @@ async function openColumnMapping(table: string) {
   }
 }
 function saveColumnMapping() {
-  const rows = mappingRows.value;
-  if (!mappingSupported.value || !rows.length || rows.some((row) => !row.target || !mappingChoices.value.includes(row.target)) || duplicateMapping.value) return;
-  targetColumnNames.value = { ...targetColumnNames.value, [mappingTable.value]: Object.fromEntries(rows.map((row) => [row.source, row.target])) };
+  if (!mappingSupported.value || !selectedMapping.value) return;
+  targetColumnNames.value = { ...targetColumnNames.value, [mappingTable.value]: selectedMapping.value };
   mappingOpen.value = false;
 }
 
@@ -2647,7 +2647,7 @@ watch(
         <label v-for="row in mappingRows" :key="row.source" class="grid grid-cols-2 items-center gap-2 text-xs">
           <span class="truncate" :title="row.source">{{ row.source }}</span>
           <select v-model="row.target" class="min-w-0 rounded border bg-background p-1.5">
-            <option disabled value="">—</option>
+            <option :disabled="!row.implicitGenerated" value="">{{ row.implicitGenerated ? `${t("common.default")} · ${row.implicitGenerated} (${t("grid.copyExtractorSkipComputed")})` : "—" }}</option>
             <option v-for="name in mappingChoices" :key="name" :value="name">{{ name }}</option>
           </select>
         </label>
@@ -2655,7 +2655,7 @@ watch(
       <p v-if="duplicateMapping" class="text-xs text-destructive">{{ t("grid.duplicateColumnTitle") }}</p>
       <DialogFooter>
         <Button variant="outline" size="sm" @click="mappingOpen = false">{{ t("transfer.cancel") }}</Button>
-        <Button size="sm" :disabled="!!mappingError || !mappingRows.length || duplicateMapping || mappingRows.some((row) => !row.target)" @click="saveColumnMapping">{{ t("transfer.tableRenameSave") }}</Button>
+        <Button size="sm" :disabled="!!mappingError || !selectedMapping" @click="saveColumnMapping">{{ t("transfer.tableRenameSave") }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

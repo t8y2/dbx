@@ -20,18 +20,40 @@ function computedTarget(column: MappingColumn, target: DatabaseType) {
   return ["sqlite", "rqlite", "turso", "cloudflare-d1"].includes(target) && extra.startsWith("generated always as ");
 }
 
+export type ColumnMappingRow = { source: string; target: string; implicitGenerated?: string };
+
+export function selectedColumnMappings(rows: ColumnMappingRow[], choices: string[]) {
+  const entries: [string, string][] = [];
+  const used = new Set<string>();
+  for (const row of rows) {
+    const destination = row.target || row.implicitGenerated;
+    if (!destination || used.has(destination)) return;
+    used.add(destination);
+    if (!row.target) continue;
+    if (!choices.includes(row.target)) return;
+    entries.push([row.source, row.target]);
+  }
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 export function mappingColumns(sources: MappingColumn[], targets: MappingColumn[], source: DatabaseType, target: DatabaseType, saved?: Record<string, string>) {
   const choices = targets.filter((column) => !computedTarget(column, target)).map((column) => column.name);
-  // Match the backend's source order. A computed source may still feed an
-  // ordinary target. Only omit implicit pairs computed at the destination.
+  // Keep every readable source available for a manual remap. The backend
+  // omits a generated destination only when the mapping is implicit.
   const writable = sources.filter((column) => !(source === "mysql" && mysqlComputed(column)) && !(source === "sqlserver" && target === "sqlserver" && rowVersion(column)));
-  const rows = transferColumnDraft(
-    writable.map((column) => column.name),
-    targets.map((column) => column.name),
-    saved,
-  )
-    .filter((row) => !row.target || choices.includes(row.target) || (saved && Object.prototype.hasOwnProperty.call(saved, row.source)))
-    .map((row) => (choices.includes(row.target) ? row : { ...row, target: "" }));
+  const names = writable.map((column) => column.name);
+  const destinations = targets.map((column) => column.name);
+  const defaults = transferColumnDraft(names, destinations);
+  const rows: ColumnMappingRow[] = transferColumnDraft(names, destinations, saved).map((row, index) => {
+    const implicit = defaults[index].target;
+    const explicit = saved && Object.prototype.hasOwnProperty.call(saved, row.source);
+    const valid = choices.includes(row.target);
+    // Stale explicit mappings must be repaired, never silently discarded.
+    if (implicit && !choices.includes(implicit) && (!explicit || valid)) {
+      return { source: row.source, target: valid ? row.target : "", implicitGenerated: implicit };
+    }
+    return valid ? row : { source: row.source, target: "" };
+  });
   return { choices, rows };
 }
 
@@ -58,15 +80,17 @@ export function normalizeTransferColumnMappings(raw: unknown): TransferColumnMap
 }
 
 export function transferColumnDraft(sources: string[], targets: string[], saved?: Record<string, string>) {
+  // Match Rust's eq_ignore_ascii_case for implicit fallback.
+  const fold = (name: string) => name.replace(/[A-Z]/g, (char) => char.toLowerCase());
   const byName = new Set(targets);
   const folded = new Map<string, string>();
   for (const name of targets) {
-    const key = name.toLowerCase();
+    const key = fold(name);
     folded.set(key, folded.has(key) ? "" : name);
   }
   return sources.map((source) => {
     const mapped = saved && Object.prototype.hasOwnProperty.call(saved, source) ? saved[source] : undefined;
-    const target = mapped !== undefined ? (byName.has(mapped) ? mapped : "") : byName.has(source) ? source : (folded.get(source.toLowerCase()) ?? "");
+    const target = mapped !== undefined ? (byName.has(mapped) ? mapped : "") : byName.has(source) ? source : (folded.get(fold(source)) ?? "");
     return { source, target };
   });
 }

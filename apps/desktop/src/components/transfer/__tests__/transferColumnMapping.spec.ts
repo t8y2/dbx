@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mappingColumns, mappingTargetName, supportsColumnMapping, normalizeTransferColumnMappings, transferColumnDraft } from "../transferColumnMapping";
+import { selectedColumnMappings, mappingColumns, mappingTargetName, supportsColumnMapping, normalizeTransferColumnMappings, transferColumnDraft } from "../transferColumnMapping";
 describe("existing table field mappings", () => {
   it("uses exact spelling first and rejects ambiguous case folding", () => {
     expect(transferColumnDraft(["k", "a", "ID", "ab"], ["K", "A", "a", "Ab", "AB", "id"]).map((row) => row.target)).toEqual(["K", "a", "id", ""]);
@@ -30,7 +30,13 @@ describe("existing table field mappings", () => {
     const column = (name: string, extra: string | null = null, data_type = "int") => ({ name, extra, data_type });
     const values = [column("id", "GENERATED ALWAYS AS IDENTITY"), column("total", "generated always AS(price * quantity) STORED")];
     const source = [column("id"), column("total")];
-    expect(mappingColumns(source, values, "postgres", "kingbase")).toEqual({ choices: ["id"], rows: [{ source: "id", target: "id" }] });
+    expect(mappingColumns(source, values, "postgres", "kingbase")).toEqual({
+      choices: ["id"],
+      rows: [
+        { source: "id", target: "id" },
+        { source: "total", target: "", implicitGenerated: "total" },
+      ],
+    });
     expect(mappingColumns(values, source, "postgres", "postgres").rows).toHaveLength(2);
     expect(mappingColumns(source, values, "postgres", "postgres", { total: "total" }).rows[1].target).toBe("");
     const mysql = [column("id", "DEFAULT_GENERATED"), column("total", "VIRTUAL GENERATED")];
@@ -38,5 +44,42 @@ describe("existing table field mappings", () => {
     const mssql = [column("id"), column("rv", null, "RowVersion (8)")];
     expect(mappingColumns(mssql, mssql, "sqlserver", "sqlserver").rows).toEqual([{ source: "id", target: "id" }]);
     expect(mappingColumns(source, [column("id"), column("total", "generated always as stored")], "sqlite", "sqlite").choices).toEqual(["id"]);
+  });
+  it("keeps an ordinary source editable even when its default destination is computed", () => {
+    const col = (name: string, extra: string | null = null) => ({ name, data_type: "int", extra });
+    const source = [col("id"), col("total")];
+    const target = [col("id"), col("TOTAL", "STORED GENERATED"), col("amount")];
+    const { rows, choices } = mappingColumns(source, target, "mysql", "mysql");
+    expect(choices).toEqual(["id", "amount"]);
+    expect(rows[1]).toEqual({ source: "total", target: "", implicitGenerated: "TOTAL" });
+    expect(selectedColumnMappings(rows, choices)).toEqual({ id: "id" });
+    rows[1].target = "amount";
+    const saved = selectedColumnMappings(rows, choices);
+    expect(saved).toEqual({ id: "id", total: "amount" });
+    expect(mappingColumns(source, target, "mysql", "mysql", saved).rows).toEqual(rows);
+    rows[1].target = "id";
+    expect(selectedColumnMappings(rows, choices)).toBeUndefined();
+    rows[1].target = "TOTAL";
+    expect(selectedColumnMappings(rows, choices)).toBeUndefined();
+    const stale = mappingColumns(source, target, "mysql", "mysql", { total: "gone" });
+    expect(selectedColumnMappings(stale.rows, choices)).toBeUndefined();
+    const only = mappingColumns(source.slice(1), target, "mysql", "mysql");
+    expect(selectedColumnMappings(only.rows, choices)).toBeUndefined();
+    only.rows[0].target = "amount";
+    expect(selectedColumnMappings(only.rows, choices)).toEqual({ total: "amount" });
+  });
+  it("does not silently drop unresolved or ambiguous sources", () => {
+    expect(selectedColumnMappings([{ source: "x", target: "" }], ["y"])).toBeUndefined();
+    expect(transferColumnDraft(["Ä"], ["ä"])[0].target).toBe("");
+    expect(
+      selectedColumnMappings(
+        [
+          { source: "x", target: "", implicitGenerated: "X" },
+          { source: "X", target: "", implicitGenerated: "X" },
+          { source: "a", target: "a" },
+        ],
+        ["a"],
+      ),
+    ).toBeUndefined();
   });
 });

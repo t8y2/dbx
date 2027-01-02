@@ -416,15 +416,6 @@ function changeRabbitMqPageSize(pageSize: number) {
   void loadTopics();
 }
 
-async function loadClusterInfo() {
-  if (!isRocketMqCluster.value || props.supportsBrokerAdmin === false) return;
-  try {
-    clusterInfo.value = await mqGetClusterInfo(props.connectionId);
-  } catch (e: unknown) {
-    console.warn("[DBX] Failed to load RocketMQ cluster info:", e);
-  }
-}
-
 function openCreateDialog() {
   if (props.supportsCreateTopic === false) return;
   if (props.readOnly) {
@@ -681,15 +672,25 @@ watch(
       kafkaAutoLoadTopics.value = safeLocalStorageGet(kafkaTopicLoadKey.value) !== "false";
     }
     if (!isKafkaCluster.value || kafkaAutoLoadTopics.value) void loadTopics();
-    if (isRocketMqCluster.value) void loadClusterInfo();
   },
   { immediate: true },
 );
 
 watch(
-  () => props.mqSystemKind,
-  () => {
-    if (isRocketMqCluster.value) void loadClusterInfo();
+  [() => props.connectionId, isRocketMqCluster, () => props.supportsBrokerAdmin !== false],
+  async ([connectionId, rocketMq, supported], _, onCleanup) => {
+    clusterInfo.value = undefined;
+    if (!rocketMq || !supported) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    try {
+      const info = await mqGetClusterInfo(connectionId);
+      if (current) clusterInfo.value = info;
+    } catch (e: unknown) {
+      if (current) console.warn("[DBX] Failed to load RocketMQ cluster info:", e);
+    }
   },
   { immediate: true },
 );

@@ -10844,6 +10844,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Disattiva per mostrare le frecce di compressione solo all’inizio delle istruzioni SQL.",
     showCurrentStatementFrame: "Mostra cornice istruzione corrente",
     showCurrentStatementFrameDescription: "Se attivo, l'editor SQL disegna un contorno intorno all'istruzione eseguibile corrente; se disattivato, il contorno è nascosto.",
+    compactQueryToolbar: "Barra delle query compatta",
+    compactQueryToolbarDescription: "Sposta le azioni secondarie in Altro. Mostra le etichette Esegui, Spiega e Formatta se lo spazio lo consente.",
     showInsertValueHints: "Mostra suggerimenti colonne nei VALUES di INSERT",
     showInsertValueHintsDescription: "Se attivo, l'editor SQL mostra il nome della colonna accanto a ogni valore o proiezione SELECT nelle clausole INSERT ... VALUES e INSERT ... SELECT.",
     previewStatementRunButton: "Pulsante di esecuzione istruzione in anteprima",

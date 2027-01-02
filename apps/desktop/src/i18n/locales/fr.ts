@@ -11341,6 +11341,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Désactivez cette option pour afficher les flèches de pliage uniquement au début des instructions SQL.",
     showCurrentStatementFrame: "Afficher le cadre de l’instruction courante",
     showCurrentStatementFrameDescription: "Si activé, l’éditeur SQL dessine un contour autour de l’instruction exécutable courante ; si désactivé, le contour est masqué.",
+    compactQueryToolbar: "Barre de requête compacte",
+    compactQueryToolbarDescription: "Regroupe les actions secondaires dans Plus et affiche les libellés Exécuter, Expliquer et Formater si la place le permet.",
     showInsertValueHints: "Afficher les indications de colonnes des valeurs INSERT",
     showInsertValueHintsDescription: "Si activé, l’éditeur SQL affiche le nom de la colonne à côté de chaque valeur ou projection SELECT dans les clauses INSERT ... VALUES et INSERT ... SELECT.",
     previewStatementRunButton: "Aperçu du bouton d’exécution d’instruction",

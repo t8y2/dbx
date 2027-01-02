@@ -12433,6 +12433,8 @@ export default {
     showStatementEndFoldMarkersDescription: "Turn off to keep fold arrows only at the start of SQL statements.",
     showCurrentStatementFrame: "Show current statement frame",
     showCurrentStatementFrameDescription: "When enabled, the SQL editor draws an outline around the current executable statement; when disabled, the outline is hidden.",
+    compactQueryToolbar: "Compact query toolbar",
+    compactQueryToolbarDescription: "Move secondary actions to More. Show labels for Run, Explain and Format when space allows.",
     showInsertValueHints: "Show INSERT value column hints",
     showInsertValueHintsDescription: "When enabled, the SQL editor shows column-name hints next to each value or SELECT projection in INSERT ... VALUES and INSERT ... SELECT clauses.",
     showConnectionGroupPath: "Show full query connection group path",

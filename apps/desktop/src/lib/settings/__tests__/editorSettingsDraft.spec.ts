@@ -45,6 +45,13 @@ function makeSettings(overrides: Partial<EditorSettings> = {}): EditorSettings {
 }
 
 describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
+  it("keeps the query toolbar layout separate from other editor settings", () => {
+    const base = editorSettingsDraftFromSettings(makeSettings({ compactQueryToolbar: false }));
+    const draft = editorSettingsDraftFromSettings(makeSettings({ compactQueryToolbar: true }));
+    expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ compactQueryToolbar: true });
+    expect(editorSettingsPatchFromDraft(base, draft)).toEqual({ compactQueryToolbar: false });
+  });
+
   it("tracks the result-tab click setting in the draft without changing saved settings", () => {
     const settings = makeSettings({ pinResultTabOnClick: true });
     const draft = editorSettingsDraftFromSettings(settings);

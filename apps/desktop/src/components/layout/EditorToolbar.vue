@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
+import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import {
   Play,
   FastForward,
@@ -150,7 +151,8 @@ const emit = defineEmits<{
   dismissAutoCommitSessionTxnRolledBack: [];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const { uiFontFamilyPreview } = useUiFontFamilyPreview();
 const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
@@ -189,7 +191,7 @@ const toolbarTier = ref<EditorToolbarTier>(0);
 // Available width when the current tier was condensed into; anchors the
 // step-down hysteresis so a static narrow layout cannot oscillate.
 const condensedAtWidth = ref(0);
-const expandedTierRequiredWidths: Partial<Record<EditorToolbarTier, number>> = {};
+let expandedTierRequiredWidths: Partial<Record<EditorToolbarTier, number>> = {};
 let toolbarResizeObserver: ResizeObserver | undefined;
 let toolbarMeasureRaf = 0;
 
@@ -593,15 +595,25 @@ const isDefaultDatabaseReadOnly = computed(() => isActiveDatabaseDefault.value &
 // instead of overflowing or scrolling. See resolveEditorToolbarTier for the
 // tier contract.
 
-const showOverflowMenu = computed(() => toolbarTier.value >= 1);
+const compactQueryToolbar = computed(() => props.activeTab.mode === "query" && settingsStore.editorSettings.compactQueryToolbar);
+const showActionLabels = computed(() => compactQueryToolbar.value && toolbarTier.value === 0);
+const actionButtonSize = computed(() => (showActionLabels.value ? "h-6 w-auto gap-1 px-1.5 text-xs" : "h-6 w-6"));
+const showOverflowMenu = computed(() => compactQueryToolbar.value || toolbarTier.value >= 1);
+watch([compactQueryToolbar, locale, uiFontFamilyPreview, () => settingsStore.editorSettings.uiFontFamily, () => settingsStore.editorSettings.uiScale], () => {
+  // 两种布局的展开宽度不同，切换时重新测量，避免沿用上一种布局的折叠阈值。
+  expandedTierRequiredWidths = {};
+  condensedAtWidth.value = 0;
+  toolbarTier.value = 0;
+  void nextTick(scheduleToolbarMeasurement);
+});
 // A boolean computed keeps keystrokes from re-rendering the toolbar: it only
 // notifies when the editor flips between empty and non-empty.
 const hasSqlText = computed(() => /\S/.test(props.activeTab.sql));
 const canFormatSql = computed(() => canFormatSqlForDatabaseType(props.activeConnection?.db_type));
 const showFormatButton = computed(() => canFormatSql.value && toolbarTier.value < 2);
 const showExplainAnalyzeToggle = computed(() => toolbarTier.value < 3);
-const showCompressButton = computed(() => toolbarTier.value < 1);
-const showFoldButtons = computed(() => toolbarTier.value < 1);
+const showCompressButton = computed(() => !showOverflowMenu.value);
+const showFoldButtons = computed(() => !showOverflowMenu.value);
 const foldAllTooltip = computed(() => {
   const shortcut = formatShortcutDisplay(settingsStore.editorSettings.shortcuts.foldAll);
   return shortcut ? `${t("toolbar.foldAll")} (${shortcut})` : t("toolbar.foldAll");
@@ -610,15 +622,15 @@ const unfoldAllTooltip = computed(() => {
   const shortcut = formatShortcutDisplay(settingsStore.editorSettings.shortcuts.unfoldAll);
   return shortcut ? `${t("toolbar.unfoldAll")} (${shortcut})` : t("toolbar.unfoldAll");
 });
-const showKeywordCaseButton = computed(() => toolbarTier.value < 1);
-const showWordWrapButton = computed(() => toolbarTier.value < 1);
-const showSemanticDiagnosticsButton = computed(() => supportsSqlSemanticDiagnosticsToggle.value && toolbarTier.value < 1);
-const showPreviewButton = computed(() => previewButtonVisible.value && toolbarTier.value < 1);
-const showInsertValueHintsButton = computed(() => supportsInsertValueHintsToggle.value && toolbarTier.value < 1);
-const showOpenSqlButton = computed(() => toolbarTier.value < 1);
-const showImportArchiveButton = computed(() => toolbarTier.value < 1);
-const showPasteSqlButton = computed(() => toolbarTier.value < 1);
-const showMultiExecuteButton = computed(() => toolbarTier.value < 1);
+const showKeywordCaseButton = computed(() => !showOverflowMenu.value);
+const showWordWrapButton = computed(() => !showOverflowMenu.value);
+const showSemanticDiagnosticsButton = computed(() => supportsSqlSemanticDiagnosticsToggle.value && !showOverflowMenu.value);
+const showPreviewButton = computed(() => previewButtonVisible.value && !showOverflowMenu.value);
+const showInsertValueHintsButton = computed(() => supportsInsertValueHintsToggle.value && !showOverflowMenu.value);
+const showOpenSqlButton = computed(() => !showOverflowMenu.value);
+const showImportArchiveButton = computed(() => !showOverflowMenu.value);
+const showPasteSqlButton = computed(() => !showOverflowMenu.value);
+const showMultiExecuteButton = computed(() => !showOverflowMenu.value);
 const showDatabaseHelperButtons = computed(() => toolbarTier.value < 2);
 const toolbarStyle = computed(() => {
   const color = props.activeConnection?.color;
@@ -710,8 +722,7 @@ defineExpose({
           <Button
             :variant="activeTab.isExecuting ? 'destructive' : 'ghost'"
             size="icon"
-            class="h-6 w-6"
-            :class="executeButtonClass"
+            :class="[actionButtonSize, executeButtonClass]"
             :disabled="activeTab.isCancelling || activeTab.isExplaining || isCompletedParallelResult(activeTab) || (!activeTab.isExecuting && !hasExecutableSql)"
             @mousedown.prevent="onExecutePointerDown"
             @click="onExecuteClick"
@@ -719,6 +730,7 @@ defineExpose({
             <Loader2 v-if="activeTab.isCancelling" class="h-3.5 w-3.5 animate-spin" />
             <Square v-else-if="activeTab.isExecuting" class="h-3.5 w-3.5 fill-current" />
             <Play v-else class="h-3.5 w-3.5" />
+            <span v-if="showActionLabels">{{ activeTab.isExecuting ? t("toolbar.stopQuery") : t("settings.shortcutExecuteSql") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ activeTab.isExecuting ? t("toolbar.stopQuery") : executeShortcutTooltip }}</TooltipContent>
@@ -785,13 +797,13 @@ defineExpose({
           <Button
             :variant="activeTab.isExplaining ? 'destructive' : 'ghost'"
             size="icon"
-            class="h-6 w-6"
-            :class="activeTab.isExplaining ? '' : 'text-violet-600 hover:bg-violet-500/10 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200'"
+            :class="[actionButtonSize, activeTab.isExplaining ? '' : 'text-violet-600 hover:bg-violet-500/10 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200']"
             :disabled="activeTab.isExecuting || (!activeTab.isExplaining && !hasExecutableSql)"
             @click="activeTab.isExplaining ? emit('cancel') : emit('explain')"
           >
             <Square v-if="activeTab.isExplaining" class="h-3.5 w-3.5 fill-current" />
             <GitBranch v-else class="h-3.5 w-3.5" />
+            <span v-if="showActionLabels">{{ activeTab.isExplaining ? t("toolbar.stopExplain") : t("toolbar.explainPlan") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ activeTab.isExplaining ? t("toolbar.stopExplain") : explainPlanTooltip }}</TooltipContent>
@@ -832,8 +844,9 @@ defineExpose({
       </Tooltip>
       <Tooltip v-if="showFormatButton">
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6 text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-200" :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @click="emit('formatSql')">
+          <Button variant="ghost" size="icon" :class="actionButtonSize" class="text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-200" :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @click="emit('formatSql')">
             <AlignLeft class="h-3.5 w-3.5" />
+            <span v-if="showActionLabels">{{ t("toolbar.formatSql") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ formatSqlTooltip }}</TooltipContent>

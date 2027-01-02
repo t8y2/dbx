@@ -897,6 +897,7 @@ const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
 const editShowStatementEndFoldMarkers = ref(settingsStore.editorSettings.showStatementEndFoldMarkers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
+const editCompactQueryToolbar = ref(settingsStore.editorSettings.compactQueryToolbar);
 const editShowConnectionGroupPath = ref(settingsStore.editorSettings.showConnectionGroupPath);
 const editAutoAliasTables = ref(settingsStore.editorSettings.autoAliasTables);
 const editPreferredTableAlias = ref(settingsStore.editorSettings.preferredTableAlias);
@@ -1534,6 +1535,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     showStatementEndFoldMarkers: editShowStatementEndFoldMarkers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
     showInsertValueHints: editShowInsertValueHints.value,
+    compactQueryToolbar: editCompactQueryToolbar.value,
     showConnectionGroupPath: editShowConnectionGroupPath.value,
     autoAliasTables: editAutoAliasTables.value,
     preferredTableAlias: editPreferredTableAlias.value.trim(),
@@ -2439,6 +2441,7 @@ function syncEditorSettingsDraftFromStore() {
   editShowStatementEndFoldMarkers.value = settingsStore.editorSettings.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
+  editCompactQueryToolbar.value = settingsStore.editorSettings.compactQueryToolbar;
   editShowConnectionGroupPath.value = settingsStore.editorSettings.showConnectionGroupPath;
   editAutoAliasTables.value = settingsStore.editorSettings.autoAliasTables;
   editPreferredTableAlias.value = settingsStore.editorSettings.preferredTableAlias;
@@ -2681,6 +2684,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showStatementEndFoldMarkers: editShowStatementEndFoldMarkers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
   showInsertValueHints: editShowInsertValueHints,
+  compactQueryToolbar: editCompactQueryToolbar,
   showConnectionGroupPath: editShowConnectionGroupPath,
   autoAliasTables: editAutoAliasTables,
   preferredTableAlias: editPreferredTableAlias,
@@ -3406,6 +3410,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
+    editCompactQueryToolbar.value = DEFAULT_EDITOR_SETTINGS.compactQueryToolbar;
     editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
     editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
     editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
@@ -3677,6 +3682,7 @@ function resetAllDefaults() {
   editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
+  editCompactQueryToolbar.value = DEFAULT_EDITOR_SETTINGS.compactQueryToolbar;
   editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
   editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
   editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
@@ -10285,6 +10291,16 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-show-insert-value-hints" v-model="editShowInsertValueHints" class="mt-0.5" />
+                </div>
+
+                <div data-settings-search-id="editor-compact-query-toolbar" :class="settingsSearchTargetClass('editor-compact-query-toolbar')" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-compact-query-toolbar">{{ t("settings.compactQueryToolbar") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.compactQueryToolbarDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-compact-query-toolbar" v-model="editCompactQueryToolbar" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

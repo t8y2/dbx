@@ -9949,6 +9949,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "關閉後只保留SQL陳述式開頭的摺疊箭頭，點擊末尾的空白側欄不會觸發摺疊。",
     showCurrentStatementFrame: "顯示目前語句外框線",
     showCurrentStatementFrameDescription: "啟用後，在 SQL 編輯器中用外框線標出目前可執行語句；關閉後不顯示外框線。",
+    compactQueryToolbar: "精簡查詢工具列",
+    compactQueryToolbarDescription: "將輔助操作收進「更多」，顯示執行、執行計畫和格式化的文字。空間不足時自動隱藏文字。",
     showInsertValueHints: "顯示 INSERT 值欄位提示",
     showInsertValueHintsDescription: "啟用後，在 INSERT ... VALUES 或 INSERT ... SELECT 的每個值/投影旁顯示對應欄位名稱提示。",
     previewStatementRunButton: "預覽語句執行按鈕",

@@ -884,6 +884,21 @@ A backend can expose tools to the built-in DBX AI agent through the MCP-shaped s
 
 `mcp/tools` returns `{ "tools": [{ "name", "description", "inputSchema", "annotations"? }] }`; `mcp/call` returns an MCP `CallToolResult` (`{ "content": [{ "type": "text", "text": "…" }], "isError": false }`). `lifecycle` is the open connection's `connection/connect` payload, with secrets resolved by the host and the runtime endpoint after transport layers.
 
+A plugin with several connection providers can narrow a tool to one of them. Put `x-dbx-connection-provider` on the tool's `inputSchema`, outside `properties`. Use the exact `id` of the owning plugin's `connection-provider` contribution. For example, a plugin that offers both shell and desktop connections can restrict a status tool to shell connections.
+
+```json
+{
+  "name": "shell_status",
+  "inputSchema": {
+    "type": "object",
+    "x-dbx-connection-provider": "example.remote.shell",
+    "properties": { "connectionId": { "type": "string" } }
+  }
+}
+```
+
+The host intersects this restriction with the user's permitted connections during discovery and execution. An invalid identifier or a missing match makes the tool unavailable. A provider restriction requires a connection even if the handler needs only `lifecycle`. Omitting the extension preserves existing plugin-wide behavior. The extension grants no access. A compatible host advertises `host.toolConnectionProvider` in `plugin/initialize` under `host.features`. Backends should still validate `lifecycle.provider.id` because older hosts may ignore the extension.
+
 Host rules (`crates/dbx-core/src/ai/plugin_tools.rs`):
 
 - Tools are opt-in: a plugin contributes AI tools only after the user enabled it in Plugin Center, and a manifest `mcp` contribution with `ai_tools: false` keeps it off the surface even when opted in. The Plugin Center switch turns a plugin off for good. Tools appear only in Agent mode with API model providers, and only for plugin connections that are currently open.

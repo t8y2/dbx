@@ -20,7 +20,7 @@ pub const SUPPORTED_PLUGIN_MANIFEST_VERSION: u32 = 1;
 /// before calling it.
 pub const SUPPORTED_PLUGIN_HOST_API_VERSION: &str = "1.5.0";
 /// Capabilities the host advertises to a plugin backend at `plugin/initialize`.
-pub const SUPPORTED_PLUGIN_HOST_FEATURES: &[&str] = &["host.requestUserInput"];
+pub const SUPPORTED_PLUGIN_HOST_FEATURES: &[&str] = &["host.requestUserInput", "host.toolConnectionProvider"];
 pub const SUPPORTED_PLUGIN_PROTOCOL_VERSION: u32 = 1;
 pub const PLUGIN_CONNECTION_TEST_METHOD: &str = "connection/test";
 pub const PLUGIN_CONNECTION_CONNECT_METHOD: &str = "connection/connect";
@@ -2229,7 +2229,7 @@ fn supported_icon_path(path: &Path) -> bool {
     })
 }
 
-fn valid_identifier(value: &str) -> bool {
+pub(super) fn valid_identifier(value: &str) -> bool {
     if value.is_empty() || value.len() > 128 {
         return false;
     }

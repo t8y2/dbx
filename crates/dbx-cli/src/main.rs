@@ -5,6 +5,7 @@ use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
 
 use dbx_core::{
     models::connection::{ConnectionConfig, DatabaseType},
+    plugins::PluginConnectionIdentity,
     production_safety::{
         is_production_database, mongo_pipeline_targets_production_database, targets_production_database,
     },
@@ -887,26 +888,29 @@ fn format_connections(connections: &[ConnectionConfig], format: OutputFormat) ->
     let rows: Vec<Value> = connections
         .iter()
         .map(|connection| {
+            let plugin = PluginConnectionIdentity::from(connection);
             optional_object([
                 ("name", Some(json!(connection.name))),
                 ("type", Some(json!(db_type_name(connection.db_type)))),
                 ("host", Some(json!(connection.host))),
                 ("port", Some(json!(connection.port))),
                 ("database", connection.database.clone().filter(|value| !value.is_empty()).map(|value| json!(value))),
+                ("plugin_id", plugin.plugin_id.map(Value::String)),
+                ("plugin_connection_provider", plugin.plugin_connection_provider.map(Value::String)),
+                ("plugin_connection_type", plugin.plugin_connection_type.map(Value::String)),
             ])
         })
         .collect();
+    let mut keys = vec!["name", "type", "host", "port", "database"];
+    let mut headers = vec!["Name", "Type", "Host", "Port", "Database"];
+    if connections.iter().any(|connection| connection.db_type == DatabaseType::Plugin) {
+        keys.extend(["plugin_id", "plugin_connection_provider", "plugin_connection_type"]);
+        headers.extend(["Plugin ID", "Provider", "Plugin type"]);
+    }
     match format {
         OutputFormat::Json => json_string(&json!({ "connections": rows })),
-        OutputFormat::Csv => Ok(csv_table(&["name", "type", "host", "port", "database"], &rows)),
-        OutputFormat::Table => Ok(format!(
-            "{}\n",
-            markdown_table(
-                &["Name", "Type", "Host", "Port", "Database"],
-                &rows,
-                &["name", "type", "host", "port", "database"]
-            )
-        )),
+        OutputFormat::Csv => Ok(csv_table(&keys, &rows)),
+        OutputFormat::Table => Ok(format!("{}\n", markdown_table(&headers, &rows, &keys))),
     }
 }
 
@@ -1469,6 +1473,37 @@ mod tests {
     fn rejects_unknown_options_with_stable_code() {
         let error = parse_flags(&args(&["connections", "list", "--wat"])).unwrap_err();
         assert_eq!(error.code, "UNKNOWN_OPTION");
+    }
+
+    #[test]
+    fn connection_listing_identifies_plugin_providers_without_exposing_settings() {
+        let mut plugin: ConnectionConfig = serde_json::from_value(json!({
+            "id":"p", "name":"Shared", "db_type":"plugin", "host":"localhost", "port":6379,
+            "username":"", "password":"{{SECRET_71g82567}}", "plugin_id":"example.remote",
+            "plugin_connection_provider":"example.remote.ssh", "plugin_connection_type":"ssh",
+            "external_config":{"uri":"fixture-only"}, "connection_secrets":{"token":"{{SECRET_71g82567}}"}
+        }))
+        .unwrap();
+        let native = ConnectionConfig { db_type: DatabaseType::Redis, id: "r".into(), ..plugin.clone() };
+        for format in [OutputFormat::Json, OutputFormat::Csv, OutputFormat::Table] {
+            let output = format_connections(&[plugin.clone(), native.clone()], format).unwrap();
+            assert_eq!(output.matches("example.remote.ssh").count(), 1);
+            assert!(!output.contains("fixture-only"));
+        }
+        let rows = |configs: &[ConnectionConfig]| -> Value {
+            serde_json::from_str(&format_connections(configs, OutputFormat::Json).unwrap()).unwrap()
+        };
+        let data = rows(&[plugin.clone(), native]);
+        let provider = &data["connections"][0];
+        assert_eq!(provider["type"], "plugin");
+        assert_eq!(provider["plugin_id"], "example.remote");
+        assert_eq!(provider["plugin_connection_type"], "ssh");
+        assert_eq!(data["connections"][1]["type"], "redis");
+        assert!(data["connections"][1].get("plugin_id").is_none());
+        plugin.plugin_id = Some("https://fixture-only".into());
+        plugin.plugin_connection_provider = Some("invalid|fixture-only".into());
+        plugin.plugin_connection_type = None;
+        assert!(!rows(&[plugin]).to_string().contains("fixture-only"));
     }
 
     #[test]

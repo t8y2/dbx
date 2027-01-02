@@ -7,6 +7,7 @@ use serde::Serialize;
 use tokio::process::Command;
 
 mod assets;
+mod connection_identity;
 mod endpoint;
 mod filesystem;
 mod host;
@@ -21,6 +22,7 @@ pub mod observation;
 mod runtime;
 
 pub use assets::PluginUiAsset;
+pub use connection_identity::{connection_plugin_id, tool_connection_provider, PluginConnectionIdentity};
 pub use filesystem::{
     PluginFilesystemEntry, PluginFilesystemEntryKind, PluginFilesystemListResult, PluginFilesystemMutationResult,
     PluginFilesystemReadResult, DEFAULT_PLUGIN_FILESYSTEM_PAGE_SIZE, DEFAULT_PLUGIN_FILESYSTEM_PREVIEW_BYTES,

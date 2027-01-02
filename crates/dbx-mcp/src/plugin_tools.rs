@@ -65,12 +65,42 @@ pub struct PluginToolEntry {
     pub injects_connection_id: bool,
 }
 
+/// Index policy-visible connection IDs and names once per request. A tool
+/// restriction selects a subset of this index and cannot add a connection.
+#[derive(Default)]
+pub(crate) struct PluginConnections {
+    pub all: Vec<(String, String)>,
+    by_provider: BTreeMap<String, Vec<(String, String)>>,
+}
+
+impl PluginConnections {
+    pub fn add(&mut self, config: &dbx_core::models::connection::ConnectionConfig) {
+        let choice = (config.id.clone(), config.name.clone());
+        if let Some(provider) = &config.plugin_connection_provider {
+            self.by_provider.entry(provider.clone()).or_default().push(choice.clone());
+        }
+        self.all.push(choice);
+    }
+
+    pub fn for_tool(&self, entry: &PluginToolEntry) -> &[(String, String)] {
+        match entry.connection_provider() {
+            Ok(None) => &self.all,
+            Ok(Some(provider)) => self.by_provider.get(provider).map(Vec::as_slice).unwrap_or_default(),
+            Err(_) => &[],
+        }
+    }
+}
+
 impl PluginToolEntry {
+    pub(crate) fn connection_provider(&self) -> Result<Option<&str>, &'static str> {
+        dbx_core::plugins::tool_connection_provider(&self.tool.input_schema)
+    }
+
     /// A tool with a host-bound `connectionId` or a declared plugin scope must
     /// run against one of the plugin's saved connections. Connection-less
     /// tools deliberately keep working when a plugin has no connections.
     pub fn requires_connection(&self) -> bool {
-        self.injects_connection_id || self.scope.is_some()
+        self.injects_connection_id || self.scope.is_some() || !matches!(self.connection_provider(), Ok(None))
     }
 }
 

@@ -72,6 +72,8 @@ dbx context local --tables users,orders
 dbx open local users
 ```
 
+For rows with `type` set to `plugin`, `dbx connections list --json` includes the saved `plugin_id`, `plugin_connection_provider` and `plugin_connection_type` when available. Multiple plugins can provide the same type, and a single plugin can provide several types. Use these identifiers to distinguish services that share a name or port.
+
 ## Diagnostics
 
 Use `dbx doctor` to inspect local DBX paths, connection-store health, and whether the desktop bridge is available:

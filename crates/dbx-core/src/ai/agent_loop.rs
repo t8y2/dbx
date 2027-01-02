@@ -2059,6 +2059,7 @@ mod tests {
             &[("io.dbx.kafka", "Kafka Studio")],
             vec![(
                 plugin_tools::OpenPluginConnection {
+                    provider_id: None,
                     connection_id: "k1".to_string(),
                     connection_name: "prod-kafka".to_string(),
                     plugin_id: "io.dbx.kafka".to_string(),

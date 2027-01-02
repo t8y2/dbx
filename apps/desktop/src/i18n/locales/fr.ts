@@ -12781,6 +12781,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Dans DuckDB, développe les références $name via des déclarations de variables en ligne.",
     dataGridAutoLoadTableText: "Charger automatiquement le texte complet de la page actuelle",
     dataGridAutoLoadTableTextDescription: "Lorsque vous parcourez les données d'une table, charge automatiquement le contenu intégral des textes longs de la page actuelle. Pour les pages volumineuses, cela peut augmenter le temps de chargement et la consommation de mémoire.",
+    minimalTableToolsDescription: "Déplacez Actualiser, Actualisation automatique et Aller à la colonne dans le menu Plus, et repliez les ORDER BY inutilisés.",
+    minimalTableTools: "Barre d'outils simplifiée des données de table",
     allowSmallMainWindow: "Autoriser le gestionnaire de fenêtres à réduire la fenêtre principale en dessous de 760 × 600",
   },
   driverStore: {

@@ -183,3 +183,9 @@ export async function selectDataGridToolbarAddRowItem(capability: DataGridToolba
   await capability.onSelect(value);
   return true;
 }
+
+// Hiding the actual ORDER BY setting clears the active sort. The streamlined
+// layout must only collapse an unused control, never change that setting.
+export function showTableOrderInput(enabled: boolean, minimal: boolean, revealed: boolean, draft: string, applied: string, editing: boolean) {
+  return enabled && (!minimal || revealed || !!draft.trim() || !!applied.trim() || editing);
+}

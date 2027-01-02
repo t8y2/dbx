@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  showTableOrderInput,
   DATA_GRID_CONDITION_TOOLBAR_MIN_WIDTH,
   DATA_GRID_TOOLBAR_ACTION_COLLAPSE_ORDER,
   dataGridDeleteRowToolbarState,
@@ -211,4 +212,14 @@ describe("data grid toolbar capabilities", () => {
     expect(onSelect).toHaveBeenCalledOnce();
     expect(onSelect).toHaveBeenCalledWith("position-below");
   });
+});
+
+it("only collapses empty inactive ORDER BY controls in a minimal table toolbar", () => {
+  expect(showTableOrderInput(true, true, false, "", "", false)).toBe(false);
+  expect(showTableOrderInput(true, false, false, "", "", false)).toBe(true);
+  expect(showTableOrderInput(true, true, true, "", "", false)).toBe(true);
+  expect(showTableOrderInput(true, true, false, "id", "", false)).toBe(true);
+  expect(showTableOrderInput(true, true, false, "", "x desc", false)).toBe(true);
+  expect(showTableOrderInput(true, true, false, "", "", true)).toBe(true);
+  expect(showTableOrderInput(false, true, true, "id", "", true)).toBe(false);
 });

@@ -10500,6 +10500,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    minimalTableToolsDescription: "Yenile, Otomatik Yenile ve Sütun Atla'yı Daha Fazla menüsüne taşıyın, kullanılmayan ORDER BY'ı daraltın.",
+    minimalTableTools: "Sade tablo verisi araç çubuğu",
     allowSmallMainWindow: "Pencere yöneticisinin ana pencereyi 760 × 600'ün altına küçültmesine izin ver",
   },
   driverStore: {

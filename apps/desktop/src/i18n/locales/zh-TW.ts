@@ -11194,6 +11194,8 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    minimalTableToolsDescription: "將重新整理、自動重新整理和跳欄移到更多選單，摺疊未使用的 ORDER BY。",
+    minimalTableTools: "精簡資料表資料工具列",
     allowSmallMainWindow: "允許視窗管理員將主視窗縮小至 760 × 600 以下",
   },
   driverStore: {

@@ -98,7 +98,7 @@ async function flushUi() {
   }
 }
 
-function mountGrid(options: { primaryKeys?: string[]; tabId?: string; previewDialog?: boolean } = {}) {
+function mountGrid(options: { primaryKeys?: string[]; tabId?: string; previewDialog?: boolean; toolbarLayout?: "single" | "split" } = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const settingsStore = useSettingsStore();
@@ -106,6 +106,7 @@ function mountGrid(options: { primaryKeys?: string[]; tabId?: string; previewDia
     dataGridRenderMode: "dom",
     dataGridQuickEntry: false,
     dataGridHideToolbarLabels: false,
+    dataGridToolbarLayout: options.toolbarLayout ?? "single",
     dataGridSqlPreviewDialogDefault: options.previewDialog ?? false,
   });
   const connectionStore = useConnectionStore();
@@ -198,6 +199,8 @@ afterEach(() => {
     clearDataGridPendingSnapshotsForTab(mounted.tabId);
   }
   clearAllDataGridSavedRevertHistory();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 async function openAndEditCell(host: HTMLElement, rowIndex: number, visibleColIndex: number, value: string) {
@@ -217,6 +220,59 @@ async function openAndEditCell(host: HTMLElement, rowIndex: number, visibleColIn
   input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await flushUi();
 }
+
+describe("DataGrid toolbar overflow", () => {
+  it.each(["single", "split"] as const)("settles one overflow step at a time when an icon updates in %s layout", async (toolbarLayout) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    let deliverToolbarMutation: (() => void) | undefined;
+    const NativeMutationObserver = MutationObserver;
+    vi.stubGlobal(
+      "MutationObserver",
+      class extends NativeMutationObserver {
+        constructor(callback: MutationCallback) {
+          super(callback);
+          const observe = this.observe.bind(this);
+          this.observe = (target, options) => {
+            if (target instanceof HTMLElement && target.hasAttribute("data-grid-toolbar-layout")) deliverToolbarMutation = () => callback([], this);
+            else observe(target, options);
+          };
+        }
+      },
+    );
+    const { host } = mountGrid({ toolbarLayout });
+    await flushUi();
+
+    const topbar = host.querySelector<HTMLElement>("[data-grid-toolbar-layout]")!;
+    const actions = topbar.querySelector<HTMLElement>('[data-grid-topbar-row="actions"]')!;
+    let width = 1200;
+    Object.defineProperty(topbar, "clientWidth", { get: () => width });
+    Object.defineProperty(toolbarLayout === "split" ? actions : topbar, "scrollWidth", { value: 1230 });
+    const compactActions = () => actions.querySelectorAll(".data-grid-topbar-action-button--compact").length;
+
+    expect(deliverToolbarMutation).toBeDefined();
+    deliverToolbarMutation!();
+    vi.advanceTimersToNextFrame();
+    await flushUi();
+    const count = compactActions();
+
+    const icon = actions.querySelector("button svg")!;
+    icon.replaceWith(icon.cloneNode(true));
+    deliverToolbarMutation!();
+    vi.advanceTimersToNextFrame();
+    await flushUi();
+    expect(compactActions()).toBe(count);
+
+    vi.advanceTimersByTime(400);
+    await flushUi();
+    expect(compactActions()).toBeGreaterThan(count);
+
+    width = 1400;
+    deliverToolbarMutation!();
+    vi.advanceTimersByTime(400);
+    await flushUi();
+    expect(compactActions()).toBe(0);
+  });
+});
 
 describe("DataGrid saved-change revert UI (#15818)", () => {
   it("shows revert button after save, cancels cleanly with zero execution/toast, and reverts on confirm", async () => {

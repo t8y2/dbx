@@ -25,7 +25,8 @@ export interface RedisConnectionContext {
   host?: string;
   port?: number;
   username?: string;
-  password?: string;
+  /** Whether the script needs a password. It never contains one, because it is shown and copied. */
+  hasPassword?: boolean;
   tls?: boolean;
 }
 
@@ -321,7 +322,7 @@ export function redisDeleteGroupPreview(pattern: string, options?: RedisDeleteGr
   const host = options?.connection?.host?.trim() || "127.0.0.1";
   const port = options?.connection?.port || 6379;
   const username = options?.connection?.username?.trim() || null;
-  const password = options?.connection?.password != null && options.connection.password !== "" ? options.connection.password : null;
+  const hasPassword = options?.connection?.hasPassword ?? false;
   const tls = options?.connection?.tls ?? false;
   const scanCount = options?.scanCount ?? 500;
   const batchSize = Math.max(1, options?.chunkSize ?? 512);
@@ -330,7 +331,7 @@ export function redisDeleteGroupPreview(pattern: string, options?: RedisDeleteGr
   const pyPort = port;
   const pyDb = dbIndex;
   const pyUser = username ? JSON.stringify(username) : "None";
-  const pyPass = password ? JSON.stringify(password) : "None";
+  const pyPass = hasPassword ? 'os.environ.get("REDISCLI_AUTH") or getpass.getpass("Redis password: ")' : "None";
   const pyTls = tls ? "True" : "False";
   const pyCluster = isCluster ? "True" : "False";
   const pyPattern = JSON.stringify(pattern);
@@ -350,15 +351,20 @@ export function redisDeleteGroupPreview(pattern: string, options?: RedisDeleteGr
         "# Preserves raw byte fidelity (spaces, newlines, quotes, backslashes, binary) without argument splitting or delimiter corruption.",
       ];
 
+  if (hasPassword) headerComments.push("# Set REDISCLI_AUTH to the password, as for redis-cli. Otherwise the script asks for it.");
+
   const script = [
     "python3 - << 'EOF'",
-    "import sys, os, socket, ssl, binascii, subprocess, shlex",
+    "import sys, os, socket, ssl, binascii, getpass, subprocess, shlex",
     "",
     `HOST = ${pyHost}`,
     `PORT = ${pyPort}`,
     `DB = ${pyDb}`,
     `USERNAME = ${pyUser}`,
     `PASSWORD = ${pyPass}`,
+    "CLI_ENV = os.environ.copy()",
+    'CLI_ENV.pop("REDISCLI_AUTH", None)',
+    'if PASSWORD: CLI_ENV["REDISCLI_AUTH"] = PASSWORD',
     `TLS = ${pyTls}`,
     `IS_CLUSTER = ${pyCluster}`,
     `PATTERN = ${pyPattern}.encode("utf-8")`,
@@ -470,12 +476,11 @@ export function redisDeleteGroupPreview(pattern: string, options?: RedisDeleteGr
     '        if port: cmd.extend(["-p", str(port)])',
     '        if not IS_CLUSTER and DB > 0: cmd.extend(["-n", str(DB)])',
     '        if USERNAME: cmd.extend(["--user", USERNAME])',
-    '        if PASSWORD: cmd.extend(["-a", PASSWORD])',
     '        if TLS: cmd.append("--tls")',
     '        if IS_CLUSTER: cmd.append("-c")',
     '        cmd.append("DEL")',
     "        cmd.extend([format_cli_arg(k) if isinstance(k, bytes) else str(k) for k in keys])",
-    "        subprocess.run(cmd, check=True)",
+    "        subprocess.run(cmd, check=True, env=CLI_ENV)",
     "        return len(keys)",
     "    else:",
     '        send_resp(f, [b"DEL"] + list(keys))',

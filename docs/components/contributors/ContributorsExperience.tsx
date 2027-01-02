@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Award, Download, ExternalLink, Github, LogOut, Search, ShieldCheck } from "lucide-react";
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Award, Download, Github, LogOut, Search } from "lucide-react";
 import type { ContributorActivity, ContributorActivityData } from "@/lib/contributorActivity";
+import { rankContributors } from "@/lib/contributors";
+import { ContributorCertificate, certificateDate, downloadContributorCertificate } from "./ContributorCertificate";
+import { ContributorsGrid } from "./ContributorsGrid";
 import styles from "./ContributorsExperience.module.css";
 import type { DocsLang } from "@/lib/i18n";
 
@@ -12,175 +16,62 @@ type AuthState = { status: "loading" } | { status: "signed-out" } | { status: "s
 
 const copy = {
   en: {
-    title: "Your work is part of DBX.",
-    intro: "Sign in with GitHub to verify your identity and collect a shareable certificate for pull requests merged into DBX.",
+    title: "Thanks for building DBX",
+    intro: "Verify your GitHub identity to receive your open-source contributor certificate.",
     signIn: "Verify with GitHub",
-    signingIn: "Checking GitHub session…",
     contributors: "verified contributors",
     merged: "merged pull requests",
     commits: "repository commits",
     stars: "GitHub stars",
     directory: "Contributor directory",
     search: "Search GitHub login",
-    showAll: "Show all contributors",
-    showLess: "Show fewer contributors",
+    loadMore: "Load more",
     noResults: "No matching contributor.",
     signedInAs: "Verified as",
     claim: "Open my certificate",
     notEligible: "This GitHub account does not have a merged pull request in DBX yet.",
-    contributionCallout: "Ship a focused pull request and join the wall.",
+    actions: "Get involved",
+    reportIssue: "Report an issue",
     viewGuide: "Contribution guide",
     signOut: "Sign out",
-    certificate: "Open-source contributor",
-    awardedTo: "Presented to",
-    certificateBody: "For work accepted and merged into DBX, helping make database tools better for everyone.",
+    sampleTitle: "Certificate sample",
+    sampleCertificate: "View sample certificate",
+    certificate: "Open-source contributor certificate",
     download: "Download certificate",
     close: "Close",
-    mergedLabel: "MERGED PULL REQUESTS",
-    verified: "GITHUB IDENTITY VERIFIED",
   },
   cn: {
-    title: "你的代码，已经成为 DBX 的一部分。",
-    intro: "使用 GitHub 验证身份，领取一张属于你的贡献者证书，记录被 DBX 接受并合并的 Pull Request。",
+    title: "感谢你参与 DBX",
+    intro: "用 GitHub 验证身份，领取你的开源贡献者证书。",
     signIn: "使用 GitHub 验证身份",
-    signingIn: "正在检查 GitHub 登录状态…",
     contributors: "位贡献者",
     merged: "个已合并 PR",
     commits: "次仓库 Commit",
     stars: "个 GitHub Star",
     directory: "完整贡献者名单",
     search: "搜索 GitHub 用户名",
-    showAll: "展开全部贡献者",
-    showLess: "收起贡献者名单",
+    loadMore: "加载更多",
     noResults: "没有匹配的贡献者。",
     signedInAs: "已验证身份",
     claim: "打开我的证书",
     notEligible: "这个 GitHub 账号暂时还没有被 DBX 合并的 Pull Request。",
-    contributionCallout: "提交一个专注、可合并的 PR，加入这面贡献者墙。",
-    viewGuide: "查看贡献指南",
+    actions: "参与贡献",
+    reportIssue: "报告问题",
+    viewGuide: "参与开发",
     signOut: "退出验证",
-    certificate: "开源项目贡献者",
-    awardedTo: "授予",
-    certificateBody: "感谢你的代码被 DBX 接受并合并，让每个人都能使用更好的数据库工具。",
+    sampleTitle: "证书样张",
+    sampleCertificate: "查看证书样张",
+    certificate: "开源贡献者证书",
     download: "下载贡献者证书",
     close: "关闭",
-    mergedLabel: "已合并 PULL REQUEST",
-    verified: "GITHUB 身份已验证",
   },
 } as const;
 
+const DIRECTORY_PAGE_SIZE = 24;
 const NUMBER_LOCALE: Record<Language, string> = { en: "en-US", cn: "zh-CN" };
 
 function formatNumber(value: number, lang: Language) {
   return new Intl.NumberFormat(NUMBER_LOCALE[lang]).format(value);
-}
-
-function initials(login: string) {
-  return login.slice(0, 2).toUpperCase();
-}
-
-function loadImage(source: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
-    image.src = source;
-  });
-}
-
-async function drawCertificate(contributor: ContributorActivity, lang: Language) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 1800;
-  canvas.height = 1120;
-  const context = canvas.getContext("2d");
-  if (!context) return;
-  const text = copy[lang];
-  const [logo, avatar] = await Promise.all([loadImage("/logo.png"), loadImage(`/api/contributor-avatar?login=${encodeURIComponent(contributor.login)}`)]);
-
-  // The downloaded artifact is the certificate itself, not a screenshot of the page backdrop.
-  context.fillStyle = "#fffdf8";
-  context.fillRect(0, 0, 1800, 1120);
-
-  context.fillStyle = "#fffdf8";
-  context.beginPath();
-  context.roundRect(92, 82, 1616, 956, 38);
-  context.fill();
-  context.strokeStyle = "#e2b94f";
-  context.lineWidth = 4;
-  context.strokeRect(126, 116, 1548, 888);
-  context.strokeStyle = "rgba(226,185,79,0.38)";
-  context.lineWidth = 1;
-  context.strokeRect(144, 134, 1512, 852);
-
-  if (logo) context.drawImage(logo, 196, 174, 58, 58);
-  context.fillStyle = "#5b67d9";
-  context.font = "800 32px ui-monospace, monospace";
-  context.fillText("DBX · OPEN SOURCE DATABASE TOOL", 276, 216);
-  context.fillStyle = "#a17c21";
-  context.font = "700 22px ui-monospace, monospace";
-  context.fillText(text.verified, 196, 260);
-
-  context.fillStyle = "#242640";
-  context.font = "800 70px sans-serif";
-  context.fillText(text.certificate, 196, 410);
-  context.fillStyle = "#79788a";
-  context.font = "500 28px sans-serif";
-  context.fillText(text.awardedTo, 196, 474);
-  context.fillStyle = "#5b67d9";
-  context.font = "800 104px sans-serif";
-  context.fillText(`@${contributor.login}`, 196, 596);
-
-  context.fillStyle = "#5e5e72";
-  context.font = "400 29px sans-serif";
-  context.fillText(text.certificateBody, 196, 672);
-
-  const metrics = [
-    [formatNumber(contributor.mergedPullRequests, lang), text.mergedLabel],
-    [formatNumber(contributor.commits, lang), "COMMITS"],
-  ];
-  metrics.forEach(([value, label], index) => {
-    const x = 196 + index * 500;
-    context.fillStyle = "#f7f0d8";
-    context.beginPath();
-    context.roundRect(x, 746, 470, 142, 22);
-    context.fill();
-    context.fillStyle = "#242640";
-    context.font = "800 58px ui-monospace, monospace";
-    context.fillText(value, x + 34, 818);
-    context.fillStyle = "#9a7a25";
-    context.font = "700 18px ui-monospace, monospace";
-    context.fillText(label, x + 34, 854);
-  });
-
-  context.fillStyle = "#e2b94f";
-  context.beginPath();
-  context.arc(1458, 540, 134, 0, Math.PI * 2);
-  context.fill();
-  context.save();
-  context.beginPath();
-  context.arc(1458, 540, 118, 0, Math.PI * 2);
-  context.clip();
-  if (avatar) {
-    context.drawImage(avatar, 1340, 422, 236, 236);
-  } else {
-    context.fillStyle = "#fffdf6";
-    context.fillRect(1340, 422, 236, 236);
-    context.fillStyle = "#5b67d9";
-    context.font = "800 60px ui-monospace, monospace";
-    context.textAlign = "center";
-    context.fillText(initials(contributor.login), 1458, 560);
-    context.textAlign = "left";
-  }
-  context.restore();
-
-  context.fillStyle = "#8b8998";
-  context.font = "500 19px ui-monospace, monospace";
-  context.fillText(`t8y2/dbx · ${new Date().toISOString().slice(0, 10)}`, 196, 948);
-
-  const link = document.createElement("a");
-  link.download = `dbx-contributor-${contributor.login}.png`;
-  link.href = canvas.toDataURL("image/png");
-  link.click();
 }
 
 function GithubMark() {
@@ -191,8 +82,11 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
   const text = copy[lang];
   const [auth, setAuth] = useState<AuthState>({ status: "loading" });
   const [query, setQuery] = useState("");
-  const [certificateOpen, setCertificateOpen] = useState(false);
-  const [directoryExpanded, setDirectoryExpanded] = useState(false);
+  const [certificateMode, setCertificateMode] = useState<"personal" | "sample" | null>(null);
+  const certificateDialog = useRef<HTMLDialogElement>(null);
+  const [directoryLimit, setDirectoryLimit] = useState(DIRECTORY_PAGE_SIZE);
+  const directoryList = useRef<HTMLOListElement>(null);
+  const nextContributor = useRef<number | null>(null);
 
   const mergedPullRequests = useMemo(() => data.contributors.reduce((total, contributor) => total + contributor.mergedPullRequests, 0), [data.contributors]);
   const commits = useMemo(() => data.contributors.reduce((total, contributor) => total + contributor.commits, 0), [data.contributors]);
@@ -200,11 +94,29 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
     if (auth.status !== "signed-in") return null;
     return data.contributors.find((contributor) => contributor.login.toLowerCase() === auth.user.login.toLowerCase()) ?? null;
   }, [auth, data.contributors]);
-  const filtered = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    if (!normalized) return data.contributors;
-    return data.contributors.filter((contributor) => contributor.login.toLowerCase().includes(normalized));
-  }, [data.contributors, query]);
+  const sampleContributor = data.contributors[0];
+  const previewContributor = verifiedContributor ?? sampleContributor;
+  const selectedContributor = certificateMode === "personal" ? verifiedContributor : certificateMode === "sample" ? sampleContributor : null;
+  const issuedOn = certificateMode === "personal" ? certificateDate() : undefined;
+
+  useEffect(() => {
+    const dialog = certificateDialog.current;
+    if (!dialog) return;
+    if (selectedContributor && !dialog.open) dialog.showModal();
+    if (!selectedContributor && dialog.open) dialog.close();
+  }, [selectedContributor]);
+
+  const ranked = useMemo(() => rankContributors(data.contributors), [data.contributors]);
+  const normalizedQuery = query.trim().toLowerCase();
+  const visible = normalizedQuery
+    ? ranked.filter(({ contributor }) => contributor.login.toLowerCase().includes(normalizedQuery))
+    : ranked.slice(0, directoryLimit);
+
+  useEffect(() => {
+    if (nextContributor.current === null) return;
+    directoryList.current?.children[nextContributor.current]?.querySelector("a")?.focus();
+    nextContributor.current = null;
+  }, [directoryLimit]);
 
   useEffect(() => {
     fetch("/api/auth/me", { credentials: "include" })
@@ -224,102 +136,120 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
   async function signOut() {
     await fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => undefined);
     setAuth({ status: "signed-out" });
-    setCertificateOpen(false);
+    setCertificateMode(null);
   }
 
   return (
     <div className={styles.experience}>
       <section className={styles.hero}>
-        <div className={styles.sparkles} aria-hidden="true">{Array.from({ length: 18 }, (_, index) => <i key={index} style={{ "--i": index } as React.CSSProperties} />)}</div>
         <div className={styles.heroCopy}>
+          <div className={styles.heroBrand}><img src="/logo-64.png" alt="" width={30} height={30} />DBX</div>
           <h1>{text.title}</h1>
           <p>{text.intro}</p>
 
-          {auth.status === "loading" ? (
-            <div className={styles.authLoading}>{text.signingIn}</div>
-          ) : auth.status === "signed-out" ? (
-            <button type="button" className={styles.githubButton} onClick={signIn}><GithubMark /> {text.signIn}</button>
-          ) : (
+          {auth.status === "signed-in" ? (
             <div className={styles.verifiedPanel}>
-              <img src={auth.user.avatarUrl} alt="" width={48} height={48} />
+              <img src={auth.user.avatarUrl} alt="" width={34} height={34} />
               <div><small>{text.signedInAs}</small><strong>@{auth.user.login}</strong></div>
-              {verifiedContributor ? (
-                <button type="button" onClick={() => setCertificateOpen(true)}><Award size={17} /> {text.claim}</button>
-              ) : (
-                <a href={`/${lang}/docs/contributing`}>{text.viewGuide}<ExternalLink size={14} /></a>
-              )}
-              <button type="button" className={styles.logoutButton} onClick={signOut} aria-label={text.signOut}><LogOut size={16} /></button>
+              <button type="button" className={styles.logoutButton} onClick={signOut} aria-label={text.signOut}>
+                <LogOut size={16} aria-hidden />
+              </button>
             </div>
-          )}
-          {auth.status === "signed-in" && !verifiedContributor ? <p className={styles.notEligible}>{text.notEligible}<br />{text.contributionCallout}</p> : null}
+          ) : null}
+
+          <div className={styles.heroActions}>
+            {verifiedContributor ? (
+              <button type="button" className={styles.primaryButton} onClick={() => setCertificateMode("personal")}>
+                <Award size={17} aria-hidden /> {text.claim}
+              </button>
+            ) : sampleContributor ? (
+              <button type="button" className={styles.primaryButton} onClick={() => setCertificateMode("sample")}>
+                {text.sampleCertificate}
+              </button>
+            ) : null}
+            {auth.status === "signed-out" ? (
+              <button type="button" className={styles.githubButton} onClick={signIn}><GithubMark /> {text.signIn}</button>
+            ) : null}
+          </div>
+
+          {auth.status === "signed-in" && !verifiedContributor ? (
+            <p className={styles.notEligible}>{text.notEligible}</p>
+          ) : null}
+
+          <dl className={styles.heroMetrics}>
+            <div><dt>{text.contributors}</dt><dd>{formatNumber(data.contributors.length, lang)}</dd></div>
+            <div><dt>{text.merged}</dt><dd>{formatNumber(mergedPullRequests, lang)}</dd></div>
+            <div><dt>{text.commits}</dt><dd>{formatNumber(commits, lang)}</dd></div>
+            <div><dt>{text.stars}</dt><dd>{formatNumber(data.stars, lang)}</dd></div>
+          </dl>
         </div>
 
-        <div className={styles.heroCertificate}>
-          <div className={styles.certificatePreview}>
-            <div className={styles.previewTop}><span><img src="/logo-64.png" alt="" aria-hidden="true" width={28} height={28} />DBX</span><ShieldCheck size={18} /></div>
-            <small>{text.certificate}</small>
-            <strong>@{verifiedContributor?.login ?? "YOUR_NAME"}</strong>
-            <p>{text.certificateBody}</p>
-            <div className={styles.previewMetrics}>
-              <div><b>{verifiedContributor?.mergedPullRequests ?? "—"}</b><span>{text.mergedLabel}</span></div>
-              <div><b>{verifiedContributor?.commits ?? "—"}</b><span>COMMITS</span></div>
-            </div>
-            <div className={styles.previewSeal}>{verifiedContributor ? <img src={verifiedContributor.avatarUrl} alt={verifiedContributor.login} width={92} height={92} /> : <Award size={32} />}</div>
-          </div>
-        </div>
-      </section>
-
-      <section className={styles.metrics}>
-        <div><strong>{formatNumber(data.contributors.length, lang)}</strong><span>{text.contributors}</span></div>
-        <div><strong>{formatNumber(mergedPullRequests, lang)}</strong><span>{text.merged}</span></div>
-        <div><strong>{formatNumber(commits, lang)}</strong><span>{text.commits}</span></div>
-        <div><strong>{formatNumber(data.stars, lang)}</strong><span>{text.stars}</span></div>
-      </section>
-
-      <section className={styles.directorySection}>
-        <div className={styles.directoryHeader}><div><h2>{text.directory}</h2></div><label><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={text.search} /></label></div>
-        {filtered.length ? (
-          <div className={styles.directoryGrid} data-expanded={directoryExpanded || query.trim().length > 0}>
-            {filtered.map((contributor) => (
-              <a key={contributor.login} href={contributor.profileUrl} target="_blank" rel="noopener noreferrer">
-                <img src={contributor.avatarUrl} alt="" width={46} height={46} loading="lazy" />
-                <span><strong>@{contributor.login}</strong><small>{contributor.mergedPullRequests} {text.merged} · {contributor.commits} Commit</small></span>
-                <ExternalLink size={15} />
-              </a>
-            ))}
-          </div>
-        ) : <div className={styles.empty}>{text.noResults}</div>}
-        {filtered.length > 24 && query.trim().length === 0 ? (
-          <button type="button" className={styles.directoryToggle} aria-expanded={directoryExpanded} onClick={() => setDirectoryExpanded((current) => !current)}>
-            {directoryExpanded ? text.showLess : `${text.showAll} (${filtered.length})`}
-          </button>
+        {previewContributor ? (
+          <ContributorCertificate contributor={previewContributor} lang={lang} sample={!verifiedContributor} compact />
         ) : null}
       </section>
 
-      {certificateOpen && verifiedContributor ? (
-        <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCertificateOpen(false); }}>
-          <section className={styles.modal} role="dialog" aria-modal="true" aria-label={text.certificate}>
-            <div className={styles.fullCertificate}>
-              <div className={styles.previewTop}><span><img src="/logo-64.png" alt="" aria-hidden="true" width={30} height={30} />DBX · OPEN SOURCE DATABASE TOOL</span><ShieldCheck size={20} /></div>
-              <span className={styles.verifiedText}>{text.verified}</span>
-              <small>{text.certificate}</small>
-              <em>{text.awardedTo}</em>
-              <h2>@{verifiedContributor.login}</h2>
-              <p>{text.certificateBody}</p>
-              <div className={styles.fullMetrics}>
-                <div><b>{verifiedContributor.mergedPullRequests}</b><span>{text.mergedLabel}</span></div>
-                <div><b>{verifiedContributor.commits}</b><span>COMMITS</span></div>
-              </div>
-              <div className={styles.fullSeal}><img src={verifiedContributor.avatarUrl} alt={verifiedContributor.login} width={128} height={128} /></div>
-              <footer><span>t8y2/dbx</span><span>dbxio.com</span></footer>
-            </div>
-            <div className={styles.modalActions}>
-              <button type="button" onClick={() => drawCertificate(verifiedContributor, lang)}><Download size={17} /> {text.download}</button>
-              <button type="button" onClick={() => setCertificateOpen(false)}>{text.close}</button>
-            </div>
-          </section>
+      <section id="contributor-directory" className={styles.directorySection}>
+        <div className={styles.directoryHeader}>
+          <h2>{text.directory}</h2>
+          <label>
+            <Search size={17} aria-hidden />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={text.search} aria-label={text.search} />
+          </label>
         </div>
-      ) : null}
+        {visible.length > 0 ? (
+          <ContributorsGrid id="contributor-results" listRef={directoryList} contributors={visible} lang={lang} />
+        ) : <p className={styles.empty} role="status">{text.noResults}</p>}
+        {!normalizedQuery && directoryLimit < ranked.length ? (
+          <button
+            type="button"
+            className={styles.directoryToggle}
+            aria-controls="contributor-results"
+            onClick={() => {
+              nextContributor.current = directoryLimit;
+              setDirectoryLimit(directoryLimit + DIRECTORY_PAGE_SIZE);
+            }}
+          >
+            {text.loadMore}
+          </button>
+        ) : null}
+
+        <nav className={styles.contributorActions} aria-label={text.actions}>
+          <a href="https://github.com/t8y2/dbx/issues/new/choose">{text.reportIssue}</a>
+          <Link href={"/" + lang + "/docs/contributing"}>{text.viewGuide}</Link>
+        </nav>
+      </section>
+
+      <dialog
+        ref={certificateDialog}
+        className={styles.modal}
+        aria-label={certificateMode === "sample" ? text.sampleTitle : text.certificate}
+        onClose={() => setCertificateMode(null)}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+      >
+        {selectedContributor ? (
+          <div>
+            <ContributorCertificate
+              contributor={selectedContributor}
+              lang={lang}
+              sample={certificateMode === "sample"}
+              date={issuedOn}
+            />
+            <div className={styles.modalActions}>
+              {certificateMode === "personal" && issuedOn ? (
+                <button type="button" className={styles.primaryButton} onClick={() => downloadContributorCertificate(selectedContributor, lang, issuedOn)}>
+                  <Download size={17} aria-hidden /> {text.download}
+                </button>
+              ) : null}
+              <button type="button" className={styles.githubButton} onClick={() => certificateDialog.current?.close()}>
+                {text.close}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </dialog>
     </div>
   );
 }

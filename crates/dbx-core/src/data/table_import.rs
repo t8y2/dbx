@@ -27,16 +27,18 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
+use crate::csv_export::strip_formula_guard;
 #[cfg(feature = "duckdb-sidecar")]
 use crate::db;
 use crate::db::agent_driver::AgentCapability;
+use crate::db::turso_driver::TursoStatementError;
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::sql::SqlParsingOptions;
 use crate::sql_file_import::{SqlFileStreamDecoder, StreamingSqlFileSplitter};
 use crate::transfer::{
-    escape_value_typed, execute_on_pool, generate_insert_typed_from_value_rows, get_columns_for_transfer,
-    normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table, quote_identifier,
-    supports_primary_key_upsert, SqlBatchLimits,
+    escape_value_typed, execute_on_pool, execute_turso_write_on_pool, generate_insert_typed_from_value_rows,
+    get_columns_for_transfer, normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table,
+    quote_identifier, supports_primary_key_upsert, SqlBatchLimits,
 };
 
 mod delimited_reader;
@@ -338,6 +340,9 @@ pub struct TableImportParseOptions {
     pub data_start_row: Option<usize>,
     pub last_data_row: Option<usize>,
     pub trim_values: Option<bool>,
+    /// Decode the apostrophe guard used by DBX's delimited exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_formula_guard: Option<bool>,
     pub empty_string_as_null: Option<bool>,
     /// 分隔文本里代表 NULL 的字面量。缺省表示使用与导出端一致的默认字面量（`\N`）；
     /// 显式配置空串表示关闭字面量，退回「空字段即 NULL」的旧行为。
@@ -362,6 +367,7 @@ impl Default for TableImportParseOptions {
             data_start_row: None,
             last_data_row: None,
             trim_values: Some(false),
+            decode_formula_guard: None,
             empty_string_as_null: Some(true),
             null_literal: None,
             sheet_name: None,
@@ -879,6 +885,7 @@ pub struct DelimitedParseConfig {
     pub delimiter: Vec<u8>,
     pub decimal_separator: char,
     pub trim_values: bool,
+    pub decode_formula_guard: bool,
     pub empty_string_as_null: bool,
     /// 命中的字段按 NULL 处理；`None` 表示不按字面量识别 NULL。
     pub null_literal: Option<String>,
@@ -951,6 +958,7 @@ pub fn effective_delimited_config(
         delimiter: delimiter.to_vec(),
         decimal_separator,
         trim_values: options.trim_values.unwrap_or(false),
+        decode_formula_guard: options.decode_formula_guard.unwrap_or(false),
         // 配了 NULL 字面量时空字段一律是空串：否则字面量刚把 NULL 和空串分开，
         // 这里又会把空串重新当成 NULL。
         empty_string_as_null: null_literal.is_none() && options.empty_string_as_null.unwrap_or(true),
@@ -978,6 +986,20 @@ fn unwrap_csv_force_text(value: &str) -> &str {
     inner
 }
 
+fn decode_delimited_formula_guard<'a>(value: &'a str, config: &DelimitedParseConfig) -> &'a str {
+    if config.decode_formula_guard {
+        strip_formula_guard(value)
+    } else {
+        value
+    }
+}
+
+fn delimited_import_headers(record: &csv::StringRecord, config: &DelimitedParseConfig) -> Vec<String> {
+    unique_import_headers(record.iter().enumerate().map(|(index, header)| {
+        normalize_header(decode_delimited_formula_guard(header.trim_start_matches('\u{feff}'), config), index)
+    }))
+}
+
 pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serde_json::Value {
     let value = if config.trim_values { value.trim() } else { value };
     let value = unwrap_csv_force_text(value);
@@ -985,6 +1007,7 @@ pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serd
     if config.null_literal.as_deref() == Some(value) {
         return serde_json::Value::Null;
     }
+    let value = decode_delimited_formula_guard(value, config);
     if config.empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
@@ -1008,6 +1031,7 @@ pub fn csv_value(value: &str) -> serde_json::Value {
             delimiter: b",".to_vec(),
             decimal_separator: '.',
             trim_values: false,
+            decode_formula_guard: false,
             empty_string_as_null: true,
             null_literal: None,
             row_range: ImportRowRange { title_row: Some(1), data_start_row: 2, last_data_row: None },
@@ -1451,12 +1475,7 @@ fn parse_csv_reader_inner<R: IoRead>(
         index += 1;
         let row_number = index;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = delimited_import_headers(&record, config);
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -7889,6 +7908,40 @@ async fn execute_import_rows_batch(
         start_row_offset,
     )
     .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+    if *db_type == DatabaseType::Turso {
+        let mut source_row = start_row_offset + 1;
+        for batch in batches {
+            ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+            let started_at = Instant::now();
+            let result = execute_turso_write_on_pool(state, pool_key, &batch.sql).await;
+            *db_write_ms += started_at.elapsed().as_millis();
+            *statement_count += 1;
+            match result {
+                Ok(affected_rows) => {
+                    rows_imported = rows_imported.saturating_add(completed_import_rows(
+                        conflict_policy,
+                        batch.row_count,
+                        affected_rows,
+                    ));
+                }
+                Err(TursoStatementError::Rejected(error)) if continue_on_error => failures.record(source_row, error),
+                Err(TursoStatementError::OutcomeUnknown(error)) => {
+                    let source = if batch.row_count == 1 {
+                        format!("source row {source_row}")
+                    } else {
+                        format!("source rows {source_row}–{}", source_row + batch.row_count - 1)
+                    };
+                    return Err(ImportRowsBatchError::with_rows_imported(
+                        rows_imported,
+                        format!("Turso write outcome is unknown for {source}. Check the target table before retrying. {error}"),
+                    ));
+                }
+                Err(error) => return Err(ImportRowsBatchError::with_rows_imported(rows_imported, error.to_string())),
+            }
+            source_row += batch.row_count;
+        }
+        return Ok(rows_imported);
+    }
     if !continue_on_error {
         if let Some(transaction) = sqlite_append_transaction.as_mut() {
             for batch in batches {
@@ -8314,12 +8367,7 @@ fn delimited_columns_and_first_record<R: std::io::Read>(
     while reader.read_record(&mut record)? {
         row_number += 1;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = delimited_import_headers(&record, config);
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -9120,7 +9168,14 @@ where
             crate::transfer::is_opengauss_quote_config(db_type, profile),
         )
     };
-    let batch_size = if request.batch_size == 0 { default_batch_size } else { request.batch_size };
+    let batch_size = if *db_type == DatabaseType::Turso && request.continue_on_error {
+        // One result per source row lets us skip a confirmed rejection without replaying any writes.
+        1
+    } else if request.batch_size == 0 {
+        default_batch_size
+    } else {
+        request.batch_size
+    };
     // Mark the import's pool busy for the whole run. A session-scoped pool keeps a single
     // connection, and the transactional batch path holds it for an entire chunk, so the
     // keepalive probe cannot check out a connection on time. Without this registration the
@@ -9582,11 +9637,12 @@ where
                                 ));
                                 return Err(error.message);
                             }
-                            return Err(emit_import_error_with_failures(
+                            return Err(emit_import_error_with_total_rows_exact_with_failures(
                                 &mut progress_callback,
                                 request,
                                 rows_imported,
                                 total_rows,
+                                total_rows_exact,
                                 started_at,
                                 append_truncate_note(error.message, table_truncated),
                                 &import_failures,
@@ -9722,7 +9778,7 @@ where
                 TableImportStatus::Done,
                 TableImportPhase::Done,
                 rows_imported,
-                rows_imported,
+                sequence_offset,
                 true,
                 total_bytes,
                 total_bytes,
@@ -9736,7 +9792,7 @@ where
         return Ok(import_summary_with_failures(
             &request.import_id,
             rows_imported,
-            rows_imported,
+            sequence_offset,
             started_at,
             &import_failures,
         ));
@@ -10110,11 +10166,12 @@ where
                                 ));
                                 return Err(error.message);
                             }
-                            return Err(emit_import_error_with_failures(
+                            return Err(emit_import_error_with_total_rows_exact_with_failures(
                                 &mut progress_callback,
                                 request,
                                 rows_imported,
                                 0,
+                                false,
                                 started_at,
                                 append_truncate_note(error.message, table_truncated),
                                 &import_failures,
@@ -10257,7 +10314,7 @@ where
                 TableImportStatus::Done,
                 TableImportPhase::Done,
                 rows_imported,
-                rows_imported,
+                sequence_offset,
                 true,
                 total_bytes,
                 total_bytes,
@@ -10270,7 +10327,7 @@ where
         return Ok(import_summary_with_failures(
             &request.import_id,
             rows_imported,
-            rows_imported,
+            sequence_offset,
             started_at,
             &import_failures,
         ));
@@ -10578,7 +10635,7 @@ where
     rows_imported = rows_imported.saturating_add(flushed_rows).min(total_rows_cap);
 
     // 流式脚本到 EOF 才能确认总行数；写入全部成功时它就是已导入的行数。
-    let reported_total_rows = if total_rows_exact { total_rows } else { rows_imported };
+    let reported_total_rows = if total_rows_exact { total_rows } else { sequence_offset };
     progress_callback(with_import_failures(
         import_progress(
             &request.import_id,
@@ -15467,6 +15524,24 @@ second</t></si>
     }
 
     #[test]
+    fn delimited_import_decodes_dbx_formula_guards_only_on_request() {
+        let values = ["-9007199254740993", "-1.5", "=1+1", "+4912345", "-x", "'-1", "''", "'plain", "it's"];
+        let row: Vec<_> = values.iter().map(|value| serde_json::json!(value)).collect();
+        let encoded = crate::csv_export::format_csv(&values.map(String::from), std::slice::from_ref(&row));
+
+        let original = parse_csv_bytes(encoded.as_bytes(), 10).unwrap();
+        assert_eq!(original.columns[0], "'-9007199254740993");
+        assert_eq!(original.rows[0][2], serde_json::json!("'=1+1"));
+        assert_eq!(original.rows[0][5], serde_json::json!("'-1"));
+
+        let options = TableImportParseOptions { decode_formula_guard: Some(true), ..Default::default() };
+        let decoded =
+            parse_delimited_bytes_with_options(encoded.as_bytes(), TableImportSourceFormat::Csv, &options, 10).unwrap();
+        assert_eq!(decoded.columns, values.map(String::from));
+        assert_eq!(decoded.rows, vec![row]);
+    }
+
+    #[test]
     fn csv_import_keeps_values_that_only_look_like_the_force_text_wrapper() {
         // Formula-looking data that dbx did not write must survive untouched,
         // otherwise importing a third-party CSV silently rewrites its cells.
@@ -18249,18 +18324,15 @@ second</t></si>
         }))
         .unwrap();
         state.configs.write().await.insert(connection_id.to_string(), config);
-        let data_path = dir.path().join("rows.csv");
-        // Row 2 duplicates the primary key, so it fails while rows 1 and 3 must land.
-        std::fs::write(&data_path, b"id,name\n1,Ada\n1,Duplicate\n2,Bob\n").unwrap();
-        let request = TableImportRequest {
+        let mut request = TableImportRequest {
             import_id: "sqlite-continue-on-error".to_string(),
             connection_id: connection_id.to_string(),
             database: String::new(),
             schema: String::new(),
             table: "items".to_string(),
-            file_path: data_path.to_string_lossy().to_string(),
+            file_path: String::new(),
             source_ref: None,
-            source_format: Some(TableImportSourceFormat::Csv),
+            source_format: None,
             parse_options: TableImportParseOptions::default(),
             mappings: ["id", "name"]
                 .into_iter()
@@ -18282,31 +18354,45 @@ second</t></si>
             continue_on_error: true,
         };
 
-        let summary = import_table_file_core(
-            &state,
-            &request,
-            &DatabaseType::Sqlite,
-            &pool_key,
-            |_| Box::pin(async { false }),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        // Row 2 duplicates the primary key, so it fails while rows 1 and 3 must land.
+        for (format, contents) in [
+            (TableImportSourceFormat::Csv, "id,name\n1,Ada\n1,Duplicate\n2,Bob\n"),
+            (TableImportSourceFormat::Tsv, "id\tname\n3\t\"Ada\nA.\"\n3\tDuplicate\n4\tBob\n"),
+            (TableImportSourceFormat::Sql, "INSERT INTO items (id,name) VALUES (5,'Ada'), (5,'Duplicate'), (6,'Bob');"),
+        ] {
+            let path = dir.path().join("rows").with_extension(format.label());
+            std::fs::write(&path, contents).unwrap();
+            request.file_path = path.to_string_lossy().to_string();
+            request.source_format = Some(format);
+            let mut terminal = None;
+            let summary = import_table_file_core(
+                &state,
+                &request,
+                &DatabaseType::Sqlite,
+                &pool_key,
+                |_| Box::pin(async { false }),
+                |event| terminal = Some((event.total_rows, event.rows_imported, event.rows_failed)),
+            )
+            .await
+            .unwrap();
 
-        assert_eq!(summary.rows_imported, 2);
-        assert_eq!(summary.rows_failed, 1);
-        assert!(!summary.failures_truncated);
-        assert_eq!(summary.failures.len(), 1);
-        assert_eq!(summary.failures[0].row, 2);
-        assert_eq!(summary.failures[0].table, "items");
-        assert!(
-            summary.failures[0].error.to_ascii_lowercase().contains("unique")
-                || summary.failures[0].error.to_ascii_lowercase().contains("constraint"),
-            "unexpected failure message: {}",
-            summary.failures[0].error
-        );
+            assert_eq!(terminal, Some((3, 2, 1)));
+            assert_eq!(summary.total_rows, 3);
+            assert_eq!(summary.rows_imported, 2);
+            assert_eq!(summary.rows_failed, 1);
+            assert!(!summary.failures_truncated);
+            assert_eq!(summary.failures.len(), 1);
+            assert_eq!(summary.failures[0].row, 2);
+            assert_eq!(summary.failures[0].table, "items");
+            assert!(
+                summary.failures[0].error.to_ascii_lowercase().contains("unique")
+                    || summary.failures[0].error.to_ascii_lowercase().contains("constraint"),
+                "unexpected failure message: {}",
+                summary.failures[0].error
+            );
+        }
         let rows = crate::db::sqlite::execute_query(&sqlite, "SELECT id FROM items ORDER BY id").await.unwrap().rows;
-        assert_eq!(rows, vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]]);
+        assert_eq!(rows, (1..=6).map(|id| vec![serde_json::json!(id)]).collect::<Vec<_>>());
     }
 
     #[tokio::test]

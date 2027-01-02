@@ -9,7 +9,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { saveTextFile, writeExportText, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
-import { databaseQualifiedTableName, dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
+import { databaseQualifiedTableName, dropsSchemaQualifier, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
 import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
@@ -2646,7 +2646,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             ...projected,
             databaseType: databaseType.value,
             identifierQuote: identifierQuote?.value,
-            schema: sqlInsertTargetSchema(tableMeta),
+            schema: insertTargetSchema(tableMeta),
             tableName: tableMeta?.tableName ?? `query_result_${index + 1}`,
             qualifiedTableName,
             insertMode: mode.insertMode,
@@ -2790,8 +2790,11 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     }
     const meta = tableMeta.value;
     if (!meta?.tableName) return undefined;
-    const schema = meta.schema && !dropsSchemaQualifier(databaseType.value, options.includeDatabaseName?.value, meta.catalog) ? meta.schema : undefined;
-    return { schema, tableName: meta.tableName };
+    return { schema: insertTargetSchema(meta), tableName: meta.tableName };
+  }
+
+  function insertTargetSchema(meta: { schema?: string; database?: string; catalog?: string } | undefined): string | undefined {
+    return tableMetaWithoutOptionalDatabaseQualifier(meta, databaseType.value, options.includeDatabaseName?.value)?.schema || undefined;
   }
 
   function sqlInsertTargetName(target: SqlExportOptions["insertTarget"]): string {

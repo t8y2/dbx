@@ -656,6 +656,14 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
 
     protected abstract String buildJdbcUrl(ConnectParams params);
 
+    protected boolean useConfiguredLoginTimeout() {
+        return false;
+    }
+
+    protected final int loginTimeoutSeconds(ConnectParams params) {
+        return useConfiguredLoginTimeout() ? Math.clamp(params.connect_timeout_secs, 0, 300) : 0;
+    }
+
     protected Connection openConnection(ConnectParams params) throws Exception {
         return openConnection(params, buildJdbcUrl(params));
     }
@@ -868,6 +876,7 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
             identity,
             JdbcSessionRole.from(params.getSessionRole()),
             connectionValidationQuery(),
+            loginTimeoutSeconds(params) * 1000L,
             factory
         );
     }
@@ -935,6 +944,8 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
         appendPoolIdentity(identity, "username", params.getUsername());
         appendPoolIdentity(identity, "password", params.getPassword());
         appendPoolIdentity(identity, "urlParams", params.getUrl_params());
+        int loginTimeout = loginTimeoutSeconds(params);
+        if (loginTimeout > 0) appendPoolIdentity(identity, "loginTimeout", Integer.toString(loginTimeout));
         appendPoolIdentity(identity, "connectionString", params.getConnection_string());
         appendPoolIdentity(identity, "portExplicit", Boolean.toString(params.isPort_explicit()));
         appendPoolIdentity(identity, "mysqlCompatMode", Boolean.toString(params.isMysql_compat_mode()));

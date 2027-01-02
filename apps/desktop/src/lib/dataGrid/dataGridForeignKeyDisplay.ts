@@ -1,3 +1,4 @@
+import { canonicalDecimal } from "@/lib/database/numericComparison";
 import { displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import type { ColumnFormatterConfig, ForeignKeyDisplayFilterConfig } from "@/lib/dataGrid/columnFormatter";
 import { isNumericColumnType } from "@/lib/dataGrid/dataGridColumnType";
@@ -199,27 +200,10 @@ export function reconcileManualReferenceColumn(currentColumn: string, referenceC
   return referenceColumns[0]?.name ?? "";
 }
 
-function canonicalNumericReferenceValue(value: string | number): string | undefined {
-  const text = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : value.trim();
-  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(text);
-  if (!match) return undefined;
-  const integerDigits = match[2] ?? "";
-  const fractionalDigits = match[3] ?? match[4] ?? "";
-  const explicitExponent = Number(match[5] ?? 0);
-  if (!Number.isSafeInteger(explicitExponent)) return undefined;
-  let digits = `${integerDigits}${fractionalDigits}`;
-  const firstNonZero = digits.search(/[1-9]/);
-  if (firstNonZero < 0) return "0";
-  let decimalPosition = integerDigits.length + explicitExponent - firstNonZero;
-  digits = digits.slice(firstNonZero).replace(/0+$/, "");
-  decimalPosition -= digits.length;
-  return `${match[1] === "-" ? "-" : ""}${digits}e${decimalPosition}`;
-}
-
 export function foreignKeyDisplayValueKey(value: CellValue | undefined, keyDataType?: string): string | undefined {
   if (value === null || value === undefined || typeof value === "object") return undefined;
   if (isNumericColumnType(keyDataType) && (typeof value === "number" || typeof value === "string")) {
-    const numericValue = canonicalNumericReferenceValue(value);
+    const numericValue = canonicalDecimal(value);
     if (numericValue !== undefined) return `numeric\u0000${numericValue}`;
   }
   return `${typeof value}\u0000${String(value)}`;

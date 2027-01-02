@@ -12,6 +12,7 @@ import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import ConnectionGroupBadge from "@/components/connection/ConnectionGroupBadge.vue";
 import * as api from "@/lib/backend/api";
 import type { DatabaseExportSelectedObject, ExportProgress } from "@/lib/backend/api";
+import { isKnownBaseTableType } from "@/lib/table/tableEditing";
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
 import { buildAllDatabaseExportPlan, filterExportableSchemas, generateDatabaseExportId, runDatabaseExportUntilTerminal, runWithDatabaseBackupSnapshot, shouldUseDatabaseBackupSnapshot, type AllDatabaseExportPlanItem } from "@/lib/export/databaseExport";
@@ -26,7 +27,18 @@ import { isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
 import type { SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { revealExportedPath } from "@/lib/export/exportPath";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { databaseExportFileStem, loadSavedDatabaseExportOptions, MAX_ROWS_PER_TABLE_LIMIT, MAX_SPLIT_SQL_PART_MB, MIN_ROWS_PER_TABLE_LIMIT, MIN_SPLIT_SQL_PART_MB, normalizeRowsPerTableLimit, saveDatabaseExportOptions, sortDatabaseTableNames } from "@/lib/export/databaseExportOptions";
+import {
+  databaseExportFileStem,
+  DEFAULT_DATABASE_EXPORT_OPTIONS,
+  loadSavedDatabaseExportOptions,
+  MAX_ROWS_PER_TABLE_LIMIT,
+  MAX_SPLIT_SQL_PART_MB,
+  MIN_ROWS_PER_TABLE_LIMIT,
+  MIN_SPLIT_SQL_PART_MB,
+  normalizeRowsPerTableLimit,
+  saveDatabaseExportOptions,
+  sortDatabaseTableNames,
+} from "@/lib/export/databaseExportOptions";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import ExportExecutionMode from "@/components/export/ExportExecutionMode.vue";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
@@ -51,6 +63,7 @@ const props = defineProps<{
   prefillTables?: string[];
   prefillObjects?: DatabaseExportSelectedObject[];
   prefillAllDatabases?: boolean;
+  singleTableSql?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -74,6 +87,7 @@ const selectedTables = ref<string[]>([]);
 const selectedOtherObjects = ref<DatabaseExportSelectedObject[] | null>(null);
 const viewNames = ref<ReadonlySet<string>>(new Set());
 const loadingTables = ref(false);
+const singleTableFingerprint = ref("");
 const tableFilter = ref("");
 const filteredTables = computed(() => {
   return filterTableNames(tables.value, tableFilter.value);
@@ -104,7 +118,7 @@ const desktopTaskStatus = ref<ExportTask["status"] | null>(null);
 let disposed = false;
 
 function applyStoredExportOptions() {
-  const saved = loadSavedDatabaseExportOptions();
+  const saved = props.singleTableSql ? { ...DEFAULT_DATABASE_EXPORT_OPTIONS, includeObjects: false } : loadSavedDatabaseExportOptions();
   includeStructure.value = saved.includeStructure;
   includeData.value = saved.includeData;
   insertDialect.value = saved.insertDialect;
@@ -217,6 +231,10 @@ const sqlConnections = computed(() => store.connections.filter((c) => !["redis",
 
 const canExport = computed(() => {
   if (mysqlDataCharsetEnabled(store.getConfig(connectionId.value))) return false;
+  if (props.singleTableSql) {
+    const config = store.getConfig(connectionId.value);
+    if (!config || connectionConfigFingerprint(config) !== singleTableFingerprint.value || isPostgresAllSchemas.value || selectedTables.value.length !== 1 || selectedTables.value[0] !== props.prefillTable) return false;
+  }
   const hasContent = includeStructure.value || includeData.value || includeObjects.value;
   if (!connectionId.value || !hasContent || isExporting.value) return false;
   if (exportAllDatabases.value) return selectedDatabases.value.length > 0 && !loadingMeta.value;
@@ -418,7 +436,20 @@ async function loadTables(preferredTable = "", preferredTables: string[] = [], p
   selectedTables.value = [];
   selectedOtherObjects.value = null;
   try {
+    if (props.singleTableSql) await store.ensureConnected(connectionId.value);
     const tableInfos = await api.listTables(connectionId.value, database.value, schema.value);
+    if (props.singleTableSql) {
+      if (!preferredTable || !tableInfos.some((table) => table.name === preferredTable && isKnownBaseTableType(table.table_type))) {
+        tableError.value = t("databaseExport.noTables");
+        return;
+      }
+      // 即使当前库只有这一张表，也要明确传递对象，避免导出时把空选择解释为整库。
+      tables.value = [preferredTable];
+      selectedTables.value = [preferredTable];
+      selectedOtherObjects.value = [];
+      viewNames.value = new Set();
+      return;
+    }
     const names = sortDatabaseTableNames(tableInfos.map((table) => table.name));
     tables.value = names;
     // Kingbase 系的 listTables 同时返回视图（relkind v/m）；预填里命中视图的项
@@ -1198,7 +1229,7 @@ watch(connectionId, (id) => {
 });
 
 watch(database, (db) => {
-  if (exportAllDatabases.value) return;
+  if (props.singleTableSql || exportAllDatabases.value) return;
   // 单数据库架构下，"源数据库"由 schema 驱动，跳过此处的 schema 重新加载
   if (isSingleDb.value) return;
   schema.value = "";
@@ -1210,7 +1241,7 @@ watch(database, (db) => {
 });
 
 watch(schema, (value) => {
-  if (exportAllDatabases.value) return;
+  if (props.singleTableSql || exportAllDatabases.value) return;
   // 单数据库架构下，schema 即 database，同步 database 值
   if (isSingleDb.value) {
     database.value = value;
@@ -1234,6 +1265,21 @@ watch(
   async (val) => {
     if (val) {
       resetState();
+      if (props.singleTableSql) {
+        const config = store.getConfig(props.prefillConnectionId ?? "");
+        if (!config || !props.prefillDatabase || !props.prefillTable || mysqlDataCharsetEnabled(config)) return;
+        skipConnectionWatch.value = true;
+        connectionId.value = config.id;
+        singleTableFingerprint.value = connectionConfigFingerprint(config);
+        database.value = isSingleDb.value ? props.prefillSchema || props.prefillDatabase : props.prefillDatabase;
+        schema.value = isSchemaAware(config.db_type) && !isSingleDb.value ? props.prefillSchema || "" : database.value;
+        if (!schema.value || isPostgresAllSchemas.value) {
+          tableError.value = t("databaseExport.noTables");
+          return;
+        }
+        await loadTables(props.prefillTable);
+        return;
+      }
       exportAllDatabases.value = props.prefillAllDatabases ?? false;
       pendingPrefillTable.value = props.prefillTable ?? "";
       pendingPrefillTables.value = props.prefillTables ?? [];
@@ -1272,7 +1318,7 @@ watch(
     rowLimitSortDescending,
   ],
   () => {
-    if (open.value) {
+    if (open.value && !props.singleTableSql) {
       persistExportOptions();
     }
   },
@@ -1285,14 +1331,26 @@ watch(
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2">
           <Download class="w-4 h-4" />
-          {{ t("databaseExport.title") }}
+          {{ singleTableSql ? `SQL · ${t("transfer.contentStructureAndData")}` : t("databaseExport.title") }}
         </DialogTitle>
       </DialogHeader>
 
       <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-4 py-2 pr-1">
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(connectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <!-- Connection / Database / Schema Selection -->
-        <div v-if="!isExporting && !exportDone && !exportError && !exportCancelled" class="space-y-3">
+        <div v-if="singleTableSql && !isExporting && !exportDone && !exportError && !exportCancelled" class="space-y-3 break-words text-sm">
+          <div class="text-muted-foreground">{{ [store.getConfig(connectionId)?.name, database, schema !== database ? schema : ""].filter(Boolean).join(" / ") }}</div>
+          <div class="rounded-md border border-border bg-muted/30 p-3">
+            <p class="break-all font-mono font-medium">{{ prefillTable }}</p>
+            <p class="mt-1 text-xs text-muted-foreground">{{ t("databaseExport.includeStructure") }} + {{ t("databaseExport.includeData") }} · .sql</p>
+          </div>
+          <p v-if="loadingTables" class="text-xs text-muted-foreground">{{ t("databaseExport.loadingTables") }}</p>
+          <p v-else-if="tableError" class="text-xs text-destructive">{{ t("databaseExport.tableLoadError", { error: tableError }) }}</p>
+          <p v-else-if="!canExport" class="text-xs text-destructive">{{ t("exportProgress.connectionChanged") }}</p>
+          <label v-if="isMysqlFamily" class="flex items-center gap-2 text-xs"><input v-model="omitDatabaseQualifier" type="checkbox" class="accent-primary" />{{ t("databaseExport.omitDatabaseQualifier") }}</label>
+          <ExportExecutionMode v-if="isTauriRuntime()" v-model="executionMode" />
+        </div>
+        <div v-else-if="!isExporting && !exportDone && !exportError && !exportCancelled" class="space-y-3">
           <div class="min-w-0 space-y-1.5">
             <Label class="text-xs">{{ t("transfer.sourceConnection") }}</Label>
             <Select :model-value="connectionId" @update:model-value="(v: any) => (connectionId = String(v))">

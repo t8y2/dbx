@@ -403,6 +403,7 @@ watch(
     :prefill-table="dialogs.databaseExportPrefillTable.value"
     :prefill-tables="dialogs.databaseExportPrefillTables.value"
     :prefill-objects="dialogs.databaseExportPrefillObjects.value"
+    :single-table-sql="dialogs.databaseExportSingleTableSql.value"
     :prefill-all-databases="dialogs.databaseExportAllDatabases.value"
     @open-connection-settings="emit('openConnectionSettings', $event, 'advanced')"
   />

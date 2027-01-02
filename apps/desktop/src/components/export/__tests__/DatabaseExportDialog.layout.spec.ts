@@ -5,6 +5,9 @@ import DatabaseExportDialog from "../DatabaseExportDialog.vue";
 import type { ConnectionConfig } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
+  desktop: true,
+  promptExportSavePath: vi.fn(async (_options: unknown) => undefined),
+  exportDatabaseSql: vi.fn(),
   listDatabases: vi.fn(),
   listSchemas: vi.fn(),
   listTables: vi.fn(),
@@ -15,7 +18,7 @@ vi.mock("@/lib/backend/api", () => ({
   listDatabases: mocks.listDatabases,
   listSchemas: mocks.listSchemas,
   listTables: mocks.listTables,
-  exportDatabaseSql: vi.fn(),
+  exportDatabaseSql: mocks.exportDatabaseSql,
   beginDatabaseBackupSnapshot: vi.fn(),
   rollbackManualTransaction: vi.fn(),
   cancelDatabaseExport: vi.fn(),
@@ -31,9 +34,9 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({ editorSettings: { defaultExportMode: "immediate" } }),
 }));
-vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.desktop }));
 vi.mock("@/lib/export/exportPath", () => ({
-  promptExportSavePath: vi.fn(async () => undefined),
+  promptExportSavePath: mocks.promptExportSavePath,
   revealExportedPath: vi.fn(async () => undefined),
   autoRevealExportedPathIfConfigured: vi.fn(),
 }));
@@ -95,6 +98,7 @@ const mounted: Array<{ app: App; host: HTMLElement }> = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.desktop = true;
   localStorage.clear();
   mocks.connections = [mysqlConnection, postgresConnection];
   mocks.listDatabases.mockResolvedValue([{ name: "analytics_dw" }, { name: "order_center" }]);
@@ -112,7 +116,7 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string }) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string; prefillTable?: string; singleTableSql?: boolean }, enabled = true) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -127,7 +131,7 @@ async function mountDialog(prefill: { prefillConnectionId: string; prefillDataba
   await vi.waitFor(() => {
     const exportButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "databaseExport.export");
     expect(exportButton).toBeDefined();
-    expect(exportButton!.disabled).toBe(false);
+    expect(exportButton!.disabled).toBe(!enabled);
   });
   return host;
 }
@@ -190,4 +194,68 @@ it("avoids an orphan second column for single-level databases and keeps option i
   expect(limitRow.classList.contains("flex-wrap")).toBe(true);
   expect(limitRow.classList.contains("justify-between")).toBe(false);
   expect(host.querySelector('input[aria-label="databaseExport.rowsPerTableLimit"]')).not.toBeNull();
+});
+
+it("sends a single typed table with DDL and INSERT together without overwriting the regular export preferences", async () => {
+  const key = "dbx-database-export-last-options-v1";
+  const saved = JSON.stringify({ includeStructure: false, includeData: false, includeObjects: true, splitSqlOutput: "table", dropTableIfExists: true, includeCreateDatabase: true, limitRowsPerTable: true });
+  localStorage.setItem(key, saved);
+  mocks.desktop = false;
+  mocks.listTables.mockResolvedValue([{ name: "orders", table_type: "BASE TABLE" }]);
+  mocks.exportDatabaseSql.mockImplementation(async (request, notify) => notify({ exportId: request.exportId, status: "Done", totalObjects: 1, objectIndex: 1, rowsExported: 3 }));
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillSchema: "reporting", prefillTable: "orders", singleTableSql: true });
+  expect(host.textContent).toContain("orders");
+  expect(host.textContent).toContain("reporting");
+  expect(mocks.exportDatabaseSql).not.toHaveBeenCalled();
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "databaseExport.export")!;
+  button.click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledTimes(1));
+  const request = mocks.exportDatabaseSql.mock.calls[0][0];
+  expect(request).toMatchObject({
+    connectionId: postgresConnection.id,
+    database: "analytics_dw",
+    schema: "reporting",
+    selectedObjects: [{ objectType: "TABLE", name: "orders" }],
+    includeStructure: true,
+    includeData: true,
+    includeObjects: false,
+    includeCreateDatabase: false,
+    dropTableIfExists: false,
+    insertDialect: "source",
+  });
+  expect(request.splitMaxMb).toBeUndefined();
+  expect(request.outputCompression).toBeUndefined();
+  expect(request.rowLimitPerTable).toBeUndefined();
+  expect(request.filePath).toMatch(/\.sql$/);
+  expect(localStorage.getItem(key)).toBe(saved);
+});
+
+it.each(["absent", "view", "wrong-case"])("never widens a missing table to the entire schema (%s)", async (kind) => {
+  mocks.listTables.mockResolvedValue([
+    { name: "customers", table_type: "TABLE" },
+    { name: kind === "wrong-case" ? "ORDERS" : kind === "view" ? "orders" : "products", table_type: kind === "view" ? "VIEW" : "TABLE" },
+  ]);
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillSchema: "sales", prefillTable: "orders", singleTableSql: true }, false);
+  await vi.waitFor(() => expect(host.textContent).toContain("databaseExport.tableLoadError"));
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "databaseExport.export")!;
+  expect(button.disabled).toBe(true);
+  button.click();
+  expect(mocks.listTables).toHaveBeenCalledWith(postgresConnection.id, "analytics_dw", "sales");
+  expect(mocks.promptExportSavePath).not.toHaveBeenCalled();
+  expect(mocks.exportDatabaseSql).not.toHaveBeenCalled();
+});
+
+it("doesn't substitute a default schema for an unidentified PostgreSQL table", async () => {
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillTable: "orders", singleTableSql: true }, false);
+  expect(host.textContent).toContain("databaseExport.tableLoadError");
+  expect(mocks.listTables).not.toHaveBeenCalled();
+});
+
+it("suggests one SQL file on desktop and stops when the save dialog is cancelled", async () => {
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillTable: "orders", singleTableSql: true });
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "databaseExport.export")!;
+  button.click();
+  await vi.waitFor(() => expect(mocks.promptExportSavePath).toHaveBeenCalledWith(expect.objectContaining({ defaultFileName: "orders.sql" })));
+  expect(mocks.listTables).toHaveBeenCalledWith(mysqlConnection.id, "order_center", "order_center");
+  expect(mocks.exportDatabaseSql).not.toHaveBeenCalled();
 });

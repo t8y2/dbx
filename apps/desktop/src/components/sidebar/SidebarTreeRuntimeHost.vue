@@ -313,7 +313,7 @@ import { FOREIGN_KEY_CHECKS_MODES, foreignKeyChecksPreview, foreignKeyChecksTarg
 import type { SidebarDangerDialogOption, SidebarDangerDialogSelect } from "@/lib/sidebar/sidebarDangerDialog";
 import { buildSidebarDdlTemplateSql, formatSidebarDdlTemplateForDisplay } from "@/lib/sidebar/sidebarDdlTemplate";
 import { resolveSidebarDdlTargets } from "@/lib/sidebar/sidebarDdlTargets";
-import { sidebarDumpSource, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
+import { databaseExportSourceForNode, sidebarDumpSource, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
 import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
 import { columnAddDdlPreviewDraft, type BuildSingleColumnAlterSqlOptions } from "@/lib/table/tableStructureEditorSql";
 import { formatSidebarTableCopyText, type FormatSidebarTableNamesOptions } from "@/lib/sidebar/sidebarTableNameCopy";
@@ -8317,6 +8317,21 @@ function addToAiMenuItem(node: TreeNode): ContextMenuItem {
   };
 }
 
+function singleTableSqlSource() {
+  const node = activeNode.value;
+  if (node.type !== "table" || node.catalog || isSqlServerLinkedNode(node) || !node.connectionId || !node.database || !node.label) return;
+  const type = currentDatabaseType();
+  if (!type || !["mysql", "postgres", "oracle", "sqlite", "sqlserver", "dameng"].includes(type)) return;
+  if ((type === "postgres" || type === "sqlserver") && !node.schema) return;
+  if (mysqlDataCharsetEnabled(connectionStore.getConfig(node.connectionId))) return;
+  return databaseExportSourceForNode(node);
+}
+
+function openSingleTableSql() {
+  const source = singleTableSqlSource();
+  if (source) connectionStore.databaseExportSource = { ...source, singleTableSql: true };
+}
+
 function exportDataSubmenu(includeSqlInsert = true): ContextMenuItem {
   if (sidebarTableDataExportTargets(activeNode.value, connectionStore.treeNodes, acceptedSelectionIds ?? connectionStore.selectedTreeNodeIds).some((target) => mysqlDataCharsetEnabled(connectionStore.getConfig(target.connectionId ?? "")))) includeSqlInsert = false;
   const count = selectedDataExportTargetCount();
@@ -8325,6 +8340,7 @@ function exportDataSubmenu(includeSqlInsert = true): ContextMenuItem {
     { label: "JSON", action: () => exportData("json") },
   ];
   if (includeSqlInsert) {
+    if (count === 1 && singleTableSqlSource()) children.push({ label: `SQL · ${t("transfer.contentStructureAndData")}`, action: openSingleTableSql });
     children.push({ label: "SQL INSERT", action: () => exportData("sql", "source") });
     children.push({ sidebarActionId: "contextMenu.standardSqlInsert", label: t("contextMenu.standardSqlInsert"), action: () => exportData("sql", "standard") });
   }

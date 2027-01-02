@@ -14,6 +14,7 @@ import * as api from "@/lib/backend/api";
 import type { DatabaseExportSelectedObject, ExportProgress } from "@/lib/backend/api";
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
+import { supportsNavicatBackupFormat } from "@/lib/backup/scheduledDatabaseBackup";
 import { buildAllDatabaseExportPlan, filterExportableSchemas, generateDatabaseExportId, runDatabaseExportUntilTerminal, runWithDatabaseBackupSnapshot, shouldUseDatabaseBackupSnapshot, type AllDatabaseExportPlanItem } from "@/lib/export/databaseExport";
 import { buildSelectedTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -93,6 +94,7 @@ const dropTableIfExists = ref(savedOptions.dropTableIfExists);
 const omitAutoIncrement = ref(savedOptions.omitAutoIncrement);
 const omitDatabaseQualifier = ref(savedOptions.omitDatabaseQualifier);
 const preserveOriginalLanguage = ref(savedOptions.preserveOriginalLanguage);
+const format = ref<"sql" | "nb3">("sql");
 const splitSqlOutput = ref(savedOptions.splitSqlOutput);
 const splitSqlPartMaxMb = ref(savedOptions.splitSqlPartMaxMb);
 const limitRowsPerTable = ref(savedOptions.limitRowsPerTable);
@@ -148,14 +150,32 @@ function persistExportOptions() {
 const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "mysql");
 const isPostgresFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
-const canSplitSqlByTable = computed(() => (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
-const splitSqlBySize = computed(() => splitSqlOutput.value === true);
+// 归档按对象类型和名称索引，不能把 PostgreSQL 不同模式的同名表写入同一份文件。
+const canExportNb3 = computed(() => supportsNavicatBackupFormat([store.getConfig(connectionId.value)?.db_type]) && (!isPostgresFamily.value || (!!schema.value && !isPostgresAllSchemas.value && !exportAllDatabases.value)));
+const exportNb3 = computed(() => canExportNb3.value && format.value === "nb3");
+const canSplitSqlByTable = computed(() => !exportNb3.value && (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
+const splitSqlBySize = computed(() => !exportNb3.value && splitSqlOutput.value === true);
 const splitSqlByTable = computed(() => canSplitSqlByTable.value && splitSqlOutput.value === "table");
-const sqlOutputIsZip = computed(() => splitSqlBySize.value || splitSqlByTable.value);
+const outputExtension = computed(() => (exportNb3.value ? "nb3" : splitSqlBySize.value || splitSqlByTable.value ? "zip" : "sql"));
 const sqlSplitOptions = computed<Pick<api.DatabaseExportRequest, "splitMaxMb" | "outputCompression">>(() => {
+  if (exportNb3.value) return { outputCompression: "nb3" };
   if (splitSqlByTable.value) return { outputCompression: "zipByTable" };
   return splitSqlBySize.value ? { splitMaxMb: normalizedSplitSqlPartMaxMb() } : {};
 });
+
+const outputOptions = computed(
+  () =>
+    ({
+      insertDialect: exportNb3.value ? "source" : insertDialect.value,
+      insertMode: exportNb3.value ? "batch" : insertMode.value,
+      includeObjects: includeObjects.value,
+      includeCreateDatabase: !exportNb3.value && includeCreateDatabase.value,
+      dropTableIfExists: !exportNb3.value && dropTableIfExists.value,
+      omitAutoIncrement: omitAutoIncrement.value,
+      omitDatabaseQualifier: !exportNb3.value && omitDatabaseQualifier.value,
+      ...sqlSplitOptions.value,
+    }) satisfies Partial<api.DatabaseExportRequest>,
+);
 
 // Export state
 const isExporting = ref(false);
@@ -515,22 +535,15 @@ async function startDesktopExport() {
     tables: [...selectedTables.value],
     objectNames: selectedObjectNames(),
     mode: executionMode.value,
-    split: sqlOutputIsZip.value,
+    extension: outputExtension.value,
     request: {
       selectedTables: selectedTablesRequest(),
       selectedObjects: selectedObjectsRequest(),
       includeStructure: includeStructure.value,
       includeData: includeData.value,
-      insertDialect: insertDialect.value,
-      insertMode: insertMode.value,
-      includeObjects: includeObjects.value,
-      includeCreateDatabase: includeCreateDatabase.value,
-      dropTableIfExists: dropTableIfExists.value,
-      omitAutoIncrement: omitAutoIncrement.value,
-      omitDatabaseQualifier: omitDatabaseQualifier.value,
       preserveOriginalLanguage: preserveOriginalLanguage.value,
       batchSize: 1000,
-      ...sqlSplitOptions.value,
+      ...outputOptions.value,
       rowLimitPerTable: rowsPerTableLimitRequest(),
       rowLimitSortColumn: rowLimitSortColumnRequest(),
       rowLimitSortDescending: rowLimitSortDescendingRequest(),
@@ -545,7 +558,7 @@ async function startDesktopExport() {
       destination = path;
     } else {
       const name = sanitizeFileName(databaseExportFileStem(captured.database || "database", captured.objectNames) || "database");
-      const path = await promptExportSavePath({ defaultFileName: `${name}.${captured.split ? "zip" : "sql"}`, filters: [{ name: captured.split ? "ZIP" : "SQL", extensions: [captured.split ? "zip" : "sql"] }] });
+      const path = await promptExportSavePath({ defaultFileName: `${name}.${captured.extension}`, filters: [{ name: captured.extension.toUpperCase(), extensions: [captured.extension] }] });
       if (!path) return;
       destination = path;
     }
@@ -642,7 +655,7 @@ async function startDesktopExport() {
       for (const [index, item] of plan.entries()) {
         check();
         if (ownsView()) batchDatabaseIndex.value = index + 1;
-        const filePath = captured.allDatabases ? joinExportPath(destination, `${sanitizeFileName(item.fileStem)}.${captured.split ? "zip" : "sql"}`) : destination;
+        const filePath = captured.allDatabases ? joinExportPath(destination, `${sanitizeFileName(item.fileStem)}.${captured.extension}`) : destination;
         firstFile ||= filePath;
         let itemRows = 0;
         const currentId = captured.allDatabases ? `${id}-${index + 1}` : id;
@@ -757,8 +770,8 @@ async function startExport() {
     try {
       const safeName = sanitizeFileName(databaseExportFileStem(database.value || "database", selectedObjectNames()) || "database");
       const path = await promptExportSavePath({
-        defaultFileName: `${safeName}.${sqlOutputIsZip.value ? "zip" : "sql"}`,
-        filters: [{ name: sqlOutputIsZip.value ? "ZIP" : "SQL", extensions: [sqlOutputIsZip.value ? "zip" : "sql"] }],
+        defaultFileName: `${safeName}.${outputExtension.value}`,
+        filters: [{ name: outputExtension.value.toUpperCase(), extensions: [outputExtension.value] }],
       });
       if (!path) return;
       filePath = path;
@@ -770,7 +783,7 @@ async function startExport() {
     }
   } else {
     // Web mode: use a temp path; the server will handle the file
-    filePath = `__web_export_${exportId.value}.${splitSqlByTable.value ? "zip" : "sql"}`;
+    filePath = `__web_export_${exportId.value}.${outputExtension.value}`;
   }
   exportFilePath.value = filePath;
 
@@ -816,17 +829,10 @@ async function startExport() {
           selectedObjects: selectedObjectsRequest(),
           includeStructure: includeStructure.value,
           includeData: includeData.value,
-          insertDialect: insertDialect.value,
-          insertMode: insertMode.value,
-          includeObjects: includeObjects.value,
-          includeCreateDatabase: includeCreateDatabase.value,
-          dropTableIfExists: dropTableIfExists.value,
-          omitAutoIncrement: omitAutoIncrement.value,
-          omitDatabaseQualifier: omitDatabaseQualifier.value,
           preserveOriginalLanguage: preserveOriginalLanguage.value,
           snapshotSessionId,
           batchSize: 1000,
-          ...sqlSplitOptions.value,
+          ...outputOptions.value,
           rowLimitPerTable: rowsPerTableLimitRequest(),
           rowLimitSortColumn: rowLimitSortColumnRequest(),
           rowLimitSortDescending: rowLimitSortDescendingRequest(),
@@ -949,7 +955,7 @@ async function startAllDatabasesExport() {
       batchDatabaseIndex.value = index + 1;
       const currentExportId = `${batchId}-${index + 1}`;
       activeDatabaseExportId.value = currentExportId;
-      const filePath = isTauriRuntime() ? joinExportPath(directoryPath, `${sanitizeFileName(item.fileStem)}.${sqlOutputIsZip.value ? "zip" : "sql"}`) : `__web_export_${currentExportId}.${sqlOutputIsZip.value ? "zip" : "sql"}`;
+      const filePath = isTauriRuntime() ? joinExportPath(directoryPath, `${sanitizeFileName(item.fileStem)}.${outputExtension.value}`) : `__web_export_${currentExportId}.${outputExtension.value}`;
       if (!firstExportedFilePath && isTauriRuntime()) {
         firstExportedFilePath = filePath;
       }
@@ -971,17 +977,10 @@ async function startAllDatabasesExport() {
               filePath,
               includeStructure: includeStructure.value,
               includeData: includeData.value,
-              insertDialect: insertDialect.value,
-              insertMode: insertMode.value,
-              includeObjects: includeObjects.value,
-              includeCreateDatabase: includeCreateDatabase.value,
-              dropTableIfExists: dropTableIfExists.value,
-              omitAutoIncrement: omitAutoIncrement.value,
-              omitDatabaseQualifier: omitDatabaseQualifier.value,
               preserveOriginalLanguage: preserveOriginalLanguage.value,
               snapshotSessionId,
               batchSize: 1000,
-              ...sqlSplitOptions.value,
+              ...outputOptions.value,
               rowLimitPerTable: rowsPerTableLimitRequest(),
               rowLimitSortColumn: rowLimitSortColumnRequest(),
               rowLimitSortDescending: rowLimitSortDescendingRequest(),
@@ -1105,6 +1104,7 @@ async function cancelExport() {
 
 function resetState() {
   desktopTaskStatus.value = null;
+  format.value = "sql";
   executionMode.value = getDefaultExportExecutionMode();
   connectionId.value = "";
   database.value = "";
@@ -1181,7 +1181,12 @@ const progressStatusText = computed(() => {
 
 const skipConnectionWatch = ref(false);
 
+watch(canExportNb3, (supported) => {
+  if (!supported) format.value = "sql";
+});
+
 watch(connectionId, (id) => {
+  format.value = "sql";
   if (skipConnectionWatch.value) {
     skipConnectionWatch.value = false;
     return;
@@ -1420,22 +1425,30 @@ watch(
             <div class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               {{ t("databaseExport.options") }}
             </div>
+            <div v-if="canExportNb3" class="space-y-1">
+              <div role="group" :aria-label="t('databaseBackup.backupFormat')" class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                <span class="font-medium">{{ t("databaseBackup.backupFormat") }}</span>
+                <label class="flex items-center gap-1.5"><input v-model="format" type="radio" value="sql" />{{ t("databaseBackup.formatSql") }}</label>
+                <label class="flex items-center gap-1.5"><input v-model="format" type="radio" value="nb3" />{{ t("databaseBackup.formatNb3") }}</label>
+              </div>
+              <p v-if="exportNb3" class="text-[11px] leading-relaxed text-muted-foreground">{{ t("databaseExport.nb3RestoreHint") }}</p>
+            </div>
             <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeStructure = !includeStructure">
               <CheckSquare v-if="includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeStructure") }}
             </div>
-            <div v-if="isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="includeCreateDatabase = !includeCreateDatabase">
+            <div v-if="isMysqlFamily && !exportNb3" class="flex items-center gap-2 cursor-pointer text-xs" @click="includeCreateDatabase = !includeCreateDatabase">
               <CheckSquare v-if="includeCreateDatabase" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeCreateDatabase") }}
             </div>
-            <div class="flex items-center gap-2 text-xs" :class="includeStructure ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" @click="includeStructure && (dropTableIfExists = !dropTableIfExists)">
+            <div v-if="!exportNb3" class="flex items-center gap-2 text-xs" :class="includeStructure ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" @click="includeStructure && (dropTableIfExists = !dropTableIfExists)">
               <CheckSquare v-if="dropTableIfExists && includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.dropTableIfExists") }}
             </div>
-            <p v-if="isPostgresFamily && includeStructure && dropTableIfExists && !includeObjects" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
+            <p v-if="!exportNb3 && isPostgresFamily && includeStructure && dropTableIfExists && !includeObjects" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
               {{ t("databaseExport.dropTableIfExistsWithoutObjects") }}
             </p>
             <div v-if="includeStructure && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitAutoIncrement = !omitAutoIncrement">
@@ -1443,7 +1456,7 @@ watch(
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.omitAutoIncrement") }}
             </div>
-            <div v-if="(includeData || includeObjects) && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitDatabaseQualifier = !omitDatabaseQualifier">
+            <div v-if="!exportNb3 && (includeData || includeObjects) && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitDatabaseQualifier = !omitDatabaseQualifier">
               <CheckSquare v-if="omitDatabaseQualifier" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.omitDatabaseQualifier") }}
@@ -1458,7 +1471,7 @@ watch(
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeData") }}
             </div>
-            <div class="space-y-1">
+            <div v-if="!exportNb3" class="space-y-1">
               <button type="button" class="flex items-center gap-2 text-left text-xs" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" :disabled="!includeData" @click="insertDialect = insertDialect === 'standard' ? 'source' : 'standard'">
                 <CheckSquare v-if="includeData && insertDialect === 'standard'" class="w-3.5 h-3.5 text-primary shrink-0" />
                 <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
@@ -1468,7 +1481,7 @@ watch(
                 {{ t("databaseExport.standardSqlInsertDescription") }}
               </p>
             </div>
-            <div v-if="includeData" class="space-y-1.5 pt-0.5">
+            <div v-if="includeData && !exportNb3" class="space-y-1.5 pt-0.5">
               <div class="text-xs font-medium">{{ t("grid.sqlInsertModeTitle") }}</div>
               <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5">
                 <label class="flex cursor-pointer items-center gap-2 text-xs">
@@ -1489,7 +1502,7 @@ watch(
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeObjects") }}
             </div>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+            <div v-if="!exportNb3" class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
               <button type="button" class="flex min-w-0 items-center gap-2 text-left" :aria-pressed="splitSqlBySize" @click="splitSqlOutput = !splitSqlBySize">
                 <CheckSquare v-if="splitSqlBySize" class="w-3.5 h-3.5 text-primary shrink-0" />
                 <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />

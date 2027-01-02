@@ -12387,6 +12387,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} 변경됨, 다시 시작 중…",
   },
   databaseExport: {
+    nb3RestoreHint: "구조가 포함된 NB3 백업을 복원할 때 DBX가 같은 이름의 객체를 삭제하고 다시 만들 수 있습니다. 복원 대상을 확인하세요.",
     title: "데이터베이스 내보내기",
     options: "옵션",
     includeStructure: "테이블 구조 (DDL)",

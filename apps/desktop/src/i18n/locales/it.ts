@@ -12282,6 +12282,7 @@ export default withEnglishFallback({
     cancelUpgradeAll: "Annulla aggiornamento batch",
   },
   databaseExport: {
+    nb3RestoreHint: "Ripristinando un backup NB3 con struttura, DBX può eliminare e ricreare gli oggetti omonimi. Controlla la destinazione.",
     title: "Esporta Database",
     options: "Opzioni",
     includeStructure: "Struttura tabella (DDL)",

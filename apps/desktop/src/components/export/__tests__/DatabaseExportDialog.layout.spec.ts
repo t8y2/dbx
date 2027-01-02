@@ -2,9 +2,13 @@
 import { createApp, defineComponent, h, nextTick, type App } from "vue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import DatabaseExportDialog from "../DatabaseExportDialog.vue";
+import { promptExportSavePath } from "@/lib/export/exportPath";
+import type { DatabaseExportSelectedObject } from "@/lib/backend/api";
 import type { ConnectionConfig } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
+  desktop: true,
+  exportDatabaseSql: vi.fn(),
   listDatabases: vi.fn(),
   listSchemas: vi.fn(),
   listTables: vi.fn(),
@@ -15,7 +19,7 @@ vi.mock("@/lib/backend/api", () => ({
   listDatabases: mocks.listDatabases,
   listSchemas: mocks.listSchemas,
   listTables: mocks.listTables,
-  exportDatabaseSql: vi.fn(),
+  exportDatabaseSql: mocks.exportDatabaseSql,
   beginDatabaseBackupSnapshot: vi.fn(),
   rollbackManualTransaction: vi.fn(),
   cancelDatabaseExport: vi.fn(),
@@ -31,7 +35,7 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({ editorSettings: { defaultExportMode: "immediate" } }),
 }));
-vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.desktop }));
 vi.mock("@/lib/export/exportPath", () => ({
   promptExportSavePath: vi.fn(async () => undefined),
   revealExportedPath: vi.fn(async () => undefined),
@@ -67,7 +71,23 @@ vi.mock("@/components/ui/select", () => {
       },
     });
   return {
-    Select: passthrough("select"),
+    Select: defineComponent({
+      emits: ["update:modelValue"],
+      setup(_, { emit, slots }) {
+        return () =>
+          h(
+            "div",
+            {
+              "data-slot": "select",
+              onClick: (event: MouseEvent) => {
+                const item = (event.target as Element).closest('[data-slot="select-item"]');
+                if (item) emit("update:modelValue", item.getAttribute("value"));
+              },
+            },
+            slots.default?.(),
+          );
+      },
+    }),
     SelectContent: passthrough("select-content"),
     SelectItem: passthrough("select-item"),
     SelectTrigger: passthrough("select-trigger"),
@@ -95,6 +115,7 @@ const mounted: Array<{ app: App; host: HTMLElement }> = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.desktop = true;
   localStorage.clear();
   mocks.connections = [mysqlConnection, postgresConnection];
   mocks.listDatabases.mockResolvedValue([{ name: "analytics_dw" }, { name: "order_center" }]);
@@ -112,7 +133,7 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string }) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase?: string; prefillAllDatabases?: boolean; prefillSchema?: string; prefillObjects?: DatabaseExportSelectedObject[] }) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -125,7 +146,7 @@ async function mountDialog(prefill: { prefillConnectionId: string; prefillDataba
   mounted.push({ app, host });
   app.mount(host);
   await vi.waitFor(() => {
-    const exportButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "databaseExport.export");
+    const exportButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === (prefill.prefillAllDatabases ? "databaseExport.exportAllDatabases" : "databaseExport.export"));
     expect(exportButton).toBeDefined();
     expect(exportButton!.disabled).toBe(false);
   });
@@ -190,4 +211,123 @@ it("avoids an orphan second column for single-level databases and keeps option i
   expect(limitRow.classList.contains("flex-wrap")).toBe(true);
   expect(limitRow.classList.contains("justify-between")).toBe(false);
   expect(host.querySelector('input[aria-label="databaseExport.rowsPerTableLimit"]')).not.toBeNull();
+});
+
+it("keeps MySQL qualifier omission for SQL objects alone and hides it in NB3", async () => {
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
+  const option = (key: string) => [...host.querySelectorAll<HTMLElement>("div.cursor-pointer")].find((item) => item.textContent?.trim() === "databaseExport." + key);
+  option("includeData")!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeDefined();
+  host.querySelector<HTMLInputElement>('input[value="nb3"]')!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeUndefined();
+  host.querySelector<HTMLInputElement>('input[value="sql"]')!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeDefined();
+  option("includeObjects")!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeUndefined();
+});
+
+it.each([mysqlConnection, postgresConnection])("offers one NB3 file instead of a split ZIP for $db_type", async (connection) => {
+  const host = await mountDialog({ prefillConnectionId: connection.id, prefillDatabase: connection.database!, prefillSchema: connection.db_type === "postgres" ? "public" : "order_center" });
+  const button = (key: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === "databaseExport." + key);
+  button("splitSqlOutput")!.click();
+  await nextTick();
+  const archive = host.querySelector<HTMLInputElement>('input[value="nb3"]');
+  expect(archive).not.toBeNull();
+  archive!.click();
+  await nextTick();
+  expect(button("splitSqlOutput")).toBeUndefined();
+  expect(button("splitSqlByTable")).toBeUndefined();
+  button("export")!.click();
+  await vi.waitFor(() => {
+    expect(promptExportSavePath).toHaveBeenCalledWith({ defaultFileName: expect.stringMatching(/\.nb3$/), filters: [{ name: "NB3", extensions: ["nb3"] }] });
+  });
+  host.querySelector<HTMLInputElement>('input[value="sql"]')!.click();
+  await nextTick();
+  expect(button("splitSqlOutput")!.getAttribute("aria-pressed")).toBe("true");
+  button("export")!.click();
+  await vi.waitFor(() => {
+    expect(promptExportSavePath).toHaveBeenLastCalledWith({ defaultFileName: expect.stringMatching(/\.zip$/), filters: [{ name: "ZIP", extensions: ["zip"] }] });
+  });
+});
+
+it("keeps the selected PostgreSQL schema and typed objects in the Web NB3 request", async () => {
+  mocks.desktop = false;
+  mocks.listTables.mockResolvedValueOnce([
+    { name: "orders", table_type: "TABLE" },
+    { name: "products", table_type: "TABLE" },
+    { name: "recent_orders", table_type: "VIEW" },
+  ]);
+  mocks.exportDatabaseSql.mockImplementationOnce(async (request, progress) => {
+    progress({ exportId: request.exportId, rowsExported: 3, objectIndex: 2, totalObjects: 2, currentObject: "recent_orders", totalRows: 3, error: null, status: "Done" });
+  });
+  const prefillObjects = [
+    { objectType: "TABLE", name: "orders" },
+    { objectType: "VIEW", name: "recent_orders" },
+  ];
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillSchema: "reporting", prefillObjects });
+  host.querySelector<HTMLInputElement>('input[value="nb3"]')!.click();
+  await nextTick();
+  expect(host.textContent).toContain("databaseExport.nb3RestoreHint");
+  expect(host.textContent).not.toContain("databaseExport.dropTableIfExists");
+  const submit = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "databaseExport.export");
+  submit!.click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledTimes(1));
+  const [request] = mocks.exportDatabaseSql.mock.calls[0];
+  expect(request).toMatchObject({
+    filePath: expect.stringMatching(/\.nb3$/),
+    database: "analytics_dw",
+    schema: "reporting",
+    selectedObjects: prefillObjects,
+    outputCompression: "nb3",
+    dropTableIfExists: false,
+    includeCreateDatabase: false,
+    omitDatabaseQualifier: false,
+    includeObjects: true,
+  });
+  expect(request.splitMaxMb).toBeUndefined();
+  expect(request.selectedTables).toBeUndefined();
+});
+
+it("keeps SQL as the only format for unsupported databases", async () => {
+  mocks.connections = [{ ...mysqlConnection, db_type: "sqlite" }];
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
+  expect(host.querySelector('input[value="nb3"]')).toBeNull();
+});
+
+it.each([false, true])("exports SQL only when PostgreSQL spans schemas (all databases: %s)", async (allDatabases) => {
+  mocks.desktop = false;
+  mocks.exportDatabaseSql.mockImplementation(async (request, progress) => {
+    progress({ exportId: request.exportId, status: "Done", rowsExported: 1, objectIndex: 1, totalObjects: 1 });
+  });
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, ...(allDatabases ? { prefillAllDatabases: true } : { prefillDatabase: "analytics_dw", prefillSchema: "reporting" }) });
+  if (!allDatabases) {
+    host.querySelector<HTMLInputElement>('input[value="nb3"]')!.click();
+    await nextTick();
+    expect(host.textContent).toContain("databaseExport.nb3RestoreHint");
+    const selectSchema = async (key: string) => {
+      [...host.querySelectorAll<HTMLElement>('[data-slot="select-item"]')].find((item) => item.textContent?.trim() === key)!.click();
+      await nextTick();
+    };
+    await selectSchema("databaseExport.allSchemas");
+    expect(host.querySelector('input[value="nb3"]')).toBeNull();
+    await selectSchema("reporting");
+    expect(host.querySelector<HTMLInputElement>('input[value="sql"]')?.checked).toBe(true);
+    await selectSchema("databaseExport.allSchemas");
+  }
+  expect(host.querySelector('input[value="nb3"]')).toBeNull();
+  const label = allDatabases ? "databaseExport.exportAllDatabases" : "databaseExport.export";
+  [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === label)!.click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledTimes(allDatabases ? 2 : 1));
+  expect(mocks.exportDatabaseSql.mock.calls.map(([request]) => request.database)).toEqual(allDatabases ? ["analytics_dw", "order_center"] : ["analytics_dw"]);
+  for (const [request] of mocks.exportDatabaseSql.mock.calls) {
+    expect(request.schema).toBe("");
+    expect(request.filePath).toMatch(/\.sql$/);
+    expect(request.outputCompression).toBeUndefined();
+    expect(request.selectedTables).toBeUndefined();
+    expect(request.selectedObjects).toBeUndefined();
+  }
 });

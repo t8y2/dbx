@@ -12964,6 +12964,7 @@ export default withEnglishFallback({
     offlineExportJreSkippedSummary: "L'environnement d'exécution JRE ne sera pas inclus ; installez un JRE géré sur la machine cible avant d'exécuter des pilotes JAR.",
   },
   databaseExport: {
+    nb3RestoreHint: "Lors de la restauration d’une sauvegarde NB3 avec structure, DBX peut supprimer et recréer les objets de même nom. Vérifiez la destination.",
     title: "Exporter la base de données",
     options: "Options",
     includeStructure: "Structure des tables (DDL)",

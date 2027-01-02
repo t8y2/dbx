@@ -12703,6 +12703,7 @@ export default withEnglishFallback({
     cancelUpgradeAll: "一括アップグレードをキャンセル",
   },
   databaseExport: {
+    nb3RestoreHint: "構造を含むNB3バックアップの復元時に、DBXが同名のオブジェクトを削除して再作成することがあります。復元先を確認してください。",
     runInBackground: "バックグラウンドで実行",
     title: "データベースをエクスポート",
     options: "オプション",

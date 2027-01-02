@@ -10682,6 +10682,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} değiştirildi, yeniden başlatılıyor…",
   },
   databaseExport: {
+    nb3RestoreHint: "Yapı içeren NB3 yedeği geri yüklenirken DBX aynı adlı nesneleri silip yeniden oluşturabilir. Hedefi kontrol edin.",
     title: "Veritabanını Dışa Aktar",
     options: "Seçenekler",
     includeStructure: "Tablo yapısı (DDL)",

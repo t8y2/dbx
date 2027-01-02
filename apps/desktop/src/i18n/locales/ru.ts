@@ -13892,6 +13892,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} изменён, перезапуск…",
   },
   databaseExport: {
+    nb3RestoreHint: "При восстановлении NB3 со структурой DBX может удалить и создать заново одноимённые объекты. Проверьте место восстановления.",
     title: "Экспорт базы данных",
     options: "Параметры",
     includeStructure: "Структура таблиц (DDL)",

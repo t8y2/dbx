@@ -13775,6 +13775,7 @@ export default {
     driverStoreDirSuccess: "{target} changed, restarting…",
   },
   databaseExport: {
+    nb3RestoreHint: "When restoring an NB3 backup with definitions, DBX may drop and recreate objects with the same name. Check the restore target first.",
     title: "Export Database",
     options: "Options",
     includeStructure: "Table structure (DDL)",

@@ -11683,6 +11683,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "Zmieniono {target}, ponowne uruchamianie…",
   },
   databaseExport: {
+    nb3RestoreHint: "Przy odtwarzaniu NB3 ze strukturą DBX może usunąć i odtworzyć obiekty o tej samej nazwie. Sprawdź miejsce docelowe.",
     title: "Eksportuj bazę danych",
     options: "Opcje",
     includeStructure: "Struktura tabel (DDL)",

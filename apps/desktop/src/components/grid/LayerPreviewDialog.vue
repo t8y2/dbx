@@ -9,7 +9,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { useToast } from "@/composables/useToast";
 import { formatError } from "@/lib/backend/errorUtils";
 import { saveTextFile } from "@/lib/export/saveTextFile";
-import { renderGeometryFeaturesIndependently } from "@/lib/dataGrid/geometryLayerPreview";
+import { geometryPreviewSrid, renderGeometryFeaturesIndependently } from "@/lib/dataGrid/geometryLayerPreview";
 import { prepareCoordsToLatLng, type CoordinateToLatLng } from "@/lib/dataGrid/geometryProjection";
 import { getSpatialReference, SHORTLIST_SRIDS } from "@/lib/dataGrid/spatialReferenceCatalog";
 import { escapeCustomBasemapAttribution, loadCustomBasemapConfig, loadSelectedBasemapId, normalizeCustomBasemapConfig, resolveSelectedBasemapId, saveCustomBasemapConfig, saveSelectedBasemapId, type CustomBasemapConfig } from "@/lib/dataGrid/customBasemap";
@@ -135,8 +135,7 @@ interface PreviewFeature {
  * back to the detected/selected one when unknown.
  */
 function featureSrid(feature: PreviewFeature): number {
-  const manualSrid = selectedSrid.value !== (detectedSrid.value ?? null) ? selectedSrid.value : null;
-  return manualSrid ?? (typeof feature.properties?._srid === "number" ? feature.properties._srid : effectiveSrid.value);
+  return geometryPreviewSrid(feature.properties?._srid, detectedSrid.value, selectedSrid.value);
 }
 
 async function loadLeaflet(): Promise<typeof L> {
@@ -434,7 +433,7 @@ async function addGeoJsonToMap(generation: number) {
     return;
   }
 
-  detectedSrid.value = typeof data.detectedSrid === "number" ? data.detectedSrid : null;
+  detectedSrid.value = typeof data.detectedSrid === "number" && data.detectedSrid > 0 ? data.detectedSrid : null;
   selectedSrid.value = detectedSrid.value ?? 4326;
   _geojsonData = data;
 

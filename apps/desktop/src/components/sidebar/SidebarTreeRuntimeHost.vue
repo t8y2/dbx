@@ -313,7 +313,7 @@ import { FOREIGN_KEY_CHECKS_MODES, foreignKeyChecksPreview, foreignKeyChecksTarg
 import type { SidebarDangerDialogOption, SidebarDangerDialogSelect } from "@/lib/sidebar/sidebarDangerDialog";
 import { buildSidebarDdlTemplateSql, formatSidebarDdlTemplateForDisplay } from "@/lib/sidebar/sidebarDdlTemplate";
 import { resolveSidebarDdlTargets } from "@/lib/sidebar/sidebarDdlTargets";
-import { sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
+import { sidebarDumpSource, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
 import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
 import { columnAddDdlPreviewDraft, type BuildSingleColumnAlterSqlOptions } from "@/lib/table/tableStructureEditorSql";
 import { formatSidebarTableCopyText, type FormatSidebarTableNamesOptions } from "@/lib/sidebar/sidebarTableNameCopy";
@@ -723,6 +723,8 @@ const {
   deleteConnectionGroup,
   newConnectionInGroup,
   newSubgroup,
+  cloneConnectionGroup,
+  cloningConnectionGroup,
   confirmDeleteGroup,
   deletingConnectionGroups,
   moveToGroup,
@@ -8671,6 +8673,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     items.push({ label: "", separator: true });
     items.push({ label: t("toolbar.newConnection"), action: newConnectionInGroup, icon: Plus });
     items.push({ label: t("connectionGroup.newGroup"), action: newSubgroup, icon: FolderPlus });
+    items.push({ label: t("connectionGroup.cloneGroup"), action: cloneConnectionGroup, icon: CopyPlus, disabled: cloningConnectionGroup.value });
     items.push({
       sidebarActionId: "connectionGroup.openConnections",
       label: connectionGroupConnectMenuLabel(),
@@ -9472,6 +9475,19 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     items.push({ label: "", separator: true });
     items.push(exportDataSubmenu());
+    const dbType = currentDatabaseType();
+    if (node.type === "table" && (dbType === "dameng" || dbType === "oracle")) {
+      const source = sidebarDumpSource(node, connectionStore.treeNodes, acceptedSelectionIds ?? connectionStore.selectedTreeNodeIds);
+      if (source) {
+        const openDump = (mode: "export" | "import") => {
+          if (dbType === "dameng") connectionStore.damengDumpSource = { ...source, mode };
+          else connectionStore.oracleDatapumpSource = { ...source, mode };
+        };
+        const prefix = dbType === "dameng" ? "damengDump" : "oracleDatapump";
+        items.push({ label: t(`${prefix}.menuExport`), action: () => openDump("export"), icon: Package });
+        items.push({ label: t(`${prefix}.menuImport`), action: () => openDump("import"), icon: PackageOpen });
+      }
+    }
     items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: objectContextMenuIcons.exportDatabase });
     items.push({ sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: exportStructure, icon: objectContextMenuIcons.exportStructure });
     if (canOpenDataDictionary.value) {

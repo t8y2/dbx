@@ -1,3 +1,4 @@
+import type { NonTabularOutput } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
 import { queryResultMessages } from "./queryResultMessages";
 
@@ -12,7 +13,9 @@ import { queryResultMessages } from "./queryResultMessages";
  * code the user ran and still open the messages view (issue #16539).
  * `statementSql` overrides the statement recorded on the result itself.
  */
-export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message" | "sourceStatement">, statementSql?: string): "messages" | "summary" {
+export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message" | "sourceStatement">, statementSql?: string, preference?: NonTabularOutput): "messages" | "summary" {
+  if (preference === "summary") return "summary";
+  if (preference === "messages") return queryResultMessages(result).length ? "messages" : "summary";
   if (result.server_message === true && queryResultMessages(result).length > 0) return "messages";
   if (result.columns.length > 0 || result.rows.length > 0 || (result.messages?.length ?? 0) === 0) return "summary";
   if (result.affected_rows === 0) return "messages";

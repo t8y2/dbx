@@ -625,6 +625,10 @@ impl PluginSidecarSession {
         loop {
             let state = *prompt_state.borrow_and_update();
             if state.closed {
+                // 输出流关闭前可能已投递驱动错误。保留失败原因，但不能把关闭的连接报为成功。
+                if let Ok(Err(error)) = receiver.try_recv() {
+                    return Err(error);
+                }
                 return Err("Plugin session stopped".to_string());
             }
             let active = start.elapsed().saturating_sub(paused_total);
@@ -729,11 +733,17 @@ impl PluginSidecarSession {
                 Err(error) => error,
             };
             session.stdout_closed.store(true, Ordering::Release);
-            fail_pending(&session.pending, &message).await;
+            let pending_count = fail_pending(&session.pending, &message).await;
             // A plugin that died mid-prompt can no longer answer it.
             session.prompts.close();
             if matches!(session.status().state, PluginSessionState::Stopping | PluginSessionState::Stopped) {
                 return;
+            }
+            if pending_count > 0 {
+                log::warn!(
+                    "[plugin:{}] output stream ended with {pending_count} pending requests",
+                    session.plugin.manifest.id
+                );
             }
             let message = session.terminate_after_output_end(message).await;
             session.status.send_if_modified(|status| {
@@ -1208,11 +1218,13 @@ fn decode_response_value(plugin_id: &str, value: serde_json::Value) -> Result<se
     Ok(value.get("result").cloned().unwrap_or(serde_json::Value::Null))
 }
 
-async fn fail_pending(pending: &Mutex<HashMap<u64, PendingResponse>>, message: &str) {
+async fn fail_pending(pending: &Mutex<HashMap<u64, PendingResponse>>, message: &str) -> usize {
     let responses = std::mem::take(&mut *pending.lock().await);
+    let count = responses.len();
     for (_, sender) in responses {
         let _ = sender.send(Err(message.to_string()));
     }
+    count
 }
 
 fn validate_binary_channel(channel: &str) -> Result<(), String> {
@@ -1714,6 +1726,31 @@ sleep 30
         );
         assert!(prompts.try_recv().is_err());
         ssh_prompt::clear_ssh_prompt_gateway();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closed_session_preserves_pending_connection_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        write_questioning_sidecar(dir.path());
+        let session = questioning_session(dir.path()).await;
+        let (driver, driver_response) = tokio::sync::oneshot::channel();
+        let (pending, pending_response) = tokio::sync::oneshot::channel();
+        let (_unanswered, unanswered_response) = tokio::sync::oneshot::channel();
+        driver.send(Err("Driver unavailable".to_string())).unwrap();
+        session.pending.lock().await.insert(42, pending);
+        super::fail_pending(&session.pending, "Plugin 'sample.sidecar' closed its output stream").await;
+        session.prompts.close();
+
+        let timeout = Duration::from_secs(30);
+        let driver_error = session.await_response(driver_response, "connection/test", timeout).await;
+        let exit_error = session.await_response(pending_response, "connection/connect", timeout).await;
+        let stopped = session.await_response(unanswered_response, "connection/test", timeout).await;
+        session.shutdown().await.unwrap();
+
+        assert_eq!(driver_error.unwrap_err(), "Driver unavailable");
+        assert_eq!(exit_error.unwrap_err(), "Plugin 'sample.sidecar' closed its output stream");
+        assert_eq!(stopped.unwrap_err(), "Plugin session stopped");
     }
 
     #[cfg(unix)]

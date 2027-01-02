@@ -2,9 +2,10 @@
 
 import { createApp, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TableStructureEditorDraft } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
-  connection: { id: "structure-test", name: "MySQL", db_type: "mysql", driver_label: "MySQL" },
+  connection: { id: "structure-test", name: "MySQL", db_type: "mysql" as string, driver_label: "MySQL", driver_profile: null as string | null },
   ensureConnected: vi.fn(),
   executeQuery: vi.fn(),
   listDataTypes: vi.fn(),
@@ -28,10 +29,13 @@ const mocks = vi.hoisted(() => ({
     structureEditorDensity: "compact",
     sqlFormatter: {},
     tableColumnTemplateFields: [],
+    hideCommonColumns: false,
+    hiddenCommonColumnNames: null as string[] | null,
     generateSqlQuoteIdentifiers: true,
     shortcuts: {} as { uppercaseSelection?: string; lowercaseSelection?: string; toggleCaseSelection?: string },
   },
   toast: vi.fn(),
+  copyToClipboard: vi.fn(),
 }));
 
 vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
@@ -205,6 +209,10 @@ vi.mock("@/lib/sql/sqlHighlighter", () => ({ createShikiSqlHighlighter: vi.fn(as
 vi.mock("@/lib/metadata/objectDdlCache", () => ({ loadObjectDdl: mocks.loadObjectDdl, invalidateObjectDdl: mocks.invalidateObjectDdl }));
 vi.mock("@/lib/metadata/objectMetadataCache", () => ({ loadObjectMetadataFacet: mocks.loadObjectMetadataFacet, invalidateObjectMetadataCache: mocks.invalidateObjectMetadataCache }));
 vi.mock("@/lib/metadata/tableMetadataCache", () => ({ invalidateTableMetadataCache: mocks.invalidateTableMetadataCache }));
+vi.mock("@/lib/common/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/common/clipboard")>()),
+  copyToClipboard: (...args: unknown[]) => mocks.copyToClipboard(...args),
+}));
 vi.mock("@/lib/backend/api", () => ({
   executeQuery: mocks.executeQuery,
   listDataTypes: mocks.listDataTypes,
@@ -224,7 +232,7 @@ import TableStructureEditor from "@/components/structure/TableStructureEditor.vu
 
 const mountedApps: App[] = [];
 
-function makeDraft() {
+function makeDraft(): TableStructureEditorDraft {
   return {
     initialized: true,
     activeTab: "columns" as const,
@@ -252,13 +260,66 @@ function makeDraft() {
   };
 }
 
-async function mountEditor() {
+function makeOracleDraft() {
+  return {
+    initialized: true,
+    activeTab: "columns" as const,
+    newTableName: "",
+    tableComment: "",
+    originalTableComment: "",
+    columns: [
+      {
+        id: "existing:PROGRESS_ID",
+        name: "PROGRESS_ID",
+        dataType: "NUMBER(10,2)",
+        isNullable: false,
+        defaultValue: "",
+        comment: "progress id",
+        isPrimaryKey: true,
+        extra: {},
+        original: { name: "PROGRESS_ID", data_type: "NUMBER(10,2)", is_nullable: false, column_default: null, is_primary_key: true, extra: null, comment: "progress id" },
+        originalPosition: 0,
+        markedForDrop: false,
+      },
+      {
+        id: "existing:ORDER_PROGRESS",
+        name: "ORDER_PROGRESS",
+        dataType: "VARCHAR2(30 BYTE)",
+        isNullable: true,
+        defaultValue: "",
+        comment: "",
+        isPrimaryKey: false,
+        extra: {},
+        original: { name: "ORDER_PROGRESS", data_type: "VARCHAR2(30 BYTE)", is_nullable: true, column_default: null, is_primary_key: false, extra: null, comment: null },
+        originalPosition: 1,
+        markedForDrop: false,
+      },
+      {
+        id: "new:CREATION_DATE",
+        name: "CREATION_DATE",
+        dataType: "DATE",
+        isNullable: true,
+        defaultValue: "sysdate",
+        comment: "created at",
+        isPrimaryKey: false,
+        extra: {},
+        markedForDrop: false,
+      },
+    ],
+    indexes: [],
+    foreignKeys: [],
+    triggers: [],
+  };
+}
+
+async function mountEditor(options: { draft?: TableStructureEditorDraft } = {}) {
   mocks.ensureConnected.mockResolvedValue(undefined);
   mocks.listDataTypes.mockResolvedValue([]);
   mocks.buildTableStructureChangeSql.mockResolvedValue({ statements: [], warnings: [] });
   mocks.listSchemas.mockResolvedValue([]);
   mocks.listTables.mockResolvedValue([]);
   mocks.getColumns.mockResolvedValue([]);
+  mocks.copyToClipboard.mockResolvedValue(undefined);
 
   const root = document.createElement("div");
   document.body.append(root);
@@ -267,7 +328,7 @@ async function mountEditor() {
     database: "test",
     schema: "",
     tableName: "users",
-    draft: makeDraft(),
+    draft: options.draft ?? makeDraft(),
   });
   app.component("LightTooltip", { template: "<span><slot /></span>" });
   mountedApps.push(app);
@@ -287,6 +348,10 @@ function pressModShiftC(target: Element) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.connection.db_type = "mysql";
+  mocks.connection.driver_profile = null;
+  mocks.editorSettings.hideCommonColumns = false;
+  mocks.editorSettings.hiddenCommonColumnNames = null;
 });
 
 afterEach(() => {
@@ -314,6 +379,19 @@ describe("TableStructureEditor copy-fields-from-another-table shortcut (#13719)"
     window.dispatchEvent(event);
     await nextTick();
     expect(root.querySelector('[data-testid="open-dialog"]')).toBeNull();
+  });
+
+  it("opens the copy-columns dialog from the column grid when no row is selected", async () => {
+    const root = await mountEditor();
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    const event = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    scroller.dispatchEvent(event);
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+    expect(event.defaultPrevented).toBe(true);
+    expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
   });
 
   it("does not open the dialog when the event originates outside the editor", async () => {
@@ -406,5 +484,175 @@ describe("TableStructureEditor copy-fields-from-another-table shortcut (#13719)"
       if (originalExecCommand) Object.defineProperty(document, "execCommand", originalExecCommand);
       else Reflect.deleteProperty(document, "execCommand");
     }
+  });
+});
+
+describe("TableStructureEditor advanced column info copy", () => {
+  const expectedHeader = "#\tgrid.columnName\tgrid.columnType\tgrid.tableInfoNullable\tstructureEditor.defaultValue\tgrid.columnComment\tstructureEditor.lengthPrecision\tstructureEditor.primaryKey";
+
+  it("copies the selected draft rows as the same eight-column TSV on Ctrl+Shift+C", async () => {
+    mocks.connection.db_type = "oracle";
+    const root = await mountEditor({ draft: makeOracleDraft() });
+    const rows = [...root.querySelectorAll<HTMLElement>("tr[data-column-id]")];
+    expect(rows).toHaveLength(3);
+    const rowById = (id: string) => {
+      const element = root.querySelector<HTMLElement>(`tr[data-column-id="${id}"]`);
+      if (!element) throw new Error(`Missing row ${id}`);
+      return element;
+    };
+    rowById("existing:PROGRESS_ID").dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    rowById("existing:ORDER_PROGRESS").dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, ctrlKey: true }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    expect(scroller).not.toBeNull();
+    const event = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    scroller!.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "1\tPROGRESS_ID\tNUMBER(10,2)\tNO\t—\tprogress id\t10,2\tstructureEditor.yes", "2\tORDER_PROGRESS\tVARCHAR2(30 BYTE)\tYES\t—\t\t30 BYTE\tstructureEditor.no"].join("\n"));
+    expect(mocks.toast).toHaveBeenCalledWith("contextMenu.copyAdvancedInfo", 2000);
+    expect(root.querySelector('[data-testid="open-dialog"]')).toBeNull();
+  });
+
+  it("copies the right-clicked draft row, including an added field, from the context menu", async () => {
+    mocks.connection.db_type = "oracle";
+    const root = await mountEditor({ draft: makeOracleDraft() });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="new:CREATION_DATE"]');
+    expect(row).not.toBeNull();
+    row!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 24 }));
+    await nextTick();
+    const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
+    if (!menu) throw new Error("Missing shared column context menu");
+    expect([...menu.querySelectorAll("kbd")]).toHaveLength(0);
+    const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
+    if (!action) throw new Error("Missing advanced copy action");
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+    action.click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "3\tCREATION_DATE\tDATE\tYES\tsysdate\tcreated at\t\tstructureEditor.no"].join("\n"));
+  });
+
+  it("copies the whole multi-selection in visible order from any selected row's context menu", async () => {
+    mocks.connection.db_type = "oracle";
+    const root = await mountEditor({ draft: makeOracleDraft() });
+    const rowById = (id: string) => {
+      const element = root.querySelector<HTMLElement>(`tr[data-column-id="${id}"]`);
+      if (!element) throw new Error(`Missing row ${id}`);
+      return element;
+    };
+    rowById("existing:PROGRESS_ID").dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    rowById("new:CREATION_DATE").dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, ctrlKey: true }));
+    rowById("existing:PROGRESS_ID").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 24 }));
+    await nextTick();
+    const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
+    if (!menu) throw new Error("Missing shared column context menu");
+    expect([...menu.querySelectorAll("kbd")].map((item) => item.textContent)).toEqual(["Ctrl", "Shift", "C"]);
+    const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
+    if (!action) throw new Error("Missing advanced copy action");
+    action.click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "1\tPROGRESS_ID\tNUMBER(10,2)\tNO\t—\tprogress id\t10,2\tstructureEditor.yes", "3\tCREATION_DATE\tDATE\tYES\tsysdate\tcreated at\t\tstructureEditor.no"].join("\n"));
+  });
+
+  it("keeps the row number displayed by the grid when earlier rows are hidden", async () => {
+    mocks.connection.db_type = "oracle";
+    mocks.editorSettings.hideCommonColumns = true;
+    mocks.editorSettings.hiddenCommonColumnNames = ["PROGRESS_ID", "ORDER_PROGRESS"];
+    const root = await mountEditor({ draft: makeOracleDraft() });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="new:CREATION_DATE"]');
+    if (!row) throw new Error("Missing visible row");
+    expect(root.querySelectorAll("tr[data-column-id]")).toHaveLength(1);
+    expect(row.getAttribute("data-column-row-index")).toBe("2");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    const expectedDocument = [expectedHeader, "3\tCREATION_DATE\tDATE\tYES\tsysdate\tcreated at\t\tstructureEditor.no"].join("\n");
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith(expectedDocument);
+
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 24 }));
+    await nextTick();
+    const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
+    if (!menu) throw new Error("Missing shared column context menu");
+    const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
+    if (!action) throw new Error("Missing advanced copy action");
+    action.click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(2));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith(expectedDocument);
+  });
+
+  it("lets row controls keep the editor copy-columns dialog shortcut", async () => {
+    mocks.connection.db_type = "oracle";
+    const root = await mountEditor({ draft: makeOracleDraft() });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:PROGRESS_ID"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const control = row.querySelector<HTMLButtonElement>("[data-copy-column-shortcut-button]");
+    if (!control) throw new Error("Missing row control");
+    const event = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    control.dispatchEvent(event);
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+    expect(event.defaultPrevented).toBe(true);
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
+  });
+
+  it("keeps an existing empty-string default expression instead of the absent placeholder", async () => {
+    mocks.connection.db_type = "mysql";
+    const draft = makeDraft();
+    const source = draft.columns[0]!;
+    draft.columns[0] = {
+      ...source,
+      dataType: "varchar(10)",
+      defaultValue: "''",
+      original: {
+        ...source.original!,
+        data_type: "varchar(10)",
+        column_default: "''",
+      },
+    };
+    const root = await mountEditor({ draft });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:id"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tid\tvarchar(10)\tNO\t''\t\t10\tstructureEditor.yes"].join("\n"));
+  });
+
+  it("copies the current draft default after an existing column's default is edited", async () => {
+    mocks.connection.db_type = "mysql";
+    const draft = makeDraft();
+    const source = draft.columns[0]!;
+    draft.columns[0] = { ...source, defaultValue: "CURRENT_TIMESTAMP", original: { ...source.original!, column_default: null } };
+    const root = await mountEditor({ draft });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:id"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tid\tINT\tNO\tCURRENT_TIMESTAMP\t\t\tstructureEditor.yes"].join("\n"));
+  });
+
+  it("copies the current draft type and length/precision after an existing column's type is edited", async () => {
+    mocks.connection.db_type = "oracle";
+    const draft = makeOracleDraft();
+    draft.columns[0]!.dataType = "NUMBER(12,4)";
+    const root = await mountEditor({ draft });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:PROGRESS_ID"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tPROGRESS_ID\tNUMBER(12,4)\tNO\t—\tprogress id\t12,4\tstructureEditor.yes"].join("\n"));
   });
 });

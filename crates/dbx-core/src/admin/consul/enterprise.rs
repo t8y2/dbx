@@ -53,7 +53,7 @@ pub struct ConsulNamespace {
     pub partition: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub meta: BTreeMap<String, String>,
     #[serde(rename = "ACLs", default)]
     pub acls: ConsulNamespaceAcls,
@@ -68,9 +68,9 @@ pub struct ConsulNamespace {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ConsulNamespaceAcls {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub policy_defaults: Vec<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub role_defaults: Vec<serde_json::Value>,
 }
 
@@ -81,7 +81,7 @@ pub struct ConsulPartition {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub meta: BTreeMap<String, String>,
     #[serde(default)]
     pub deleted_at: Option<String>,

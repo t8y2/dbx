@@ -311,6 +311,14 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_sql_mode_around_exported_zero_ids() {
+        let sql = "SET @dbx_export_sql_mode = @@SESSION.sql_mode; \
+                   SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO'); \
+                   INSERT INTO a VALUES (0); SET SESSION sql_mode = @dbx_export_sql_mode;";
+        assert_eq!(restore(sql, &[table(None, "a")]).unwrap().len(), 4);
+    }
+
+    #[test]
     fn distinguishes_databases_and_escaped_identifiers() {
         let sql = "USE first; INSERT INTO `a``b` VALUES (1); USE second; INSERT INTO `a``b` VALUES (2); INSERT INTO first.`a``b` VALUES (3);";
         let statements = restore(sql, &[table(Some("first"), "a`b")]).unwrap();

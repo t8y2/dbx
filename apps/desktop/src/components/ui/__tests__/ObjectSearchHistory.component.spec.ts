@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, ref } from "vue";
+import { createPinia, setActivePinia } from "pinia";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
+import { useSettingsStore } from "@/stores/settingsStore";
 import ObjectSearchHistory from "../ObjectSearchHistory.vue";
 
-function mountHistory(disabled = ref(false), scope: "sidebar" | "editor" = "sidebar") {
+function mountHistory(disabled = ref(false), scope: "sidebar" | "editor" = "sidebar", historyEnabled = true) {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useSettingsStore().editorSettings.searchHistoryEnabled = historyEnabled;
   const key = "dbx-object-search-history:sidebar";
   localStorage.setItem(key, JSON.stringify(["order_detail", "payment"]));
   const host = document.body.appendChild(document.createElement("div"));
@@ -19,7 +24,9 @@ function mountHistory(disabled = ref(false), scope: "sidebar" | "editor" = "side
           default: ({ inputProps }: { inputProps: Record<string, unknown> }) => h("input", inputProps),
         },
       ),
-  }).use(i18n);
+  })
+    .use(pinia)
+    .use(i18n);
   app.mount(host);
   onTestFinished(() => {
     app.unmount();
@@ -30,6 +37,17 @@ function mountHistory(disabled = ref(false), scope: "sidebar" | "editor" = "side
   const press = (key: string) => input.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
   return { input, press, onSelect, record: (term: string) => history.value!.record(term) };
 }
+
+it("records and shows nothing while search history is turned off", async () => {
+  const { input, press, onSelect, record } = mountHistory(ref(false), "sidebar", false);
+  record("orders");
+  expect(localStorage.getItem("dbx-object-search-history:sidebar")).toBe(JSON.stringify(["order_detail", "payment"]));
+  input.focus();
+  await nextTick();
+  expect(document.querySelector('[role="listbox"]')).toBeNull();
+  expect(press("ArrowDown")).toBe(true);
+  expect(onSelect).not.toHaveBeenCalled();
+});
 
 it("dismisses history while typing even when the text matches a recent query", async () => {
   const { input, press, onSelect } = mountHistory();

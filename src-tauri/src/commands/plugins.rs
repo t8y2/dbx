@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use dbx_core::agent_service::AgentProgressEvent;
 use dbx_core::jdbc::{
@@ -389,8 +389,8 @@ pub async fn rollback_plugin(
 
 #[tauri::command]
 pub async fn uninstall_plugin(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    file_state: State<'_, crate::commands::plugin_file::PluginFileState>,
     plugin_id: String,
 ) -> Result<Vec<InstalledPluginInfo>, String> {
     let dependent_connections = state
@@ -422,7 +422,24 @@ pub async fn uninstall_plugin(
     // remaining file handles and drop entries — nothing else will close them.
     // (Before this point an Err return must leave a still-installed plugin's
     // workbenches fully functional.)
-    crate::commands::plugin_file::close_all_plugin_files(&file_state, &plugin_id);
+    let file_state = app.state::<crate::commands::plugin_file::PluginFileState>();
+    crate::commands::plugin_file::close_all_plugin_files(file_state.inner(), &plugin_id);
+    let folder_plugin_id = plugin_id.clone();
+    let cleanup_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file_state = cleanup_app.state::<crate::commands::plugin_file::PluginFileState>();
+        crate::commands::plugin_file::close_all_plugin_folders(file_state.inner(), &folder_plugin_id);
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    // Revoke the persisted folder grants too: `recent-folders.json` is what lets
+    // `openFolderRef` reopen a directory without a dialog, so a reinstall with
+    // the same plugin id must not inherit the previous consent. Unrelated plugin
+    // data (storage, settings) stays untouched.
+    crate::commands::plugin_file::forget_recent_folders(
+        app.state::<crate::commands::plugin_file::PluginFileState>().inner(),
+        &state.plugins.plugin_data_dir(&plugin_id),
+    );
     // A reinstall must ask for AI tool access and data grants again.
     if let Err(error) = state.storage.forget_plugin_permissions(&plugin_id).await {
         log::warn!("Failed to clear permissions of uninstalled plugin {plugin_id}: {error}");
@@ -445,14 +462,19 @@ pub async fn list_active_plugins(state: State<'_, Arc<AppState>>) -> Result<Vec<
 }
 
 #[tauri::command]
-pub async fn stop_plugin(
-    state: State<'_, Arc<AppState>>,
-    file_state: State<'_, crate::commands::plugin_file::PluginFileState>,
-    plugin_id: String,
-) -> Result<(), String> {
+pub async fn stop_plugin(app: AppHandle, state: State<'_, Arc<AppState>>, plugin_id: String) -> Result<(), String> {
     // The plugin's workbenches are going away with its runtime; without this
     // sweep, handles it never closed would pin the shared registry quota.
-    crate::commands::plugin_file::close_all_plugin_files(&file_state, &plugin_id);
+    let file_state = app.state::<crate::commands::plugin_file::PluginFileState>();
+    crate::commands::plugin_file::close_all_plugin_files(file_state.inner(), &plugin_id);
+    let folder_plugin_id = plugin_id.clone();
+    let cleanup_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file_state = cleanup_app.state::<crate::commands::plugin_file::PluginFileState>();
+        crate::commands::plugin_file::close_all_plugin_folders(file_state.inner(), &folder_plugin_id);
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     state.plugin_host.stop(&plugin_id).await?;
     Ok(())
 }

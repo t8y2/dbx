@@ -87,6 +87,107 @@ describe("JOIN clause completion", () => {
     expect(result.auto).toBe(false);
     expect(result.context.joinContinuation).toBeUndefined();
   });
+  it("ranks compatible same-name columns ahead of single columns after ON space (#18607)", () => {
+    const sql = "SELECT TOP 100 *\nFROM pf_phlrhz a\nJOIN v_pf_phlrmx b ON ";
+    const opts = { databaseType: "sqlserver", syntaxDialect: "sqlserver", semanticCompletionEnabled: true } as const;
+    const { completionContext: context } = new SqlCompletionAnalysisEngine().analyze({ sql, cursor: sql.length, ...opts });
+    const items = buildSqlCompletionItemsFromContext(context, {
+      databaseType: "sqlserver",
+      dialect: "sqlserver",
+      currentSchema: "dbo",
+      autoAliasTables: false,
+      qualifyColumnCompletions: true,
+      tables: [
+        { name: "pf_phlrhz", schema: "dbo", type: "table" },
+        { name: "v_pf_phlrmx", schema: "dbo", type: "view" },
+      ],
+      columnsByTable: new Map([
+        [
+          "dbo.pf_phlrhz",
+          [
+            { name: "Address", table: "pf_phlrhz", schema: "dbo", dataType: "varchar(500)" },
+            { name: "BillNo", table: "pf_phlrhz", schema: "dbo", dataType: "varchar(50)" },
+            { name: "HzID", table: "pf_phlrhz", schema: "dbo", dataType: "int", isPrimaryKey: true },
+            { name: "MismatchCol", table: "pf_phlrhz", schema: "dbo", dataType: "varchar(50)" },
+            { name: "id", table: "pf_phlrhz", schema: "dbo", dataType: "int", isPrimaryKey: true },
+            { name: "owner_id", table: "pf_phlrhz", schema: "dbo", dataType: "int" },
+          ],
+        ],
+        [
+          "dbo.v_pf_phlrmx",
+          [
+            { name: "BillNo", table: "v_pf_phlrmx", schema: "dbo", dataType: "varchar(50)" },
+            { name: "HzID", table: "v_pf_phlrmx", schema: "dbo", dataType: "int" },
+            { name: "MismatchCol", table: "v_pf_phlrmx", schema: "dbo", dataType: "int" },
+            { name: "Qty", table: "v_pf_phlrmx", schema: "dbo", dataType: "decimal(18,2)" },
+          ],
+        ],
+      ]),
+    });
+
+    const billNoPairIndex = items.findIndex((item) => item.label === "a.BillNo = b.BillNo");
+    const idColumnIndex = items.findIndex((item) => item.type === "column" && item.label === "a.id");
+    const ownerIdColumnIndex = items.findIndex((item) => item.type === "column" && item.label === "a.owner_id");
+    const addressColumnIndex = items.findIndex((item) => item.type === "column" && item.label === "a.Address");
+    const firstColumnIndex = items.findIndex((item) => item.type === "column");
+    expect(billNoPairIndex).toBeGreaterThanOrEqual(0);
+    expect(idColumnIndex).toBeGreaterThan(billNoPairIndex);
+    expect(ownerIdColumnIndex).toBeGreaterThan(billNoPairIndex);
+    expect(ownerIdColumnIndex).toBeLessThan(addressColumnIndex);
+    expect(firstColumnIndex).toBeGreaterThan(billNoPairIndex);
+    expect(items.some((item) => item.label === "a.MismatchCol = b.MismatchCol")).toBe(false);
+  });
+  it("keeps non-key shared columns behind foreign keys and out of pre-ON suggestions (#18607)", () => {
+    const columnsByTable = new Map([
+      [
+        "dbo.pf_phlrhz",
+        [
+          { name: "Address", table: "pf_phlrhz", schema: "dbo", dataType: "varchar(500)" },
+          { name: "BillNo", table: "pf_phlrhz", schema: "dbo", dataType: "varchar(50)" },
+          { name: "HzID", table: "pf_phlrhz", schema: "dbo", dataType: "int", isPrimaryKey: true },
+        ],
+      ],
+      [
+        "dbo.v_pf_phlrmx",
+        [
+          { name: "BillNo", table: "v_pf_phlrmx", schema: "dbo", dataType: "varchar(50)" },
+          { name: "HzID", table: "v_pf_phlrmx", schema: "dbo", dataType: "int" },
+        ],
+      ],
+    ]);
+    const foreignKeysByTable = new Map([["dbo.v_pf_phlrmx", [{ column: "HzID", ref_table: "pf_phlrhz", ref_column: "HzID", ref_schema: "dbo", constraint_name: "fk_hz" }]]]);
+    const opts = { databaseType: "sqlserver", syntaxDialect: "sqlserver", semanticCompletionEnabled: true } as const;
+    const providerBase = {
+      databaseType: "sqlserver" as const,
+      dialect: "sqlserver" as const,
+      currentSchema: "dbo",
+      autoAliasTables: false,
+      qualifyColumnCompletions: true,
+      tables: [
+        { name: "pf_phlrhz", schema: "dbo", type: "table" },
+        { name: "v_pf_phlrmx", schema: "dbo", type: "view" },
+      ],
+      columnsByTable,
+      foreignKeysByTable,
+    };
+
+    const afterOnSql = "SELECT TOP 100 *\nFROM pf_phlrhz a\nJOIN v_pf_phlrmx b ON ";
+    const afterOnCtx = new SqlCompletionAnalysisEngine().analyze({ sql: afterOnSql, cursor: afterOnSql.length, ...opts }).completionContext;
+    const afterOnItems = buildSqlCompletionItemsFromContext(afterOnCtx, providerBase);
+    const fkIndex = afterOnItems.findIndex((item) => item.label === "b.HzID = a.HzID");
+    const sharedIndex = afterOnItems.findIndex((item) => item.label === "a.BillNo = b.BillNo");
+    const firstColumnIndex = afterOnItems.findIndex((item) => item.type === "column");
+    expect(fkIndex).toBe(0);
+    expect(sharedIndex).toBeGreaterThan(fkIndex);
+    expect(firstColumnIndex).toBeGreaterThan(sharedIndex);
+    expect(afterOnItems.some((item) => item.label === "a.HzID = b.HzID")).toBe(false);
+
+    const beforeOnSql = "SELECT TOP 100 *\nFROM pf_phlrhz a\nJOIN v_pf_phlrmx b ON";
+    const beforeOnCtx = new SqlCompletionAnalysisEngine().analyze({ sql: beforeOnSql, cursor: beforeOnSql.length, ...opts }).completionContext;
+    const beforeOnItems = buildSqlCompletionItemsFromContext(beforeOnCtx, providerBase);
+    expect(beforeOnItems.some((item) => item.label.includes("BillNo"))).toBe(false);
+    expect(beforeOnItems.some((item) => item.label.includes("b.HzID = a.HzID"))).toBe(true);
+  });
 });
 
 describe("UPDATE with the previous SELECT filter", () => {

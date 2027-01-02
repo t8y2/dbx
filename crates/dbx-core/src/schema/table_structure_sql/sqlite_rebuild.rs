@@ -2063,6 +2063,7 @@ mod tests {
                 key_is_expression: Vec::new(),
                 column_opclasses: vec![],
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             }),
             oracle_original_missing: false,
             key_directions: None,

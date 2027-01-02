@@ -1,8 +1,10 @@
 import { Map as MapIcon } from "@lucide/vue";
 import { registerPreviewAction, type PreviewActionContext } from "@/lib/dataGrid/resultPreviewRegistry";
-import { wktToGeoJson, type GeoJsonGeometry } from "@/lib/dataGrid/geometryPreview";
+import { geometryColumnIndices, wktToGeoJson, type GeoJsonGeometry } from "@/lib/dataGrid/geometryPreview";
 import LayerPreviewDialog from "@/components/grid/LayerPreviewDialog.vue";
 import type { QueryResult } from "@/types/database";
+
+export { geometryColumnIndices };
 
 export interface GeometryMapFeature {
   type: "Feature";
@@ -75,7 +77,7 @@ export function buildGeometryMapFeatureCollection(ctx: PreviewActionContext): Ge
       seen.add(geometryKey);
       const geometry = wktToGeoJson(wkt);
       if (!geometry) continue;
-      if (detectedSrid == null && srid != null) detectedSrid = srid;
+      if (detectedSrid == null && srid != null && srid > 0) detectedSrid = srid;
 
       const properties: Record<string, unknown> = {
         _column: ctx.result.columns[colIdx],
@@ -92,32 +94,4 @@ export function buildGeometryMapFeatureCollection(ctx: PreviewActionContext): Ge
   }
 
   return features.length > 0 ? { type: "FeatureCollection", features, detectedSrid } : null;
-}
-
-export function geometryColumnIndices(columnTypes: readonly string[] | undefined, spatialColumns?: readonly { column_index: number }[]): number[] {
-  const indices = new Set<number>();
-  if (columnTypes && columnTypes.length > 0) {
-    for (let i = 0; i < columnTypes.length; i++) {
-      if (isGeometryTypeName(columnTypes[i])) indices.add(i);
-    }
-  }
-  // Drivers such as YashanDB report vendor type names but still send spatial
-  // metadata, so both sources contribute instead of one masking the other.
-  for (const entry of spatialColumns ?? []) {
-    if (typeof entry.column_index === "number" && entry.column_index >= 0) {
-      indices.add(entry.column_index);
-    }
-  }
-  return [...indices].sort((a, b) => a - b);
-}
-
-/** Recognize `geometry`, `geography`, and YashanDB's `[MDSYS.]ST_GEOMETRY`. */
-function isGeometryTypeName(columnType: string | undefined): boolean {
-  const base = (columnType ?? "")
-    .trim()
-    .toLowerCase()
-    .split(/[(:\s]/)[0]
-    .split(".")
-    .pop();
-  return base === "geometry" || base === "geography" || base === "st_geometry";
 }

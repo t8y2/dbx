@@ -9,6 +9,7 @@ import { BackendErrorException } from "@/lib/backend/errorUtils";
 import type { ColumnGenerateConfig, TableGenerateConfig } from "@/lib/dataGrid/dataGenerate";
 import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, formatGeneratedValue, generateTableData, nextIntegerSequenceStart, supportsGeneratedMultiRowValues, UniqueValueGenerationError } from "@/lib/dataGrid/dataGenerate";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
+import { isComputedOrGeneratedColumnInfo } from "@/lib/table/tableEditing";
 import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGeneratePartitionError, type MysqlGeneratePartition } from "@/lib/dataGrid/mysqlGeneratePartitions";
 import { loadSqlServerGenerateColumns } from "@/lib/dataGrid/sqlServerGenerateColumns";
 import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
@@ -189,7 +190,7 @@ async function toggleSchema(schema: string) {
 }
 
 function canGenerateColumn(column: ColumnInfo): boolean {
-  return dbType.value !== "sqlserver" || isSqlServerInsertableColumn(column);
+  return dbType.value === "sqlserver" ? isSqlServerInsertableColumn(column) : !isComputedOrGeneratedColumnInfo(column);
 }
 
 async function readTableColumns(schema: string, table: string) {

@@ -97,9 +97,11 @@ pub(super) async fn build_structure_preview(
 
     let pg_compat_transfer = is_postgres_compat_transfer(source_db_type, target_db_type);
     let source_quote =
-        opengauss_pool_identifier_quote(state, &request.source_connection_id, source_pool_key, source_db_type).await?;
+        transfer_pool_identifier_quote(state, &request.source_connection_id, source_pool_key, source_db_type, None)
+            .await?;
     let target_quote =
-        opengauss_pool_identifier_quote(state, &request.target_connection_id, target_pool_key, target_db_type).await?;
+        transfer_pool_identifier_quote(state, &request.target_connection_id, target_pool_key, target_db_type, None)
+            .await?;
     let index_if_not_exists = pg_compat_transfer && target_supports_if_not_exists_ddl(state, target_pool_key).await;
     let pg_capabilities = if pg_compat_transfer {
         postgres_transfer_catalog_capabilities(state, source_pool_key).await?
@@ -494,7 +496,7 @@ async fn plan_table_structure(
     let columns = source_transfer_columns(state, request, table, source_pool_key).await?;
     let table_comment = match cached_comment {
         Some(comment) => comment.clone(),
-        None => source_table_comment(state, request, table, source_db_type).await,
+        None => source_table_comment(state, request, table, source_db_type, source_pool_key).await,
     };
 
     // Planned here, created by the execution pass.
@@ -676,43 +678,6 @@ async fn source_transfer_columns(
     Ok(columns)
 }
 
-/// Source table comment, via the same fallback chain the create pass uses. A metadata read
-/// failure only drops the comment, exactly like execution.
-async fn source_table_comment(
-    state: &Arc<AppState>,
-    request: &TransferRequest,
-    table: &str,
-    source_db_type: &DatabaseType,
-) -> Option<String> {
-    if *source_db_type == DatabaseType::Postgres {
-        get_transfer_table_comment_isolated(
-            state.clone(),
-            request.source_connection_id.clone(),
-            request.source_database.clone(),
-            request.source_schema.clone(),
-            table.to_string(),
-        )
-        .await
-        .unwrap_or_default()
-    } else {
-        list_transfer_tables_isolated(
-            state.clone(),
-            request.source_connection_id.clone(),
-            request.source_database.clone(),
-            request.source_schema.clone(),
-            request.source_catalog.clone(),
-            *source_db_type,
-            table.to_string(),
-            1,
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .next()
-        .and_then(|info| info.comment)
-    }
-}
-
 /// Table creation order plus the foreign key metadata behind the deferred MySQL alters, using
 /// the same helper (and the same external-catalog skip) the transfer pass uses.
 async fn sorted_source_tables_with_foreign_keys(
@@ -860,6 +825,7 @@ mod tests {
             column_opclasses: vec![Some("text_pattern_ops".into())],
             key_options: vec![1],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let index_sql = generate_postgres_index_ddl(std::slice::from_ref(&index), "orders", "public", true);
         let index_operations = postgres_index_operations(std::slice::from_ref(&index), "orders", "orders");

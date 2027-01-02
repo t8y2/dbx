@@ -156,7 +156,7 @@ impl CompressedSession {
         let seconds = self.timeout.map_or(0, |timeout| timeout.as_secs());
         await_stream_with_progress_timeout(
             async {
-                mysql::execute_query_on_conn_with_limits_progress(
+                mysql::execute_query_on_conn_with_limits_progress_with_data_charset(
                     &mut self.conn,
                     sql,
                     false,
@@ -166,6 +166,8 @@ impl CompressedSession {
                     Default::default(),
                     None,
                     Some(&clock),
+                    // `connect` refuses a pool with a charset of its own.
+                    mysql::MySqlTextReading::exact(None),
                 )
                 .await
                 .map(|result| result.result)

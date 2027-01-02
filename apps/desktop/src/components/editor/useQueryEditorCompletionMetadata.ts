@@ -7,7 +7,7 @@ import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
 import type { SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
 import { createSqlCompletionAnalysisWorker } from "@/lib/sql/sqlCompletionAnalysisWorker";
-import { usesOracleSessionCompletionColumns as shouldUseOracleSessionCompletionColumns } from "@/lib/sql/oracleCompletionSession";
+import { isOracleCompletionDatabase, usesOracleSessionCompletionColumns as shouldUseOracleSessionCompletionColumns } from "@/lib/sql/oracleCompletionSession";
 import { mergeSqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
 import { isDorisFamilyCatalogCapable, isSchemaAware, isSingleDatabase, normalizeDorisExternalCatalogName, supportsDatabaseSchemaQualifier } from "@/lib/database/databaseFeatureSupport";
@@ -700,7 +700,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   function mergeCompletionTables(existing: SqlCompletionTable[], incoming: SqlCompletionTable[]): SqlCompletionTable[] {
     const merged = [...existing];
-    const identity = (table: SqlCompletionTable) => completionTableIdentity(table, props.databaseType === "postgres", true);
+    const exactNames = props.databaseType === "postgres" || isOracleCompletionDatabase(props.databaseType);
+    const identity = (table: SqlCompletionTable) => completionTableIdentity(table, exactNames, true);
     const indexes = new Map(existing.map((table, index) => [identity(table), index]));
     for (const table of incoming) {
       const key = identity(table);
@@ -751,14 +752,17 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       void connectionStore.refreshCompletionSchemas(connectionId, database).catch(() => {});
       const persistedPromise = typeof connectionStore.loadPersistedCompletionTables === "function" ? connectionStore.loadPersistedCompletionTables(connectionId, database, schema, catalog).catch(() => null) : Promise.resolve(null);
       const tablesPromise = connectionStore.listCompletionTables(connectionId, database, "", COMPLETION_TABLE_PREFETCH_LIMIT, database ? schema : undefined, false, schema, catalog, { activateConnection: false }).catch(() => [] as SqlCompletionTable[]);
-      const persisted = await persistedPromise;
-      if (!live()) return;
-      if (persisted?.tables.length) {
-        const scopedTables = persisted.tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
-        owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);
-      }
+      // A slow local snapshot must not hold back fresh names from the server.
+      // A snapshot arriving after successful prefetch must not overwrite them.
+      const hydrate = persistedPromise
+        .then((persisted) => {
+          if (!live() || owner.warmed || !persisted?.tables.length) return;
+          const scopedTables = persisted.tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
+          owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);
+        })
+        .catch(() => {});
       const tables = await tablesPromise;
-      if (!live() || !tables.length) return;
+      if (!live() || !tables.length) return hydrate;
       owner.warmed = true;
       const scopedTables = tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
       owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);

@@ -370,13 +370,13 @@ pub async fn load_max_retries(State(state): State<Arc<WebState>>) -> Result<Json
     state.app.storage.load_max_retries().await.map(Json).map_err(AppError::from)
 }
 
+#[cfg(test)]
 fn sql_file_upload_max_bytes_from_mb(max_mb: u32) -> u64 {
     u64::from(max_mb).saturating_mul(1024 * 1024)
 }
 
 pub async fn load_sql_file_upload_max_bytes(State(state): State<Arc<WebState>>) -> Result<Json<u64>, AppError> {
-    let max_mb = state.app.storage.load_sql_file_upload_max_mb().await.map_err(AppError::from)?;
-    Ok(Json(sql_file_upload_max_bytes_from_mb(max_mb)))
+    Ok(Json(super::sql_file::sql_file_upload_limit_bytes(&state).await))
 }
 
 #[derive(Deserialize)]

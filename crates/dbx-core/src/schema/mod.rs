@@ -1557,10 +1557,9 @@ async fn get_table_comment_core_with_pool_key(
                     .await?;
                 return single_table_comment_from_query_result(result);
             }
-            if db_config
-                .as_ref()
-                .is_some_and(|config| matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb))
-            {
+            if db_config.as_ref().is_some_and(|config| {
+                matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb | DatabaseType::Dameng)
+            }) {
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;
                 return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;
@@ -3979,6 +3978,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let mut filtered = index("uq_active_code", &["active_code"], true, false);
         filtered.filter = Some("active = true".to_string());
@@ -5220,7 +5220,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);"
         );
     }
@@ -5251,8 +5251,10 @@ done
             messages: Vec::new(),
         };
 
+        let exact = format!("{};", result.rows[0][1].as_str().unwrap());
+        assert_eq!(mysql_external_driver_ddl_from_query_result(result.clone(), "Create Table", false).unwrap(), exact);
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `orders` (`id` bigint COMMENT '订单ID');"
         );
     }
@@ -5281,7 +5283,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);\n"
         );
     }
@@ -5314,7 +5316,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;"
         );
     }
@@ -5346,7 +5348,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;\n"
         );
     }
@@ -13056,6 +13058,12 @@ pub async fn get_table_owner_core(
     .await
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CitusDdl {
+    Skip,
+    HashOnly,
+}
+
 /// Whether to widen or normalize a single-table DDL fetch for its caller.
 ///
 /// Database export and table transfer render one relation at a time because
@@ -13067,42 +13075,55 @@ pub async fn get_table_owner_core(
 /// user may have no quota on (#11939).
 #[derive(Clone, Copy)]
 struct TableDdlOptions {
+    citus: CitusDdl,
     include_postgres_access: bool,
     include_partitions: bool,
     portable_oracle: bool,
     include_sqlserver_temporal: bool,
+    /// Repair MySQL comments that look wrongly encoded. Only for what is shown.
+    repair_comments: bool,
 }
 
 impl TableDdlOptions {
     const SINGLE_RELATION: Self = Self {
+        citus: CitusDdl::HashOnly,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
+        repair_comments: true,
     };
     const RELATION_EXPORT: Self = Self {
+        citus: CitusDdl::Skip,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const TRANSFER: Self = Self {
+        citus: CitusDdl::Skip,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const EXPORT: Self = Self {
+        citus: CitusDdl::HashOnly,
         include_postgres_access: false,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const DISPLAY: Self = Self {
+        citus: CitusDdl::HashOnly,
         include_postgres_access: true,
         include_partitions: true,
         portable_oracle: false,
         include_sqlserver_temporal: true,
+        repair_comments: true,
     };
 }
 
@@ -13181,6 +13202,7 @@ pub(crate) async fn get_table_transfer_ddl_for_session(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     state: &AppState,
     connection_id: &str,
@@ -13189,37 +13211,47 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     table: &str,
     client_session_id: Option<&str>,
     separately_exported_or_excluded_tables: Option<&[String]>,
+    citus_distribution: Option<&db::postgres::CitusDistribution>,
 ) -> Result<String, String> {
-    if let Some(tables) = separately_exported_or_excluded_tables {
-        if let Some(ddl) = get_postgres_selected_partition_ddl(
+    let partition_ddl = if let Some(tables) = separately_exported_or_excluded_tables {
+        get_postgres_selected_partition_ddl(
             state,
             connection_id,
             database,
             schema,
             table,
             tables,
-            client_session_id,
+            SelectedPartitionDdl::Export(client_session_id),
         )
         .await?
-        {
-            return Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema));
+    } else {
+        None
+    };
+    let ddl = match partition_ddl {
+        Some(ddl) => ddl,
+        None => {
+            get_table_ddl_core_with_options(
+                state,
+                connection_id,
+                database,
+                schema,
+                table,
+                None,
+                TableDdlOptions::RELATION_EXPORT,
+                client_session_id,
+            )
+            .await?
         }
-    }
-    let ddl = get_table_ddl_core_with_options(
-        state,
-        connection_id,
-        database,
-        schema,
-        table,
-        None,
-        TableDdlOptions::RELATION_EXPORT,
-        client_session_id,
-    )
-    .await?;
+    };
     // Whole-database exports and scheduled backups rely on the table DDL to
     // recreate `created_by_table` sequences, so they need the same serial
     // rewrite as the single-table export (#13058).
-    Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema))
+    let ddl = rewrite_postgres_standard_serial_defaults(&ddl, schema);
+    // Restore distributed and reference tables before database export applies deferred foreign keys.
+    Ok(match citus_distribution {
+        Some(distribution) => append_citus_distribution_ddl(ddl, schema, table, distribution),
+        None => ddl,
+    })
 }
 
 pub async fn get_table_display_ddl_core(
@@ -13308,6 +13340,7 @@ async fn get_table_ddl_core_with_options(
                     schema,
                     table,
                     &ddl,
+                    database_type,
                     client_session_id,
                     pool_key.as_deref(),
                 )
@@ -13451,6 +13484,7 @@ async fn get_table_ddl_core_with_options(
                 schema,
                 table,
                 &ddl,
+                db_config.as_ref().map(|config| config.db_type),
                 client_session_id,
                 pool_key.as_deref(),
             )
@@ -13607,7 +13641,15 @@ async fn get_table_ddl_once(
             {
                 let config = config.clone();
                 let session = session.clone();
-                let result = external_driver_mysql_ddl(session.clone(), config.as_ref(), database, schema, table).await;
+                let result = external_driver_mysql_ddl(
+                    session.clone(),
+                    config.as_ref(),
+                    database,
+                    schema,
+                    table,
+                    options.repair_comments,
+                )
+                .await;
                 if result.is_err() && config.db_type == DatabaseType::Jdbc {
                     return external_driver_jdbc_ddl(session, config.as_ref(), database, schema, table).await;
                 }
@@ -13706,7 +13748,14 @@ async fn get_table_ddl_once(
     let pool = clone_metadata_pool(state, &pool_key).await.ok_or("Pool not found")?;
 
     match &pool {
-        PoolKind::Mysql(p, _) => mysql_ddl(p, mysql_table_metadata_catalog(database, schema), table).await,
+        PoolKind::Mysql(p, _) => {
+            let catalog = mysql_table_metadata_catalog(database, schema);
+            if options.repair_comments {
+                mysql_ddl(p, catalog, table).await
+            } else {
+                mysql_exact_ddl(p, catalog, table).await
+            }
+        }
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
             match opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
@@ -13750,8 +13799,8 @@ async fn get_table_ddl_once(
             {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
                     .await
-            } else if options.include_postgres_access && db_config.as_ref().is_some_and(is_native_postgres_config) {
-                pg_display_ddl(p, schema, table).await
+            } else if db_config.as_ref().is_some_and(is_native_postgres_config) {
+                pg_native_ddl(p, schema, table, options).await
             } else {
                 pg_ddl_for_options(p, schema, table, options.include_partitions).await
             };
@@ -14326,6 +14375,7 @@ async fn external_driver_gaussdb_m_indexes(
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             // Start new index
@@ -14402,6 +14452,7 @@ async fn external_driver_gaussdb_m_indexes(
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 
@@ -14456,6 +14507,7 @@ fn mysql_external_driver_ddl_sql(database: &str, schema: &str, table: &str) -> S
 fn mysql_external_driver_ddl_from_query_result(
     result: db::QueryResult,
     named_ddl_column: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let row = result.rows.first().ok_or_else(|| "DDL not found".to_string())?;
     let named_index = result.columns.iter().position(|column| column.trim().eq_ignore_ascii_case(named_ddl_column));
@@ -14465,7 +14517,7 @@ fn mysql_external_driver_ddl_from_query_result(
         .filter_map(|index| query_result_cell_string(row, index))
         .find(|value| !value.trim().is_empty())
         .ok_or_else(|| "Failed to read DDL".to_string())?;
-    if named_ddl_column.eq_ignore_ascii_case("Create Table") {
+    if repair_comments && named_ddl_column.eq_ignore_ascii_case("Create Table") {
         Ok(normalize_mysql_display_ddl(ddl))
     } else {
         Ok(ensure_display_ddl_terminated(ddl))
@@ -15987,7 +16039,7 @@ async fn get_object_source_once(
                         agent_metadata_timeout(Some(config.as_ref())),
                     )
                     .await?;
-                let source = mysql_external_driver_ddl_from_query_result(result, "Create View")?;
+                let source = mysql_external_driver_ddl_from_query_result(result, "Create View", true)?;
                 return Ok(db::ObjectSource {
                     name: name.to_string(),
                     object_type,
@@ -16464,6 +16516,18 @@ fn append_oracle_comments_to_ddl(
     table_comment: Option<&str>,
     columns: &[db::ColumnInfo],
 ) -> String {
+    append_oracle_style_comments_to_ddl(ddl, "TABLE", schema, table, table_comment, columns)
+}
+
+/// `comment_target` is `TABLE`, or `VIEW` for a Dameng view. Oracle comments on both as `TABLE`.
+fn append_oracle_style_comments_to_ddl(
+    ddl: &str,
+    comment_target: &str,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
     let mut result = crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     if result.trim().is_empty() {
         return result;
@@ -16476,9 +16540,9 @@ fn append_oracle_comments_to_ddl(
         format!("{}.{}", oracle_ident(schema), oracle_ident(table))
     };
 
-    if !existing_ddl_upper.contains("COMMENT ON TABLE") {
+    if !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}")) {
         if let Some(comment) = table_comment.map(str::trim).filter(|comment| !comment.is_empty()) {
-            result.push_str(&format!("\nCOMMENT ON TABLE {table_ref} IS {};", sql_string(comment)));
+            result.push_str(&format!("\nCOMMENT ON {comment_target} {table_ref} IS {};", sql_string(comment)));
         }
     }
     if !existing_ddl_upper.contains("COMMENT ON COLUMN") {
@@ -16563,6 +16627,14 @@ fn should_append_oracle_style_comment_ddl(config: Option<&ConnectionConfig>) -> 
     })
 }
 
+fn oracle_style_comment_target(database_type: Option<DatabaseType>, ddl: &str) -> &'static str {
+    if database_type == Some(DatabaseType::Dameng) && crate::object_source_sql::oracle_style_ddl_creates_view(ddl) {
+        "VIEW"
+    } else {
+        "TABLE"
+    }
+}
+
 /// Enrich display DDL with dictionary comments for Oracle-family engines.
 /// Failures are logged and the original DDL is returned unchanged.
 async fn enrich_ddl_with_oracle_style_comments(
@@ -16572,15 +16644,17 @@ async fn enrich_ddl_with_oracle_style_comments(
     schema: &str,
     table: &str,
     ddl: &str,
+    database_type: Option<DatabaseType>,
     client_session_id: Option<&str>,
     existing_pool_key: Option<&str>,
 ) -> String {
     if ddl.trim().is_empty() {
         return String::new();
     }
+    let comment_target = oracle_style_comment_target(database_type, ddl);
     let existing_ddl_upper = ddl.to_ascii_uppercase();
     let needs_column_comments = !existing_ddl_upper.contains("COMMENT ON COLUMN");
-    let needs_table_comment = !existing_ddl_upper.contains("COMMENT ON TABLE");
+    let needs_table_comment = !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}"));
     if !needs_column_comments && !needs_table_comment {
         return crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     }
@@ -16650,7 +16724,7 @@ async fn enrich_ddl_with_oracle_style_comments(
         }
     };
 
-    append_oracle_comments_to_ddl(ddl, schema, table, table_comment.as_deref(), &columns)
+    append_oracle_style_comments_to_ddl(ddl, comment_target, schema, table, table_comment.as_deref(), &columns)
 }
 
 async fn external_driver_oracle_table_comment(
@@ -17922,6 +17996,21 @@ mod object_source_tests {
     }
 
     #[test]
+    fn dameng_view_ddl_comments_on_the_view() {
+        let ddl = append_oracle_style_comments_to_ddl(
+            "CREATE VIEW \"APP\".\"ACTIVE\" AS SELECT 1 AS ID;",
+            "VIEW",
+            "APP",
+            "ACTIVE",
+            Some("Active orders"),
+            &[],
+        );
+        assert!(ddl.ends_with("\nCOMMENT ON VIEW \"APP\".\"ACTIVE\" IS 'Active orders';"), "{ddl}");
+        let again = append_oracle_style_comments_to_ddl(&ddl, "VIEW", "APP", "ACTIVE", Some("Active orders"), &[]);
+        assert_eq!(again, ddl);
+    }
+
+    #[test]
     fn appends_oracle_comments_to_view_ddl() {
         let column = db::ColumnInfo {
             name: "STATUS".to_string(),
@@ -17983,11 +18072,22 @@ mod object_source_tests {
                     assert_eq!(ddl, expected_base, "{database_type:?}: {source}");
                     for table_comment in [None, Some("View's comment")] {
                         for columns in [&[][..], std::slice::from_ref(&column)] {
-                            let enriched =
-                                append_oracle_comments_to_ddl(&ddl, "HR", "ACTIVE_ORDERS", table_comment, columns);
+                            let comment_target = oracle_style_comment_target(Some(database_type), &ddl);
+                            let enriched = append_oracle_style_comments_to_ddl(
+                                &ddl,
+                                comment_target,
+                                "HR",
+                                "ACTIVE_ORDERS",
+                                table_comment,
+                                columns,
+                            );
                             let mut expected = expected_base.clone();
                             if table_comment.is_some() {
-                                expected.push_str("\nCOMMENT ON TABLE \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';");
+                                let expected_target =
+                                    if database_type == DatabaseType::Dameng { "VIEW" } else { "TABLE" };
+                                expected.push_str(&format!(
+                                    "\nCOMMENT ON {expected_target} \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';"
+                                ));
                             }
                             if !columns.is_empty() {
                                 expected.push_str(
@@ -18119,7 +18219,9 @@ mod ddl_tests {
         include_partitions: bool,
         portable_oracle: bool,
         include_postgres_access: bool,
+        citus: CitusDdl,
     ) {
+        assert_eq!(options.citus, citus);
         assert_eq!(options.include_partitions, include_partitions);
         assert_eq!(options.portable_oracle, portable_oracle);
         assert_eq!(options.include_postgres_access, include_postgres_access);
@@ -18144,15 +18246,43 @@ mod ddl_tests {
 
     #[test]
     fn table_structure_export_includes_partition_tree() {
-        assert_table_ddl_options(TableDdlOptions::EXPORT, true, true, false);
-        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false);
-        assert_table_ddl_options(TableDdlOptions::DISPLAY, true, false, true);
+        assert_table_ddl_options(TableDdlOptions::SINGLE_RELATION, false, false, false, CitusDdl::HashOnly);
+        assert_table_ddl_options(TableDdlOptions::EXPORT, true, true, false, CitusDdl::HashOnly);
+        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false, CitusDdl::Skip);
+        assert_table_ddl_options(TableDdlOptions::DISPLAY, true, false, true, CitusDdl::HashOnly);
     }
 
     #[test]
     fn table_transfer_requests_portable_oracle_ddl_for_one_relation() {
         // Reused Oracle DDL must not carry source tablespaces into the target (#11939).
-        assert_table_ddl_options(TableDdlOptions::TRANSFER, false, true, false);
+        assert_table_ddl_options(TableDdlOptions::TRANSFER, false, true, false, CitusDdl::Skip);
+    }
+
+    #[test]
+    fn postgres_citus_ddl_quotes_the_regclass_and_raw_column_separately() {
+        let ddl = append_citus_distribution_ddl(
+            "CREATE TABLE t ();\n".into(),
+            "A'B",
+            "Order\"Items",
+            &db::postgres::CitusDistribution::Hash(" Key'\\x ".into()),
+        );
+        assert_eq!(
+            ddl,
+            r#"CREATE TABLE t ();
+
+SELECT pg_catalog.create_distributed_table('"A''B"."Order""Items"', E' Key''\\x ');"#
+        );
+    }
+
+    #[test]
+    fn postgres_citus_reference_ddl_uses_only_the_quoted_relation() {
+        let ddl = append_citus_distribution_ddl(
+            "CREATE TABLE t ();".into(),
+            "A'B",
+            "Region\"Names",
+            &db::postgres::CitusDistribution::Reference,
+        );
+        assert!(ddl.ends_with(r#"SELECT pg_catalog.create_reference_table('"A''B"."Region""Names"');"#));
     }
 
     #[test]
@@ -18307,6 +18437,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18325,6 +18456,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18343,6 +18475,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
         ];
         let constraints = vec![
@@ -18571,6 +18704,7 @@ mod ddl_tests {
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18601,6 +18735,7 @@ mod ddl_tests {
             column_opclasses: vec![None, None],
             key_options: vec![0, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18629,6 +18764,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -18893,6 +19029,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -18948,6 +19085,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }];
         let constraints = vec![db::ConstraintInfo {
             name: "events_2026_code_key".to_string(),
@@ -19017,6 +19155,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -19623,6 +19762,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19653,6 +19793,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19685,6 +19826,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "orders", &columns, &[primary], &[], None);
@@ -20076,6 +20218,14 @@ COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
         );
     }
 
+    async fn mysql_ddl_with_executor(
+        executor: &mut impl MysqlDdlQueryExecutor,
+        database: &str,
+        table: &str,
+    ) -> Result<String, String> {
+        mysql_exact_ddl_with_executor(executor, database, table).await.map(normalize_mysql_display_ddl)
+    }
+
     #[tokio::test]
     async fn mysql_ddl_uses_one_qualified_query_on_success() {
         let mut executor = FakeMysqlDdlExecutor {
@@ -20382,14 +20532,15 @@ impl MysqlDdlQueryExecutor for MysqlDdlConnection<'_> {
     }
 }
 
-async fn mysql_ddl_with_executor(
+/// The definition as the server returns it.
+async fn mysql_exact_ddl_with_executor(
     executor: &mut impl MysqlDdlQueryExecutor,
     database: &str,
     table: &str,
 ) -> Result<String, String> {
     let sql = format!("SHOW CREATE TABLE {}", mysql_qualified_name(database, table));
     let qualified_error = match executor.execute(&sql).await {
-        Ok(ddl) => return Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => return Ok(ensure_display_ddl_terminated(ddl)),
         Err(error) => error,
     };
     if qualified_error.is_materialized_view_ddl_refusal() {
@@ -20416,7 +20567,7 @@ async fn mysql_ddl_with_executor(
         executor.execute_isolated(database, &fallback_sql).await
     };
     match retry {
-        Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => Ok(ensure_display_ddl_terminated(ddl)),
         Err(_) => Err(qualified_error.to_string()),
     }
 }
@@ -20435,19 +20586,23 @@ async fn mysql_materialized_view_ddl(
 ) -> Result<String, String> {
     let sql = format!("SHOW CREATE MATERIALIZED VIEW {qualified_name}");
     match executor.execute(&sql).await {
-        Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => Ok(ensure_display_ddl_terminated(ddl)),
         Err(_) => Err(original_error.to_string()),
     }
 }
 
 pub async fn mysql_ddl(pool: &db::mysql::MySqlPool, database: &str, table: &str) -> Result<String, String> {
+    mysql_exact_ddl(pool, database, table).await.map(normalize_mysql_display_ddl)
+}
+
+async fn mysql_exact_ddl(pool: &db::mysql::MySqlPool, database: &str, table: &str) -> Result<String, String> {
     // Use the health-checked getter so a stale pooled connection (server closed
     // it after an idle timeout, NAT/firewall dropped the TCP state, etc.) is
     // detected and replaced before issuing the query. Without this, the first
     // DDL request after a period of inactivity could surface a low-level
     // connection error that a manual refresh would have masked.
     let mut conn = db::mysql::get_conn_with_health_check(pool).await?;
-    mysql_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn }, database, table).await
+    mysql_exact_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn }, database, table).await
 }
 
 async fn external_driver_mysql_ddl(
@@ -20456,6 +20611,7 @@ async fn external_driver_mysql_ddl(
     database: &str,
     schema: &str,
     table: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let result: db::QueryResult = session
         .invoke_with_timeout(
@@ -20470,7 +20626,7 @@ async fn external_driver_mysql_ddl(
             agent_metadata_timeout(Some(config)),
         )
         .await?;
-    mysql_external_driver_ddl_from_query_result(result, "Create Table")
+    mysql_external_driver_ddl_from_query_result(result, "Create Table", repair_comments)
 }
 
 async fn external_driver_oracle_ddl(
@@ -20808,6 +20964,11 @@ pub async fn pg_ddl_with_partitions(
     render_fetched_postgres_partition_tree_ddl(pool, schema, table, tree).await
 }
 
+pub(crate) enum SelectedPartitionDdl<'a> {
+    Export(Option<&'a str>),
+    Transfer,
+}
+
 /// A selected parent already supplies the rows of its partitions. Include their
 /// definitions together when the caller is not handling any of them separately.
 pub(crate) async fn get_postgres_selected_partition_ddl(
@@ -20817,8 +20978,12 @@ pub(crate) async fn get_postgres_selected_partition_ddl(
     schema: &str,
     table: &str,
     separately_handled_tables: &[String],
-    client_session_id: Option<&str>,
+    purpose: SelectedPartitionDdl<'_>,
 ) -> Result<Option<String>, String> {
+    let client_session_id = match purpose {
+        SelectedPartitionDdl::Export(session) => session,
+        SelectedPartitionDdl::Transfer => None,
+    };
     if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
         return Ok(None);
     }
@@ -20998,9 +21163,67 @@ fn render_postgres_partition_tree_node(
     }
 }
 
-async fn pg_display_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
-    let (ddl, access) =
-        tokio::join!(pg_ddl_with_partitions(pool, schema, table), db::postgres::get_table_access(pool, schema, table));
+fn append_citus_distribution_ddl(
+    mut ddl: String,
+    schema: &str,
+    table: &str,
+    distribution: &db::postgres::CitusDistribution,
+) -> String {
+    use db::postgres::CitusDistribution;
+    use dbx_sql::value_literals::quote_postgres_string_literal;
+
+    let relation = quote_postgres_string_literal(&format!("{}.{}", pg_ident(schema), pg_ident(table)));
+    ddl.truncate(ddl.trim_end().len());
+    match distribution {
+        CitusDistribution::Hash(column) => ddl.push_str(&format!(
+            "\n\nSELECT pg_catalog.create_distributed_table({relation}, {});",
+            quote_postgres_string_literal(column),
+        )),
+        CitusDistribution::Reference => {
+            ddl.push_str(&format!("\n\nSELECT pg_catalog.create_reference_table({relation});"))
+        }
+    }
+    ddl
+}
+
+async fn enrich_citus_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    ddl: String,
+    mode: CitusDdl,
+) -> String {
+    if mode == CitusDdl::Skip {
+        return ddl;
+    }
+    let schema = if schema.is_empty() { "public" } else { schema };
+    match db::postgres::get_citus_distribution(pool, schema, table).await {
+        Ok(Some(distribution @ db::postgres::CitusDistribution::Hash(_))) => {
+            append_citus_distribution_ddl(ddl, schema, table, &distribution)
+        }
+        Ok(Some(db::postgres::CitusDistribution::Reference) | None) => ddl,
+        Err(error) => {
+            log::debug!("[schema][postgres:citus-ddl-fallback] schema={schema} table={table} error={error}");
+            ddl
+        }
+    }
+}
+
+async fn pg_native_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    options: TableDdlOptions,
+) -> Result<String, String> {
+    let ddl = async {
+        let ddl = pg_ddl_for_options(pool, schema, table, options.include_partitions).await?;
+        // Distribute the root once, after creating its partitions but before transferring ownership.
+        Ok(enrich_citus_ddl(pool, schema, table, ddl, options.citus).await)
+    };
+    if !options.include_postgres_access {
+        return ddl.await;
+    }
+    let (ddl, access) = tokio::join!(ddl, db::postgres::get_table_access(pool, schema, table));
     let ddl = ddl?;
     match access {
         Ok(access) => Ok(append_postgres_access_ddl(ddl, schema, table, &access)),

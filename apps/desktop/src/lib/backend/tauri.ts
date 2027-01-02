@@ -731,6 +731,8 @@ export interface QueryPaginationExecutionPlan {
   useAgentResultSession: boolean;
   paginationRowNumberColumn?: string;
   paginationError?: string;
+  /** The statement changes data: it has no pages and must not run again unasked. */
+  changesData?: boolean;
 }
 
 export type QuerySortDirection = "asc" | "desc";
@@ -3644,6 +3646,100 @@ export async function writePluginLocalFileChunk(pluginId: string, handleId: stri
 
 export async function closePluginLocalFile(pluginId: string, handleId: string): Promise<void> {
   return invoke("plugin_file_close", { pluginId, handleId });
+}
+
+export async function pickPluginLocalFolder(pluginId: string, sessionId: string, readOnly?: boolean, defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+  return invoke("plugin_file_pick_folder", {
+    pluginId,
+    sessionId,
+    readOnly: readOnly === true,
+    defaultRef: defaultRef || null,
+  });
+}
+
+/** Recently granted project folders as opaque ids plus masked labels; paths stay in the host. */
+export async function recentPluginLocalFolders(pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>> {
+  return invoke("plugin_file_recent_folders", { pluginId });
+}
+
+/** Revoke one saved folder grant, releasing live handles opened through it. */
+export async function forgetPluginLocalFolderGrant(pluginId: string, reference: string): Promise<boolean> {
+  return invoke("plugin_file_forget_folder_grant", { pluginId, reference });
+}
+
+/** Reopen a previously granted folder by opaque id without a dialog; the host re-validates the grant and rejects (it never resolves null) when the reference is unknown, the directory is gone or its identity changed. */
+export async function openPluginLocalFolderByRef(pluginId: string, reference: string, sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }> {
+  return invoke("plugin_file_open_folder_ref", { pluginId, sessionId, reference });
+}
+
+/** Release the folder grants created by one workbench session; sibling workbenches keep theirs. */
+export async function closePluginSessionFolders(pluginId: string, sessionId: string): Promise<number> {
+  return invoke("plugin_file_folder_close_session", { pluginId, sessionId });
+}
+
+export async function listPluginLocalFolder(pluginId: string, folderHandleId: string, options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: Array<{ name: string; relativePath: string; kind: "file" | "directory"; size?: number; modifiedAt?: number }>; truncated: boolean }> {
+  return invoke("plugin_file_folder_list", {
+    pluginId,
+    folderHandleId,
+    subPath: options?.subPath ?? null,
+    extensions: options?.extensions ?? null,
+  });
+}
+
+export async function readPluginLocalFolderText(pluginId: string, folderHandleId: string, relativePath: string): Promise<string> {
+  return invoke("plugin_file_folder_read_text", { pluginId, folderHandleId, relativePath });
+}
+
+export async function readPluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string): Promise<string> {
+  return invoke("plugin_file_folder_read_binary", { pluginId, folderHandleId, relativePath });
+}
+
+/** Reads a granted folder entry for an editor tab. The text, encoding and
+ *  version come from the descriptor Rust verified, so an entry replaced after the
+ *  check cannot change what the tab shows. Handing the file to another
+ *  application is deliberately not offered: that hand-off can only carry a name,
+ *  which the other process would re-open. */
+export async function readPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, maxSizeBytes?: number, encoding?: string): Promise<{ path: string; content: string; version: ExternalSqlFileVersion; encoding: NonNullable<ExternalSqlFileSnapshot["encoding"]> }> {
+  return invoke("plugin_file_folder_open_entry", { pluginId, folderHandleId, relativePath, maxSizeBytes: maxSizeBytes ?? null, encoding: encoding ?? null });
+}
+
+export async function inspectPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string): Promise<ExternalSqlFileStatus> {
+  return invoke("plugin_file_folder_inspect_entry", { pluginId, folderHandleId, relativePath });
+}
+
+export async function writePluginLocalFolderText(pluginId: string, folderHandleId: string, relativePath: string, content: string, create = true): Promise<void> {
+  return invoke("plugin_file_folder_write_text", { pluginId, folderHandleId, relativePath, content, create });
+}
+
+export async function writePluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, content: string, encoding = "auto", options: { expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<ExternalSqlFileWriteResult> {
+  return invoke("plugin_file_folder_write_editor_entry", {
+    pluginId,
+    folderHandleId,
+    relativePath,
+    content,
+    encoding,
+    expectedContentHash: options.expectedContentHash ?? null,
+    expectedMissing: options.expectedMissing ?? false,
+  });
+}
+
+export async function writePluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, create = true, offset?: number, finish?: boolean): Promise<void> {
+  // An offset means a chunked write for large files: chunks are staged and the
+  // chunk carrying `finish` replaces the destination. Without an offset the
+  // whole file is replaced atomically.
+  return invoke("plugin_file_folder_write_binary", {
+    pluginId,
+    folderHandleId,
+    relativePath,
+    dataBase64,
+    create,
+    ...(offset === undefined ? {} : { offset }),
+    ...(finish === undefined ? {} : { finish }),
+  });
+}
+
+export async function closePluginLocalFolder(pluginId: string, folderHandleId: string): Promise<void> {
+  return invoke("plugin_file_folder_close", { pluginId, folderHandleId });
 }
 
 export async function openPluginMedia(pluginId: string, method: string, params: Record<string, unknown>): Promise<string> {
@@ -6808,6 +6904,7 @@ export interface TableImportParseOptions {
   dataStartRow?: number | null;
   lastDataRow?: number | null;
   trimValues?: boolean | null;
+  decodeFormulaGuard?: boolean | null;
   emptyStringAsNull?: boolean | null;
   /** 分隔文本里代表 NULL 的字面量。缺省表示用后端默认值 `\N`；空串表示关闭字面量，退回「空字段即 NULL」。 */
   nullLiteral?: string | null;

@@ -1,7 +1,7 @@
 import { hasParallelReads } from "@/lib/sql/queryExecutionState";
 import { captureLocalResultSort, clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
-import { type ComputedRef, toRaw } from "vue";
+import { type ComputedRef, nextTick, toRaw } from "vue";
 import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -16,7 +16,8 @@ import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
-import type { ColumnInfo, QueryTab } from "@/types/database";
+import { repeatingChangesData } from "@/lib/query/repeatedStatement";
+import type { ColumnInfo, ConnectionConfig, QueryTab } from "@/types/database";
 import { useToast } from "@/composables/useToast";
 import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
@@ -54,6 +55,8 @@ function visibleQuerySortColumns(columns: string[], hiddenColumnIndexes: number[
 
 export interface UseDataGridActionsOptions {
   confirmReplacePendingResultChanges?: (tab: QueryTab, options?: { allowPrompt?: boolean }) => Promise<"proceed" | "cancelled" | "busy">;
+  /** Asks before SQL that changes data runs again. */
+  confirmRepeatedStatement?: (sql: string, connection: ConnectionConfig | undefined, database: string) => Promise<boolean>;
 }
 
 export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>, options: UseDataGridActionsOptions = {}) {
@@ -77,6 +80,20 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       return false;
     }
     return state === undefined;
+  }
+
+  /** A reload runs the SQL of the result again. A timer never repeats a change, and the user is asked. */
+  async function allowRepeatedStatement(tab: QueryTab, sql: string, intent: DataGridReloadIntent | undefined, scope: "result" | "batch" = "result"): Promise<boolean> {
+    if (tab.mode !== "query") return true;
+    const { executionTarget } = activeQueryTargetOptions(tab, scope);
+    const connection = connectionStore.getConfig(executionTarget?.connectionId ?? tab.connectionId);
+    if (!(await repeatingChangesData(sql, effectiveDatabaseTypeForConnection(connection)))) return true;
+    if (intent !== "auto-refresh" && (await options.confirmRepeatedStatement?.(sql, connection, executionTarget?.database ?? tab.database))) return true;
+    // The grid waits for the end of an execution.
+    queryStore.setExecuting(tab.id, true);
+    await nextTick();
+    queryStore.setExecuting(tab.id, false);
+    return false;
   }
 
   // A data-grid action names the tab that emitted the event, so a queued
@@ -626,7 +643,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         toast(t("grid.resultSourceAmbiguous"), 5000);
         return;
       }
-      if (!(await allowResultGroupReload(tab, intent))) return;
+      if (!(await allowResultGroupReload(tab, intent)) || !(await allowRepeatedStatement(tab, resultGroupSql, intent, "batch"))) return;
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;
@@ -635,6 +652,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       await queryStore.executeTabSql(tab.id, resultGroupSql, {
         ...targetOptions,
         ...refreshOptions,
+        repeatConfirmed: true,
         resultBaseSql: resultGroupSql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
@@ -682,9 +700,11 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     if (sql?.trim()) {
       const hasMultiResults = tab.mode === "query" && (tab.results?.length ?? 0) > 1;
       const reloadSql = tab.mode === "query" && tab.result?.sourcePreamble && sql.trim() === tab.result.sourceStatement?.trim() ? prependSqlServerBatchPreamble(tab.result.sourcePreamble, sql) : sql;
+      if (!(await allowRepeatedStatement(tab, reloadSql, intent))) return;
       await queryStore.executeTabSql(tab.id, reloadSql, {
         ...(tab.mode === "query" ? activeQueryTargetOptions(tab) : {}),
         ...refreshOptions,
+        repeatConfirmed: true,
         resultBaseSql: reloadSql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
@@ -696,6 +716,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     if (tab.mode === "query" && (tab.results?.length ?? 0) > 1 && !(await allowResultGroupReload(tab, intent))) {
       return;
     }
+    if (!(await allowRepeatedStatement(tab, tab.sql, intent))) return;
     await queryStore.executeCurrentTab();
   }
 
@@ -955,6 +976,13 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const executionTarget = targetOptions.executionTarget;
     const config = connectionStore.getConfig(executionTarget?.connectionId ?? tab.connectionId);
     const effectiveDbType = effectiveDatabaseTypeForConnection(config);
+    if (await repeatingChangesData(baseSql, effectiveDbType)) {
+      // The rows of a statement that changes data are all here, and it must not run again.
+      mode = "local";
+      updateSortState();
+      await queryStore.sortTabResultLocally(tab.id, column, columnIndex, direction);
+      return;
+    }
     if (effectiveDbType === "sqlserver" && !isSqlServerSortableQuery(splitSqlServerBatchPreamble(baseSql)?.query ?? baseSql)) {
       toast(t("grid.sortUnsupported"), 5000);
       return;

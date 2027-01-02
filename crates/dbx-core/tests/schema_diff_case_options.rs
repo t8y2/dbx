@@ -36,6 +36,7 @@ fn index(name: &str, columns: &[&str]) -> IndexInfo {
         column_opclasses: Vec::new(),
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     }
 }
 

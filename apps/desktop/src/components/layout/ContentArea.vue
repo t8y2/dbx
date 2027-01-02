@@ -92,6 +92,7 @@ import { connectionParameterCatalog } from "@/lib/connection/connectionParameter
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
 import QueryResultToolbarActions from "@/components/layout/QueryResultToolbarActions.vue";
+import { useResultSplit } from "./useResultSplit";
 import ResultSplitHeader from "@/components/layout/ResultSplitHeader.vue";
 import ResultSetNavigator from "@/components/layout/ResultSetNavigator.vue";
 import QueryResultViewSwitcher from "@/components/layout/QueryResultViewSwitcher.vue";
@@ -351,6 +352,12 @@ const productionSafetyStore = useProductionSafetyStore();
 function updateStructureDraft(draft: TableStructureEditorDraft | undefined, originTabId?: string) {
   const tab = originTabId === undefined ? props.activeTab : queryStore.tabs.find((item) => item.id === originTabId);
   if (tab?.mode === "structure") tab.structureDraft = draft;
+}
+/** A query goes the way of the editor, which asks before SQL that changes data. */
+function reexecuteMissingResult() {
+  const tab = props.activeTab;
+  if (tab.mode === "query") emit("execute", tab.id, tab.lastExecutedSql ?? tab.sql);
+  else void queryStore.reloadEvictedTab(tab.id, { reexecuteOnMissing: true });
 }
 /** Clear a consumed editor reveal request so a later normal tab re-visit doesn't re-jump. */
 function clearEditorRevealRequest(tab: { editorRevealRequest?: unknown }): void {
@@ -885,22 +892,11 @@ function openQueryComparison() {
   dataGridViewOptionsOpen.value = false;
   queryComparisonOpen.value = true;
 }
-const splitResults = ref(false);
-const comparedIndex = ref<number>();
-const otherResults = computed(() => visibleResultItems.value.filter((item) => item.index !== (props.activeTab.activeResultIndex ?? 0) && item.result !== props.activeTab.result));
-const canSplitResults = computed(
-  () =>
-    props.activeTab.mode === "query" &&
-    props.activeOutputView === "result" &&
-    redisResultViewMode.value === "grid" &&
-    !hasNeo4jNodes.value &&
-    !activeElasticsearchJsonResponse.value &&
-    !showElasticsearchRawJson.value &&
-    !!props.activeTab.result &&
-    hasTabularResult.value &&
-    otherResults.value.length > 0,
+const { splitResults, comparedIndex, otherResults, canSplitResults, companion } = useResultSplit(
+  () => props.activeTab,
+  visibleResultItems,
+  () => props.activeTab.mode === "query" && props.activeOutputView === "result" && redisResultViewMode.value === "grid" && !hasNeo4jNodes.value && !activeElasticsearchJsonResponse.value && !showElasticsearchRawJson.value && !!props.activeTab.result && hasTabularResult.value,
 );
-const companion = computed(() => (splitResults.value && canSplitResults.value ? (otherResults.value.find((item) => item.index === comparedIndex.value) ?? otherResults.value[0]) : undefined));
 const companionScope = computed(() => {
   const target = companion.value?.result.sourceExecutionTarget;
   const id = target?.connectionId ?? activeResultConnectionId.value;
@@ -911,16 +907,6 @@ watch(
   () => companion.value?.result,
   () => {
     companionRevision.value++;
-  },
-);
-watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId], () => {
-  splitResults.value = false;
-  comparedIndex.value = undefined;
-});
-watch(
-  () => otherResults.value.length,
-  (n) => {
-    if (!n) splitResults.value = false;
   },
 );
 const comparisonOpen = computed({
@@ -3944,7 +3930,7 @@ defineExpose({
               />
               <div v-else-if="activeTab.resultEvicted && activeTab.resultCacheState === 'missing'" class="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
                 <div>{{ t("grid.cachedResultUnavailable") }}</div>
-                <Button v-if="(activeTab.lastExecutedSql ?? activeTab.sql)?.trim()" variant="secondary" size="sm" @click="queryStore.reloadEvictedTab(activeTab.id, { reexecuteOnMissing: true })">
+                <Button v-if="(activeTab.lastExecutedSql ?? activeTab.sql)?.trim()" variant="secondary" size="sm" @click="reexecuteMissingResult">
                   {{ t("grid.reexecuteQuery") }}
                 </Button>
               </div>
@@ -4600,8 +4586,6 @@ defineExpose({
           :target-keyword="activeTab.nacosTargetKeyword"
           :target-request-id="activeTab.nacosTargetRequestId"
           :read-only="connectionIsEffectivelyReadOnly(activeConnection)"
-          :zen-mode="props.zenMode"
-          @toggle-zen-mode="emit('toggleZenMode')"
         />
       </div>
     </template>

@@ -10176,6 +10176,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "Nascosto",
     windowControlsStyle: "Stile pulsanti finestra",
     windowControlsStyleDescription: "Scegli lo stile dei pulsanti riduci a icona, ingrandisci e chiudi in alto a destra.",
+    linuxSystemTitleBar: "Barra del titolo nativa di Linux",
     windowControlsStyleNative: "Predefinito di sistema",
     windowControlsStyleTrafficLights: "Semaforo",
     exclusiveRightSidebarPanels: "Mostra un pannello laterale destro alla volta",

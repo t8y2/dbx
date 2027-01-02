@@ -488,10 +488,13 @@ fn should_fallback_to_native_quit(target: &str, frontend_ready: bool) -> bool {
     target == "quit" && !frontend_ready
 }
 
-fn native_window_decorations_override(target_os: &str) -> Option<bool> {
+fn native_window_decorations_override(target_os: &str, saved: Option<bool>) -> Option<bool> {
     match target_os {
-        "windows" | "linux" => Some(false),
-        _ => None,
+        "windows" => Some(false),
+        // The main webview owns this preference. A delayed tray reveal must
+        // not replace the compositor's current state with yesterday's value.
+        "linux" => None,
+        _ => saved,
     }
 }
 
@@ -911,11 +914,12 @@ fn main_window_probe_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Stri
     )
 }
 
+#[cfg(not(target_os = "linux"))]
 fn apply_main_window_decorations_and_maximize_guard<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if let Some(decorations) = native_window_decorations_override(std::env::consts::OS) {
+    if let Some(decorations) = native_window_decorations_override(std::env::consts::OS, None) {
         if window.is_decorated().ok() != Some(decorations) {
             let _ = window.set_decorations(decorations);
         }
@@ -925,6 +929,9 @@ fn apply_main_window_decorations_and_maximize_guard<R: tauri::Runtime>(app: &tau
 }
 
 fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    // Linux initializes frameless at startup, then the desktop preference
+    // owns the decorations. Reopening from the tray must not override it.
+    #[cfg(not(target_os = "linux"))]
     apply_main_window_decorations_and_maximize_guard(app);
     window_state_guard::enforce_main_window_bounds(app);
 }
@@ -1916,10 +1923,12 @@ mod tests {
     }
 
     #[test]
-    fn overrides_native_window_decorations_for_desktop_platforms() {
-        assert_eq!(native_window_decorations_override("windows"), Some(false));
-        assert_eq!(native_window_decorations_override("linux"), Some(false));
-        assert_eq!(native_window_decorations_override("macos"), None);
+    fn linux_tray_reveal_never_restores_stale_window_decorations() {
+        for saved in [None, Some(false), Some(true)] {
+            assert_eq!(native_window_decorations_override("linux", saved), None);
+            assert_eq!(native_window_decorations_override("windows", saved), Some(false));
+            assert_eq!(native_window_decorations_override("macos", saved), saved);
+        }
     }
 
     #[test]

@@ -10001,6 +10001,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "Ukryte",
     windowControlsStyle: "Styl przycisków okna",
     windowControlsStyleDescription: "Wybierz styl przycisków minimalizacji, maksymalizacji i zamykania w prawym górnym rogu.",
+    linuxSystemTitleBar: "Systemowy pasek tytułu Linux",
     windowControlsStyleNative: "Domyślny systemowy",
     windowControlsStyleTrafficLights: "Światła drogowe",
     exclusiveRightSidebarPanels: "Pokazuj tylko jeden prawy panel boczny naraz",

@@ -11635,6 +11635,7 @@ export default {
     allowSmallMainWindow: "Allow window managers to resize the main window below 760 × 600",
     windowControlsStyle: "Window control buttons",
     windowControlsStyleDescription: "Choose the style of the minimize, maximize, and close buttons in the upper-right corner.",
+    linuxSystemTitleBar: "Linux window manager title bar",
     windowControlsStyleNative: "System default",
     windowControlsStyleTrafficLights: "Traffic lights",
     exclusiveRightSidebarPanels: "Show one right sidebar panel at a time",

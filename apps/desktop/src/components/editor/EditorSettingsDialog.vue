@@ -378,6 +378,7 @@ import { initialMcpCapabilityBrowserState, type McpCapabilityNavigator } from "@
 import type { McpAccessPolicy, McpToolCatalog, McpToolCatalogToolset, PluginMcpView } from "@/types/mcpCatalog";
 import { pluginMcpContribution } from "@/lib/plugins/pluginMcpMark";
 import { openMcpCallHistory } from "@/lib/mcp/mcpCallHistory";
+import { displayedWindowControlsStyle } from "@/lib/app/linuxTitleBar";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { combineDataTypeForDatabase, dataTypeLengthInputValue, getDataTypeOptions, getDefaultLengthForType, isDataTypeLengthDisabled, splitDataType } from "@/lib/table/tableStructureEditorState";
 import { useToast } from "@/composables/useToast";
@@ -11155,12 +11156,13 @@ onUnmounted(() => {
                   <Label for="window-controls-style">{{ t("settings.windowControlsStyle") }}</Label>
                   <p class="text-xs text-muted-foreground">{{ t("settings.windowControlsStyleDescription") }}</p>
                 </div>
-                <Select :model-value="editWindowControlsStyle" @update:model-value="editWindowControlsStyle = $event as WindowControlsStyle">
+                <Select :model-value="displayedWindowControlsStyle(editWindowControlsStyle, getPlatform())" @update:model-value="editWindowControlsStyle = $event as WindowControlsStyle">
                   <SelectTrigger id="window-controls-style" class="h-8 w-44 shrink-0">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="native">{{ t("settings.windowControlsStyleNative") }}</SelectItem>
+                    <SelectItem v-if="!isWeb && getPlatform() === 'linux'" value="linux-system">{{ t("settings.linuxSystemTitleBar") }}</SelectItem>
                     <SelectItem value="traffic-lights">{{ t("settings.windowControlsStyleTrafficLights") }}</SelectItem>
                   </SelectContent>
                 </Select>

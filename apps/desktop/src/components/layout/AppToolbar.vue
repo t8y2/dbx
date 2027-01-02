@@ -40,6 +40,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import LightDropdown, { type LightDropdownItem } from "@/components/ui/LightDropdown.vue";
+import { nativeLinuxTitleBar } from "@/lib/app/linuxTitleBar";
 import WindowControls from "@/components/layout/WindowControls.vue";
 import ExportProgressPopover from "@/components/export/ExportProgressPopover.vue";
 import ToolbarUpdateIcon from "@/components/layout/ToolbarUpdateIcon.vue";
@@ -1366,7 +1367,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </Tooltip></template
     >
 
-    <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
+    <WindowControls v-if="showControls && !nativeLinuxTitleBar" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
     <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>

@@ -88,6 +88,7 @@ import { useSnippetAutoUpload } from "@/composables/useSnippetAutoUpload";
 import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, recordWebDavSyncSuccess, writeWebDavLastUploadAt, webDavSyncTarget } from "@/lib/webdav/webdavAutoUploadConfig";
 import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
+import { nativeLinuxTitleBar, createDecorationQueue } from "@/lib/app/linuxTitleBar";
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
 import { shouldApplyWorkspaceMinimums, workspaceEditorClasses, workspacePanelClasses } from "@/lib/layout/workspaceMinimums";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
@@ -526,7 +527,23 @@ const { mcpUpdateAvailable, refreshMcpUpdateStatus, handleMcpStatusChanged, appl
   updateNotificationsEnabled: () => true,
   shouldDeferRefresh: () => componentUpdates.updating.value,
 });
-const drawDesktopWindowFrame = shouldDrawDesktopWindowFrame(isMacOS(), isDesktop, isWindows());
+const drawDesktopWindowFrame = computed(() => !nativeLinuxTitleBar.value && shouldDrawDesktopWindowFrame(isMacOS(), isDesktop, isWindows()));
+if (isDesktop && windowContext.kind === "main" && getPlatform() === "linux") {
+  const decorate = createDecorationQueue(
+    async (enabled) => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const current = getCurrentWindow();
+      if ((await current.isDecorated()) !== enabled) await current.setDecorations(enabled);
+      return current.isDecorated();
+    },
+    (error) => console.warn("[window] Could not change the Linux title bar", error),
+  );
+  watch(
+    () => settingsStore.editorSettings.windowControlsStyle,
+    (style) => void decorate(style === "linux-system"),
+    { immediate: true },
+  );
+}
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 let updateCheckTimer: ReturnType<typeof setInterval> | undefined;
 const needsAuth = ref(!isDesktop && (startupProps.startupAuthentication?.required ?? true));
@@ -542,7 +559,7 @@ const drawLinuxFloatingFrame = computed(() =>
     isLinux: getPlatform() === "linux",
     isDesktop,
     isMainWindow: windowContext.kind === "main",
-    compositing: linuxCompositing,
+    compositing: linuxCompositing && !nativeLinuxTitleBar.value,
     showingAuthPage: setupRequired.value || (needsAuth.value && !authenticated.value),
     isMaximized: windowMaximized.value,
     isFullscreen: windowFullscreen.value,

@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { createReusableTemplate } from "@vueuse/core";
+import ToolbarTaskMenus from "./ToolbarTaskMenus.vue";
+import { groupedToolbarMenus } from "@/lib/settings/groupedToolbar";
+import { toolbarGroupLabels } from "@/i18n/locales/toolbarGroups";
 import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbarItems } from "@/lib/settings/toolbarCustomization";
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -132,7 +136,19 @@ const emit = defineEmits<{
   logout: [];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const [DefineWorkspaceSpacer, WorkspaceSpacer] = createReusableTemplate();
+const groupedLabels = computed(() => toolbarGroupLabels(locale.value));
+const groupingKey = "dbx-toolbar-group-actions";
+const grouped = ref(safeLocalStorageGet(groupingKey) === "true");
+watch(
+  grouped,
+  (enabled) => {
+    safeLocalStorageSet(groupingKey, String(enabled));
+    resetToolbarMeasurement();
+  },
+  { flush: "post" },
+);
 const { toast } = useToast();
 
 const settingsStore = useSettingsStore();
@@ -379,7 +395,7 @@ type MacosTrafficLightLayout = {
 
 /** Ordered list of right-side item keys that can overflow into "More".
  *  Items earlier in the list overflow first when space shrinks. */
-const collapsibleRightItemDefs = computed(() => {
+const rightItemDefs = computed(() => {
   interface ItemDef {
     key: string;
     label: string;
@@ -483,16 +499,18 @@ const collapsibleRightItemDefs = computed(() => {
   return unchanged ? items : orderToolbarItems(items, order, (item) => item.key);
 });
 
+const groupedRightItems = computed(() => (grouped.value ? rightItemDefs.value.filter((item) => item.key === "theme" || item.key === "github") : []));
+const collapsibleRightItemDefs = computed(() => rightItemDefs.value.filter((item) => !groupedRightItems.value.includes(item)));
 const overflowedRightKeys = computed(() => {
   const defs = collapsibleRightItemDefs.value;
   const overflowKeys = defs.slice(0, rightOverflowCount.value).map((d) => d.key);
-  return new Set(overflowKeys);
+  return new Set([...overflowKeys, ...groupedRightItems.value.map((item) => item.key)]);
 });
 
 /** Overflowed right items to show in the "More" dropdown. */
 const overflowRightMenuItems = computed(() => {
   const defs = collapsibleRightItemDefs.value;
-  return defs.slice(0, rightOverflowCount.value).map((d) => ({
+  return [...defs.slice(0, rightOverflowCount.value), ...groupedRightItems.value].map((d) => ({
     value: d.key,
     label: d.label,
     icon: d.icon,
@@ -812,6 +830,14 @@ function toolbarMenuItemKey(item: ToolbarMenuItem): string {
 
 function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
   const items: ToolbarMenuItem[] = [];
+  items.push({
+    value: "toggle-toolbar-groups",
+    label: grouped.value ? groupedLabels.value.restore : groupedLabels.value.group,
+    icon: PanelsTopLeft,
+    action: () => {
+      grouped.value = !grouped.value;
+    },
+  });
   items.push({ value: "bookmarks", label: t("editor.bookmarks.workspaceTitle"), icon: BookMarked, action: () => emit("open-bookmarks"), disabled: false });
 
   if (props.hasClosedTabs && toolbarItems.value.recentClosedTabs) {
@@ -921,7 +947,8 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
   return orderToolbarItems(orderedPrimary, orderedToolbarKeys.value.controls, toolbarMenuItemKey);
 }
 
-const visibleMenuActions = computed(() => buildToolbarMenuItems(false));
+const groupedMenus = computed(() => groupedToolbarMenus(buildToolbarMenuItems(true)));
+const visibleMenuActions = computed(() => (grouped.value ? groupedMenus.value.more : buildToolbarMenuItems(false)));
 const pinnedMenuActions = computed(() => {
   const actions = new Map<string, ToolbarMenuItem>();
   for (const item of visibleMenuActions.value) {
@@ -939,12 +966,12 @@ const collapsedItems = computed(() => buildToolbarMenuItems(true));
 
 function runMoreItem(value: string) {
   const item = moreItems.value.find((i) => i.value === value);
-  item?.action();
+  if (item && !item.disabled) item.action();
 }
 
 function runCollapsedItem(value: string) {
   const item = collapsedItems.value.find((i) => i.value === value);
-  item?.action();
+  if (item && !item.disabled) item.action();
 }
 
 // Per-item overflow visibility helper
@@ -1029,17 +1056,17 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
         </TooltipTrigger>
         <TooltipContent>{{ newQueryTooltip }}</TooltipContent>
       </Tooltip>
-      <Button data-toolbar-item="dataTransfer" v-if="toolbarKey === 'dataTransfer' && !toolbarCollapsed && toolbarItems.dataTransfer" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('open-transfer')" :disabled="!hasConnections">
+      <Button data-toolbar-item="dataTransfer" v-if="toolbarKey === 'dataTransfer' && !grouped && !toolbarCollapsed && toolbarItems.dataTransfer" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('open-transfer')" :disabled="!hasConnections">
         <ArrowLeftRight class="h-3.5 w-3.5" />
         <span :class="toolbarTextLabelClass">{{ t("transfer.dataTransfer") }}</span>
       </Button>
-      <Button data-toolbar-item="driverManager" v-if="toolbarKey === 'driverManager' && !toolbarCollapsed && toolbarItems.driverManager" variant="ghost" size="sm" :class="[toolbarTextButtonClass, { 'bg-accent': showDriverStore }]" @click="emit('open-driver-store')">
+      <Button data-toolbar-item="driverManager" v-if="toolbarKey === 'driverManager' && !grouped && !toolbarCollapsed && toolbarItems.driverManager" variant="ghost" size="sm" :class="[toolbarTextButtonClass, { 'bg-accent': showDriverStore }]" @click="emit('open-driver-store')">
         <Package class="h-3.5 w-3.5" />
         <span :class="toolbarTextLabelClass">{{ t("toolbar.driverManager") }}</span>
         <!-- 小圆点仅提示"有可更新驱动"，具体数量交给对话框内标签页红点展示，避免工具栏长期挂红数字。 -->
         <span v-if="agentDriverUpdateCount > 0" class="ml-0.5 inline-block h-2 w-2 rounded-full bg-red-500" :aria-label="t('toolbar.updatableDriverCount')" :title="t('toolbar.updatableDriverCount')" />
       </Button>
-      <div data-toolbar-item="pluginCenter" v-if="toolbarKey === 'pluginCenter' && !toolbarCollapsed && (toolbarItems.pluginCenter || showPluginCenterShortcuts)" :ref="setPluginCenterGroup" class="flex shrink-0 items-center rounded-md" :class="{ 'bg-accent': showPluginCenter }">
+      <div data-toolbar-item="pluginCenter" v-if="toolbarKey === 'pluginCenter' && !grouped && !toolbarCollapsed && (toolbarItems.pluginCenter || showPluginCenterShortcuts)" :ref="setPluginCenterGroup" class="flex shrink-0 items-center rounded-md" :class="{ 'bg-accent': showPluginCenter }">
         <Button v-if="toolbarItems.pluginCenter" variant="ghost" size="sm" :class="[toolbarTextButtonClass, { 'rounded-r-none': showPluginCenterShortcuts }]" @click="emit('open-plugin-center')">
           <PlugZap class="h-3.5 w-3.5" />
           <span :class="toolbarTextLabelClass">{{ t("toolbar.pluginCenter") }}</span>
@@ -1050,7 +1077,8 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
         <component :is="menuAction.icon" class="size-3.5" />
       </Button>
     </template>
-    <PluginShortcutToolbar v-if="toolbarCollapsed && showPluginCenterShortcuts" dropdown-only @layout-change="handlePluginToolbarLayout" />
+    <PluginShortcutToolbar v-if="(grouped || toolbarCollapsed) && showPluginCenterShortcuts" dropdown-only @layout-change="handlePluginToolbarLayout" />
+    <ToolbarTaskMenus v-if="grouped && !toolbarCollapsed" :menus="groupedMenus" :labels="groupedLabels" :trigger-class="toolbarDropdownTriggerClass.replace('app-toolbar-more', 'app-toolbar-group')" @select="runCollapsedItem" />
     <LightDropdown
       v-if="toolbarCollapsed ? collapsedItems.length > 0 : showMoreDropdown"
       model-value=""
@@ -1065,30 +1093,34 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       @update:model-value="toolbarCollapsed ? runCollapsedItem($event) : runMoreItem($event)"
     />
 
-    <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer :data-tauri-drag-region="nativeToolbarDragRegion">
-      <span v-if="workspaceWindowMenuVisible" class="shrink-0 whitespace-nowrap" data-workspace-window-identity data-workspace-window-menu @click="emit('refresh-workspace-windows')">
-        <LightDropdown
-          :model-value="workspaceWindowLabel ?? ''"
-          :items="workspaceWindowItems"
-          :aria-label="workspaceWindowCaption"
-          :trigger-title="workspaceWindowCaption"
-          :trigger-label="workspaceWindowCaption"
-          trigger-class="flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-          content-class="max-w-[min(18rem,calc(100vw-16px))]"
-          :trigger-icon="PanelsTopLeft"
-          :show-trigger-label="true"
-          :show-chevron="true"
-          check-position="none"
-          :match-trigger-width="false"
-          @update:model-value="handleWorkspaceWindowSelection"
-          @item-action="openWorkspaceWindowRename"
-        >
-          <template #trigger-label>
-            <span class="max-w-36 truncate">{{ workspaceWindowCaption }}</span>
-          </template>
-        </LightDropdown>
-      </span>
-    </div>
+    <!-- Render the drag region in the actual tab order, including its workspace menu. -->
+    <DefineWorkspaceSpacer>
+      <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer :data-tauri-drag-region="nativeToolbarDragRegion">
+        <span v-if="workspaceWindowMenuVisible" class="shrink-0 whitespace-nowrap" data-workspace-window-identity data-workspace-window-menu @click="emit('refresh-workspace-windows')">
+          <LightDropdown
+            :model-value="workspaceWindowLabel ?? ''"
+            :items="workspaceWindowItems"
+            :aria-label="workspaceWindowCaption"
+            :trigger-title="workspaceWindowCaption"
+            :trigger-label="workspaceWindowCaption"
+            trigger-class="flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            content-class="max-w-[min(18rem,calc(100vw-16px))]"
+            :trigger-icon="PanelsTopLeft"
+            :show-trigger-label="true"
+            :show-chevron="true"
+            check-position="none"
+            :match-trigger-width="false"
+            @update:model-value="handleWorkspaceWindowSelection"
+            @item-action="openWorkspaceWindowRename"
+          >
+            <template #trigger-label>
+              <span class="max-w-36 truncate">{{ workspaceWindowCaption }}</span>
+            </template>
+          </LightDropdown>
+        </span>
+      </div>
+    </DefineWorkspaceSpacer>
+    <WorkspaceSpacer v-if="!grouped" />
 
     <Dialog :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
       <DialogContent>
@@ -1322,6 +1354,8 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </TooltipTrigger>
       <TooltipContent>{{ t(showRightToolbarLabels ? "toolbar.hideRightToolbarLabels" : "toolbar.showRightToolbarLabels") }}</TooltipContent>
     </Tooltip>
+
+    <WorkspaceSpacer v-if="grouped" />
 
     <a
       v-if="!isDesktop && webLogoPosition === 'right'"

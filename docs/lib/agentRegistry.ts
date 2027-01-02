@@ -34,7 +34,13 @@ export interface AgentRegistryDriver {
   native?: Record<string, AgentRegistryArtifact>;
 }
 
+export function offlineBundleSuffix(registry: AgentRegistry): string {
+  const version = registry.offline_bundle_version;
+  return typeof version === "string" && /^v[0-9]+[.][0-9]+[.][0-9]+$/.test(version) ? `-${version}` : "";
+}
+
 export interface AgentRegistry {
+  offline_bundle_version?: string;
   jres?: Record<string, { version?: string; platforms?: Record<string, AgentRegistryArtifact> }>;
   drivers?: Record<string, AgentRegistryDriver>;
 }
@@ -86,6 +92,7 @@ export interface JdbcPluginDownloadEntry {
 }
 
 export interface AgentDownloadCatalog {
+  registryUpdatedAt?: string;
   jdbcPlugin: JdbcPluginDownloadEntry;
   bundles: OfflineBundleEntry[];
   drivers: DriverDisplayEntry[];
@@ -219,7 +226,7 @@ function registryReleaseAssets(registry: AgentRegistry): GitHubReleaseAsset[] {
 
   if (releaseAssetUrl) {
     for (const platformKey of Object.keys(registry.jres?.["21"]?.platforms ?? {})) {
-      const name = `dbx-agents-offline-${platformKey}.zip`;
+      const name = `dbx-agents-offline-${platformKey}${offlineBundleSuffix(registry)}.zip`;
       assets.set(name, {
         name,
         size: 0,
@@ -373,7 +380,7 @@ export function buildNativeAgentEntries(assets: GitHubReleaseAsset[]): NativeAge
 export function buildOfflineBundleEntries(assets: GitHubReleaseAsset[]): OfflineBundleEntry[] {
   return assets
     .map((asset) => {
-      const match = /^dbx-agents-offline-(.+)\.zip$/.exec(asset.name);
+      const match = /^dbx-agents-offline-(.+?)(?:-v[0-9]+[.][0-9]+[.][0-9]+)?\.zip$/.exec(asset.name);
       if (!match) return null;
       const platformKey = match[1];
       return {

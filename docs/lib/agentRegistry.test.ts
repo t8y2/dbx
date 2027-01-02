@@ -231,3 +231,25 @@ test("all current native-only agent packages appear in the native catalog", () =
   // The OCI (thick driver) agent is a separate package from the thin one.
   assert.equal(entries.find(({ key }) => key === "oracle-oci")?.label, "Oracle (OCI)");
 });
+
+test.each([
+  ["v0.3.42", "Wed, 30 Dec 2026 11:20:33 GMT", "-v0.3.42", "2026-12-30T11:20:33.000Z"],
+  ["../bad", "invalid", "", undefined],
+  [undefined, "", "", undefined],
+])("offline package links reflect the release metadata %s", async (version, modified, suffix, date) => {
+  const prefix = "https://github.com/t8y2/dbx/releases/download/agents-v0.3.42/";
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json(
+      { offline_bundle_version: version, jres: { "21": { platforms: { "windows-x64": { url: prefix + "dbx-jre-21-windows-x64.tar.zst", size: 1 } } } } },
+      { headers: { "Last-Modified": modified } },
+    ),
+  );
+  const catalog = await fetchAgentDownloadCatalog();
+  assert.equal(catalog?.registryUpdatedAt, date);
+  const bundle = catalog?.bundles[0];
+  assert.ok(bundle);
+  assert.equal(bundle.platformKey, "windows-x64");
+  assert.equal(bundle.filename, `dbx-agents-offline-windows-x64${suffix}.zip`);
+  assert.equal(bundle.url, prefix + bundle.filename);
+  assert.ok(downloadLinksFor(bundle.url).every((link) => link.url.endsWith("/" + bundle.filename)));
+});

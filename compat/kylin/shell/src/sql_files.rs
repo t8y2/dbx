@@ -17,6 +17,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const MAX_FOLDER_DEPTH: usize = 10;
 const LIMIT: u64 = 64 * 1024 * 1024;
 const EXTENSIONS: &str =
     r"(?i)\.(sql|ddl|psql|plpgsql|sqlpg|prc|fnc|pkb|pks|pck|pls|plsql|tps|tpb|trg|tsql|spc|rout|js|mjs)$";
@@ -63,7 +64,7 @@ fn scan(dir: &Path, filter: &Regex, depth: usize, remaining: &mut usize) -> Resu
             continue;
         }
         let Ok(name) = item.file_name().into_string() else { continue };
-        if pruned(&name) || (ty.is_dir() && depth >= 10) || (ty.is_file() && !filter.is_match(&name)) {
+        if pruned(&name) || (ty.is_dir() && depth >= MAX_FOLDER_DEPTH) || (ty.is_file() && !filter.is_match(&name)) {
             continue;
         }
         *remaining = remaining.checked_sub(1).ok_or("目录项目过多，请选择更小的子目录")?;
@@ -223,7 +224,7 @@ impl Files {
             return Ok(json!({"path":path,"version":v}));
         }
         let path = Path::new(req["path"].as_str().ok_or("缺少路径")?);
-        if matches!(op, "create" | "mkdir" | "rename" | "renameDir" | "delete" | "deleteDir" | "move") {
+        if matches!(op, "create" | "mkdir" | "rename" | "renameDir" | "delete" | "deleteDir" | "move" | "transfer") {
             return self.manage(req, op);
         }
         if op == "forget" {

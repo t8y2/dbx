@@ -47,3 +47,21 @@ test("Kylin accepts trailing desktop options but rejects a broken bridge contrac
   expect(() => changeApi(source.slice(0, first.getStart(file)) + "_renamed" + source.slice(first.end))).toThrow(/shell-save-as.*fail-closed/);
   expect(() => planSourcePatches((file: string) => (file === app ? read(file).replace("isDesktop || saveSqlObjectSourcePayload", "otherCondition") : read(file)))).toThrow(/shell-save-dialog/);
 });
+
+test("Kylin forwards file and directory copies and cuts only to the embedded file bridge", async () => {
+  const source = planSourcePatches(read).get(http);
+  const file = ts.createSourceFile(http, source, ts.ScriptTarget.Latest);
+  const fn = file.statements.filter(ts.isFunctionDeclaration).find((fn) => fn.name?.text === "transferSqlEntryInFolder");
+  if (!fn?.body) throw new Error("Missing transferSqlEntryInFolder");
+  const program = ts.transpile(fn.getText(file).replace("export ", "")) + "\ntransferSqlEntryInFolder";
+  const shellFiles = vi.fn().mockResolvedValue("/b/new/query");
+  const transfer = runInNewContext(program, { shellFiles });
+  for (const isDirectory of [true, false]) {
+    for (const cut of [true, false]) {
+      await expect(transfer("/a", "/a/query", "/b", "/b/new", isDirectory, cut)).resolves.toBe("/b/new/query");
+      expect(shellFiles).toHaveBeenLastCalledWith("transfer", { root: "/a", path: "/a/query", targetRoot: "/b", to: "/b/new", isDirectory, cut });
+    }
+  }
+  const browser = runInNewContext(program, { shellFiles: undefined });
+  await expect(browser("/a", "/a/query", "/b", "/b/new", true, false)).rejects.toThrow("only available in the desktop app");
+});

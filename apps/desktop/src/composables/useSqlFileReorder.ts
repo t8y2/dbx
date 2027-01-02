@@ -1,4 +1,5 @@
 import { onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { canPasteSqlEntries } from "@/lib/sqlFile/sqlFileTransfer";
 import { sqlFileParentPath } from "@/lib/sqlFile/sqlFileOrder";
 import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 
@@ -74,6 +75,8 @@ export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enab
     const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-sql-file-row]");
     if (!row || !options.tree.value?.contains(row) || !source.value) return null;
     const directory = options.directories?.().find((item) => item.root === (row.dataset.sqlFileRoot ?? row.dataset.sqlFileDropRoot) && item.path === (row.dataset.sqlFilePath ?? row.dataset.sqlFileDropPath));
+    const movingDirectory = options.directories?.().some((item) => item.root === source.value!.root && item.path === source.value!.path);
+    if (movingDirectory && (!directory || !canPasteSqlEntries([{ root: source.value.root, path: source.value.path, directory: true }], directory.path))) return null;
     if (directory) return sqlFileParentPath(source.value.path) === sqlFileParentPath(`${directory.path}/_`) ? null : { ...directory, position: "inside" };
     const file = options.files().find((item) => item.root === row.dataset.sqlFileRoot && item.path === row.dataset.sqlFilePath);
     if (!file || file.root !== source.value.root || file.path === source.value.path || sqlFileParentPath(file.path) !== sqlFileParentPath(source.value.path)) return null;
@@ -126,7 +129,7 @@ export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enab
     clearClickSuppression();
     if (!options.enabled() || !isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event)) return;
     if (isInteractiveDragExclusionTarget(event.target)) return;
-    const file = options.files().find((item) => item.root === root && item.path === path);
+    const file = options.files().find((item) => item.root === root && item.path === path) ?? options.directories?.().find((item) => item.root === root && item.path === path && path !== root);
     if (!file) return;
     cancel();
     pending = { ...file, x: event.clientX, y: event.clientY };

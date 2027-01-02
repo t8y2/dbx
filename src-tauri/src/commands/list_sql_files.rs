@@ -719,6 +719,65 @@ fn rename_file_without_replacing(source: &Path, target: &Path) -> std::io::Resul
     }
 }
 
+#[cfg(unix)]
+fn release_directory_reservation(target: &Path, reservation: &std::fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+
+    // A different directory may now have this name. Only clean up the empty
+    // placeholder if it still has the identity recorded after mkdir.
+    if let Ok(current) = std::fs::symlink_metadata(target) {
+        if current.is_dir() && current.dev() == reservation.dev() && current.ino() == reservation.ino() {
+            let _ = std::fs::remove_dir(target);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn reserve_and_rename_directory(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    // mkdir reserves a previously absent name, including against dangling
+    // links. POSIX rename can replace the empty reservation, but cannot
+    // overwrite a nonempty directory. Never recursively clean up a failure.
+    std::fs::DirBuilder::new().mode(0o700).create(target)?;
+    let reservation = std::fs::symlink_metadata(target)?;
+    if let Err(error) = std::fs::rename(source, target) {
+        release_directory_reservation(target, &reservation);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn rename_directory_without_replacing(source: &Path, target: &Path) -> std::io::Result<()> {
+    let result = rename_file_without_replacing(source, target);
+    // Without native no-replace renames, tempfile falls back to hard_link,
+    // which Unix filesystems reject for directories (typically EPERM).
+    #[cfg(unix)]
+    if let Err(error) = &result {
+        if matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported) {
+            return reserve_and_rename_directory(source, target);
+        }
+    }
+    result
+}
+
+// The scanner can display a directory at MAX_SCAN_DEPTH + 1 as an empty leaf,
+// but will never enumerate files inside it. Check the displayed path as well
+// as its canonical location, since a folder can be reached through a link.
+fn sql_transfer_destination(target_root_path: &str, directory_path: &str) -> Result<(PathBuf, usize), String> {
+    let directory = managed_directory(target_root_path, directory_path)?;
+    let root = canonical_directory(Path::new(target_root_path), "SQL root folder")?;
+    let canonical_depth = directory.strip_prefix(root).map_err(|e| e.to_string())?.components().count();
+    let depth = Path::new(directory_path)
+        .strip_prefix(target_root_path)
+        .map(|relative| relative.components().count().max(canonical_depth))
+        .unwrap_or(canonical_depth);
+    if depth > MAX_SCAN_DEPTH {
+        return Err("The maximum SQL folder depth has been reached".into());
+    }
+    Ok((directory, depth))
+}
+
 fn move_managed_sql_file(
     root_path: &str,
     file_path: &str,
@@ -729,7 +788,7 @@ fn move_managed_sql_file(
     if !std::fs::symlink_metadata(&file).map_err(|e| e.to_string())?.file_type().is_file() {
         return Err("Only files can be managed here".to_string());
     }
-    let directory = managed_directory(target_root_path, directory_path)?;
+    let (directory, _) = sql_transfer_destination(target_root_path, directory_path)?;
     let name = Path::new(file_path).file_name().ok_or("Failed to resolve SQL file name")?;
     let target = directory.join(name);
     let display_path = Path::new(directory_path).join(name).to_string_lossy().into_owned();
@@ -755,6 +814,140 @@ fn move_managed_sql_file(
         }
     }
     Ok(display_path)
+}
+
+// Stage a complete copy next to the destination so that a failed copy never
+// leaves a partial destination or overwrites an existing entry. A directory
+// transfer covers all its contents, including files hidden by the panel filter.
+fn walk_sql_directory(
+    source: &Path,
+    target: Option<&Path>,
+    depth: usize,
+    modes: &mut Vec<(PathBuf, std::fs::Permissions)>,
+) -> std::io::Result<()> {
+    if depth > MAX_SCAN_DEPTH {
+        return Err(std::io::Error::other("The maximum SQL folder depth has been reached"));
+    }
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let child = target.map(|dir| dir.join(entry.file_name()));
+        if kind.is_dir() {
+            if let Some(to) = &child {
+                std::fs::create_dir(to)?;
+            }
+            walk_sql_directory(&entry.path(), child.as_deref(), depth + 1, modes)?;
+        } else if let Some(to) = child {
+            if !kind.is_file() {
+                return Err(std::io::Error::other("Cannot copy links or special files in a SQL folder"));
+            }
+            std::fs::copy(entry.path(), to)?;
+        }
+    }
+    // Collect modes from leaves to root. A cut only checks the depth.
+    if cfg!(unix) {
+        if let Some(to) = target {
+            modes.push((to.to_owned(), source.metadata()?.permissions()));
+        }
+    }
+    Ok(())
+}
+
+fn copy_sql_directory(source: &Path, directory: &Path, target: &Path, depth: usize) -> std::io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    let stage = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(directory)?;
+    #[cfg(not(unix))]
+    let stage = tempfile::tempdir_in(directory)?;
+
+    let mut modes = Vec::new();
+    walk_sql_directory(source, Some(stage.path()), depth, &mut modes)?;
+    // Populate even read-only directories before setting their access bits.
+    // Keep the temporary root private until all of its children are ready.
+    let publish = || {
+        #[cfg(unix)]
+        for (path, permissions) in &modes {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(permissions.mode() & 0o777))?;
+        }
+        rename_directory_without_replacing(stage.path(), target)
+    };
+    let result = publish();
+    #[cfg(unix)]
+    if result.is_err() {
+        // Restore parent access first so TempDir can remove the whole staging tree.
+        for (path, _) in modes.iter().rev() {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    result?;
+    let _ = stage.keep();
+    Ok(())
+}
+
+fn transfer_sql_entry(
+    root_path: &str,
+    source_path: &str,
+    target_root_path: &str,
+    directory_path: &str,
+    is_directory: bool,
+    cut: bool,
+) -> Result<String, String> {
+    if !is_directory && cut {
+        return move_managed_sql_file(root_path, source_path, target_root_path, directory_path);
+    }
+    let source = if is_directory {
+        managed_child_directory(root_path, source_path)?
+    } else {
+        let file = managed_file(root_path, source_path)?;
+        if !std::fs::symlink_metadata(&file).map_err(|e| e.to_string())?.file_type().is_file() {
+            return Err("Only regular files can be copied".into());
+        }
+        file
+    };
+    let (directory, directory_depth) = sql_transfer_destination(target_root_path, directory_path)?;
+    if is_directory && directory.starts_with(&source) {
+        return Err("A folder cannot be pasted into itself or a descendant".into());
+    }
+    let name = source.file_name().ok_or("Missing SQL entry name")?;
+    let target = directory.join(name);
+    let display_path = Path::new(directory_path).join(name).to_string_lossy().into_owned();
+    if source == target && cut {
+        return Ok(display_path);
+    }
+    match std::fs::symlink_metadata(&target) {
+        Ok(_) => return Err("A file or folder with this name already exists".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    if cut {
+        // Validate the full subtree before moving the source. Never delete a user folder to emulate a cross-device rename.
+        walk_sql_directory(&source, None, directory_depth + 1, &mut Vec::new()).map_err(|e| e.to_string())?;
+        rename_directory_without_replacing(&source, &target).map_err(|e| e.to_string())?;
+    } else if is_directory {
+        copy_sql_directory(&source, &directory, &target, directory_depth + 1).map_err(|e| e.to_string())?;
+    } else {
+        let stage = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
+        std::fs::copy(&source, stage.path()).map_err(|e| e.to_string())?;
+        stage.persist_noclobber(&target).map_err(|e| e.error.to_string())?;
+    }
+    Ok(display_path)
+}
+
+#[tauri::command]
+pub async fn transfer_sql_entry_in_folder(
+    root_path: String,
+    source_path: String,
+    target_root_path: String,
+    directory_path: String,
+    is_directory: bool,
+    cut: bool,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        transfer_sql_entry(&root_path, &source_path, &target_root_path, &directory_path, is_directory, cut)
+    })
+    .await
+    .map_err(|e| format!("Failed to transfer SQL entry: {e}"))?
 }
 
 #[tauri::command]
@@ -914,6 +1107,254 @@ pub async fn delete_sql_folder_in_folder(root_path: String, folder_path: String)
     })
     .await
     .map_err(|error| format!("Failed to delete SQL folder: {error}"))?
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_copy_preserves_root_and_nested_modes_after_copying_the_contents() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let destination = to.path().to_str().unwrap();
+        for root_mode in [0o755, 0o710, 0o555] {
+            let name = format!("scripts-{root_mode:o}");
+            let source = from.path().join(&name);
+            let target = to.path().join(&name);
+            let directories = [("private/empty", 0o750), ("private", 0o700), ("locked", 0o500), ("", root_mode)];
+            std::fs::create_dir_all(source.join("private/empty")).unwrap();
+            std::fs::create_dir(source.join("locked")).unwrap();
+            std::fs::write(source.join("locked/query.sql"), "SELECT 1").unwrap();
+            for (subdir, mode) in directories {
+                std::fs::set_permissions(source.join(subdir), std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            transfer_sql_entry(root, source.to_str().unwrap(), destination, destination, true, false).unwrap();
+            for dir in [&source, &target] {
+                assert_eq!(std::fs::read_to_string(dir.join("locked/query.sql")).unwrap(), "SELECT 1");
+                for (subdir, mode) in directories {
+                    let path = dir.join(subdir);
+                    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, mode, "{path:?}");
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conflicting_copy_removes_read_only_staging_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let locked = from.path().join("locked");
+        let existing = to.path().join("existing");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("query.sql"), "SELECT 1").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        std::fs::write(&existing, "keep").unwrap();
+        assert!(copy_sql_directory(from.path(), to.path(), &existing, 1).is_err());
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), "keep");
+        assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 1);
+        assert_eq!(locked.metadata().unwrap().permissions().mode() & 0o777, 0o500);
+        std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn copies_and_cuts_across_roots_without_clobbering() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let destination = to.path().to_str().unwrap();
+        let dir = from.path().join("scripts");
+        let file = dir.join("one.sql");
+        std::fs::create_dir_all(dir.join("sub/empty")).unwrap();
+        std::fs::write(&file, [0xff, 0x00]).unwrap();
+        std::fs::write(dir.join("sub/readme.txt"), "notes").unwrap();
+        for source in [&file, &dir] {
+            let path = source.to_str().unwrap();
+            let target = to.path().join(source.file_name().unwrap());
+            let transfer = |cut| transfer_sql_entry(root, path, destination, destination, source == &dir, cut);
+            assert_eq!(transfer(false).unwrap(), target.to_str().unwrap());
+            assert!(source.exists());
+            assert!(transfer(false).is_err());
+            assert!(transfer(true).is_err());
+            assert!(source.exists());
+            if source == &dir {
+                assert!(target.join("sub/empty").is_dir());
+                assert_eq!(std::fs::read_to_string(target.join("sub/readme.txt")).unwrap(), "notes");
+                std::fs::remove_dir_all(&target).unwrap();
+            } else {
+                assert_eq!(std::fs::read(&target).unwrap(), [0xff, 0x00]);
+                std::fs::remove_file(&target).unwrap();
+            }
+            transfer(true).unwrap();
+            assert!(!source.exists());
+            assert!(target.exists());
+        }
+    }
+
+    #[test]
+    fn rejects_recursive_pastes_root_moves_and_unmanaged_destinations() {
+        let from = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let other = outside.path().to_str().unwrap();
+        let parent = from.path().join("scripts");
+        let child = parent.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let path = parent.to_str().unwrap();
+        for cut in [false, true] {
+            for (src, dst) in [(root, other), (path, path), (path, child.to_str().unwrap()), (path, other)] {
+                assert!(transfer_sql_entry(root, src, root, dst, true, cut).is_err());
+            }
+            assert!(transfer_sql_entry(root, root, other, other, true, cut).is_err());
+        }
+        assert!(child.exists());
+    }
+
+    #[test]
+    fn file_pastes_stop_at_the_last_scanned_directory() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let target_root = to.path().to_str().unwrap();
+        let mut visible = to.path().to_owned();
+        for _ in 0..MAX_SCAN_DEPTH {
+            visible.push("d");
+        }
+        let hidden = visible.join("overflow");
+        std::fs::create_dir_all(&hidden).unwrap();
+        for cut in [false, true] {
+            let name = if cut { "move.sql" } else { "copy.sql" };
+            let file = from.path().join(name);
+            std::fs::write(&file, "SELECT 1").unwrap();
+            let paste = |dest: &Path| {
+                transfer_sql_entry(root, file.to_str().unwrap(), target_root, dest.to_str().unwrap(), false, cut)
+            };
+            assert!(paste(&hidden).is_err());
+            assert!(!hidden.join(name).exists());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "SELECT 1");
+            paste(&visible).unwrap();
+            assert_eq!(std::fs::read_to_string(visible.join(name)).unwrap(), "SELECT 1");
+            assert_eq!(file.exists(), !cut);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shallow_link_target_does_not_bypass_the_display_depth_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str().unwrap();
+        let source = tmp.path().join("one.sql");
+        std::fs::write(&source, "SELECT 1").unwrap();
+        let shallow = tmp.path().join("shallow");
+        std::fs::create_dir(&shallow).unwrap();
+        let mut deep = tmp.path().to_owned();
+        for _ in 0..MAX_SCAN_DEPTH {
+            deep.push("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let alias = deep.join("alias");
+        std::os::unix::fs::symlink(&shallow, &alias).unwrap();
+        assert!(move_managed_sql_file(root, source.to_str().unwrap(), root, alias.to_str().unwrap()).is_err());
+        assert!(source.exists());
+        assert!(!shallow.join("one.sql").exists());
+    }
+
+    #[test]
+    fn rejects_transfers_that_would_hide_a_subfolder_beyond_the_scan_limit() {
+        let from = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let folder = from.path().join("scripts");
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        let mut destination = from.path().to_owned();
+        for _ in 1..MAX_SCAN_DEPTH {
+            destination.push("dir");
+        }
+        std::fs::create_dir_all(&destination).unwrap();
+        for cut in [false, true] {
+            assert!(transfer_sql_entry(root, folder.to_str().unwrap(), root, destination.to_str().unwrap(), true, cut)
+                .is_err());
+            assert!(folder.join("nested").exists());
+            assert!(!destination.join("scripts").exists());
+
+            // One level shallower puts the last subfolder exactly at the scan limit.
+            let visible = destination.parent().unwrap();
+            transfer_sql_entry(root, folder.to_str().unwrap(), root, visible.to_str().unwrap(), true, cut).unwrap();
+            assert!(visible.join("scripts/nested").is_dir());
+            assert_eq!(folder.exists(), !cut);
+            std::fs::remove_dir_all(visible.join("scripts")).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_leaves_a_replaced_or_populated_directory_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let reservation = std::fs::symlink_metadata(&target).unwrap();
+        std::fs::write(target.join("keep.sql"), "SELECT 2").unwrap();
+        release_directory_reservation(&target, &reservation);
+        assert_eq!(std::fs::read_to_string(target.join("keep.sql")).unwrap(), "SELECT 2");
+
+        std::fs::rename(&target, root.path().join("moved")).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        release_directory_reservation(&target, &reservation);
+        assert!(target.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_rename_fallback_reserves_names_and_rolls_back_only_its_empty_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("one.sql"), "SELECT 1").unwrap();
+
+        std::fs::create_dir(&target).unwrap();
+        assert_eq!(
+            reserve_and_rename_directory(&source, &target).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+        std::fs::remove_dir(&target).unwrap();
+        std::fs::write(&target, "existing").unwrap();
+        assert!(reserve_and_rename_directory(&source, &target).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "existing");
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(root.path().join("missing"), &target).unwrap();
+        assert!(reserve_and_rename_directory(&source, &target).is_err());
+        assert!(target.is_symlink());
+        std::fs::remove_file(&target).unwrap();
+
+        assert!(reserve_and_rename_directory(&root.path().join("missing"), &target).is_err());
+        assert!(!target.exists());
+        reserve_and_rename_directory(&source, &target).unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read_to_string(target.join("one.sql")).unwrap(), "SELECT 1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_aborts_the_copy_without_leaving_partial_entries() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let destination = to.path().to_str().unwrap();
+        let dir = from.path().join("scripts");
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(from.path(), dir.join("loop")).unwrap();
+        assert!(transfer_sql_entry(root, dir.to_str().unwrap(), destination, destination, true, false).is_err());
+        assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 0);
+    }
 }
 
 #[cfg(test)]

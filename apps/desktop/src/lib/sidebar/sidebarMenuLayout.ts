@@ -44,7 +44,7 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
 };
 
 const recommendedPrimaryActions: Partial<Record<SidebarMenuScope, readonly string[]>> = {
-  connection: ["contextMenu.serverDashboard", "contextMenu.processList", "contextMenu.sqlServerTrace", "contextMenu.instanceInfo", "contextMenu.damengJobAdmin", "contextMenu.configureVisibleObjects", "visibleSchemas.title"],
+  connection: ["contextMenu.serverDashboard", "contextMenu.processList", "contextMenu.sqlServerTrace", "sqlServerReplicaHealth.title", "contextMenu.instanceInfo", "contextMenu.damengJobAdmin", "contextMenu.configureVisibleObjects", "visibleSchemas.title"],
   database: ["contextMenu.forceRefreshTableStructures", "contextMenu.exportDatabase", "sidebar.togglePinnedObject", "contextMenu.tableNameFilters", "visibleSchemas.title"],
   schema: ["contextMenu.forceRefreshTableStructures", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   table: ["contextMenu.peekStructure", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
@@ -152,6 +152,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "contextMenu.userAdmin",
     "contextMenu.processList",
     "contextMenu.sqlServerTrace",
+    "sqlServerReplicaHealth.title",
     "contextMenu.serverDashboard",
     "contextMenu.instanceInfo",
     "contextMenu.damengUsers",

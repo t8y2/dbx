@@ -568,6 +568,8 @@ const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => impo
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
+const SqlServerReplicaHealthDialog = defineAsyncComponent(() => import("@/components/admin/SqlServerReplicaHealthDialog.vue"));
+const replicaHealthConnection = shallowRef<Pick<ConnectionConfig, "id" | "name"> | null>(null);
 const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
 const oracleTableGrantsTarget = shallowRef<{ connectionId: string; database: string; schema: string; tableName: string; catalog?: string } | null>(null);
@@ -2527,6 +2529,17 @@ async function openSqlServerActivityTrace() {
     queryStore.openSqlServerActivityTrace(node.connectionId);
   } catch (e: any) {
     toastConnectFailed(node.connectionId, e);
+  }
+}
+
+async function openSqlServerReplicaHealth() {
+  const connection = connectionStore.getConfig(activeNode.value.connectionId || "");
+  if (!connection || effectiveDatabaseTypeForConnection(connection) !== "sqlserver") return;
+  try {
+    await connectionStore.ensureConnected(connection.id);
+    replicaHealthConnection.value = { id: connection.id, name: connection.name };
+  } catch (error) {
+    toastConnectFailed(connection.id, error);
   }
 }
 
@@ -8527,6 +8540,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     }
     if (currentDatabaseType() === "sqlserver") {
       items.push({ sidebarActionId: "contextMenu.sqlServerTrace", label: t("contextMenu.sqlServerTrace"), action: openSqlServerActivityTrace, icon: Activity });
+      items.push({ sidebarActionId: "sqlServerReplicaHealth.title", label: t("sqlServerReplicaHealth.title"), action: openSqlServerReplicaHealth, icon: Activity });
     }
     if (
       node.connectionId &&
@@ -10540,6 +10554,7 @@ defineExpose({
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
+  <SqlServerReplicaHealthDialog v-if="replicaHealthConnection" :key="replicaHealthConnection.id" :connection-id="replicaHealthConnection.id" :connection-name="replicaHealthConnection.name" @close="replicaHealthConnection = null" />
   <Dialog
     :open="!!aliasDialog"
     @update:open="

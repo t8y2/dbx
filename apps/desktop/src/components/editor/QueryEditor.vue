@@ -3068,7 +3068,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               });
               const isRefactorRename = update.transactions.some((tr) => tr.isUserEvent("refactor.renameAlias"));
               const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression() || isRefactorRename;
-              if (!suppressCompletionAutoStart && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
+              if (!suppressCompletionAutoStart && settingsStore.editorSettings.sqlCompletionEnabled !== false && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
                 let insertedText = "";
                 let removedText = "";
                 update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
@@ -3270,6 +3270,21 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
 });
 onMounted(codeMirrorLifecycle.initialize);
 
+watch(
+  () => settingsStore.editorSettings.sqlCompletionEnabled,
+  (enabled) => {
+    if (!enabled) {
+      clearPendingCompletionEnter();
+      clearPendingCompletionTab();
+      clearBatchColumnSelectionSession();
+      applyEditorCompletionExtension();
+      return;
+    }
+    applyEditorCompletionExtension();
+    prefetchCompletionTablesIfEnabled();
+  },
+);
+
 // When completionTriggerMode changes, close any open typing session
 // that would no longer be allowed under the new mode.
 watch(
@@ -3421,7 +3436,7 @@ watch(
 );
 
 function prefetchCompletionTablesIfEnabled() {
-  if (props.prefetchCompletion) void completionMetadata.prefetchCompletionTables();
+  if (props.prefetchCompletion && settingsStore.editorSettings.sqlCompletionEnabled !== false) void completionMetadata.prefetchCompletionTables();
 }
 
 watch([() => props.connectionId, () => props.database, () => props.catalog, () => props.schema], () => {
@@ -3640,10 +3655,14 @@ watch(
 function applyEditorCompletionExtension() {
   completion.invalidateRequests();
   if (!view.value || !codeMirrorRuntime.completionComp || !codeMirrorRuntime.buildSqlCompletionExtension) return;
+  const completionEnabled = settingsStore.editorSettings.sqlCompletionEnabled !== false;
+  if (!completionEnabled && codeMirrorRuntime.codeMirrorCompletionStatus?.(view.value.state)) {
+    codeMirrorRuntime.codeMirrorCloseCompletion?.(view.value);
+  }
   view.value.dispatch({
     effects: codeMirrorRuntime.completionComp.reconfigure(codeMirrorRuntime.buildSqlCompletionExtension()),
   });
-  if (codeMirrorRuntime.codeMirrorCompletionStatus?.(view.value.state) === "active") {
+  if (completionEnabled && codeMirrorRuntime.codeMirrorCompletionStatus?.(view.value.state) === "active") {
     codeMirrorRuntime.codeMirrorStartCompletion?.(view.value);
   }
 }

@@ -111,7 +111,7 @@ function source(file: string): string {
 }
 
 const methodScopeSnapshot = {
-  "kv.rs": [4, 3, 0, 1, 4, 4],
+  "kv.rs": [4, 1, 0, 1, 4, 3],
   "txn.rs": [0, 1, 0, 0, 0, 1],
   "blocking.rs": [2, 0, 0, 0, 2, 0],
   "status.rs": [2, 0, 0, 0, 0, 0],
@@ -119,7 +119,7 @@ const methodScopeSnapshot = {
   "health.rs": [0, 0, 0, 0, 4, 0],
   "agent.rs": [6, 2, 0, 0, 3, 2],
   "session.rs": [1, 3, 0, 0, 3, 3],
-  "acl.rs": [9, 3, 0, 1, 9, 3],
+  "acl.rs": [10, 3, 0, 1, 10, 3],
   "enterprise.rs": [5, 2, 0, 1, 3, 2],
   "mesh/config_entries.rs": [2, 1, 0, 1, 2, 2],
   "mesh/intentions.rs": [6, 1, 0, 2, 6, 3],
@@ -148,6 +148,11 @@ describe("Consul Core endpoint contract", () => {
       else if (scope === "read") expect(code).toMatch(/append_scope\(&mut url, true\)|request_json\([\s\S]*?true|send_json\([\s\S]*?true|read_list\(/);
       else if (scope === "write") expect(code).toMatch(/append_scope\(&mut url, false\)|request_json\([\s\S]*?false|send_json\([\s\S]*?false|ensure_writable/);
     }
+  });
+
+  it("takes and releases locks in a transaction, which is a PUT with write scope", () => {
+    expect(source("kv.rs")).toContain("self.txn(ConsulTxnRequest { operations: vec![check, change] })");
+    expect(source("txn.rs")).toMatch(/async fn txn\([\s\S]*?append_scope\(&mut url, false\);\s*let response = self\.send\(Method::PUT, url/);
   });
 
   it("centralizes scoped requests and ACL token headers", () => {
@@ -189,7 +194,7 @@ describe("Consul Core endpoint contract", () => {
         count(/Method::POST/g),
         count(/Method::DELETE/g),
         count(/(?:request_json|send_json)\([^;]*?true/g) + count(/append_scope\(&mut url, true/g) + count(/read_list\(/g),
-        count(/(?:request_json|send_json)\([^;]*?false/g) + count(/append_scope\(&mut url, false/g) + count(/request_json_unscoped\(/g),
+        count(/(?:request_json|send_json)\([^;]*?false/g) + count(/append_scope\(&mut url, false/g) + count(/request_json_unscoped\(/g) + count(/self\.txn\(/g),
       ]).toEqual(expected);
     }
   });

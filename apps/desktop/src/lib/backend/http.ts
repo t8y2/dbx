@@ -6513,6 +6513,70 @@ export async function closePluginLocalFile(_pluginId: string, _handleId: string)
   throw new Error("Plugin local file access is not available in the web backend");
 }
 
+export async function pickPluginLocalFolder(_pluginId: string, _sessionId: string, _readOnly?: boolean, _defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+  throw new Error("Plugin folder picking is not available in the web backend");
+}
+
+export async function listPluginLocalFolder(_pluginId: string, _folderHandleId: string, _options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: Array<{ name: string; relativePath: string; kind: "file" | "directory"; size?: number; modifiedAt?: number }>; truncated: boolean }> {
+  throw new Error("Plugin folder enumeration is not available in the web backend");
+}
+
+export async function readPluginLocalFolderText(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<string> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function readPluginLocalFolderBinary(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<string> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function readPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string, _maxSizeBytes?: number, _encoding?: string): Promise<never> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function inspectPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileStatus> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function writePluginLocalFolderText(_pluginId: string, _folderHandleId: string, _relativePath: string, _content: string, _create = true): Promise<void> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function writePluginLocalFolderEditorEntry(
+  _pluginId: string,
+  _folderHandleId: string,
+  _relativePath: string,
+  _content: string,
+  _encoding = "auto",
+  _options: { expectedContentHash?: string; expectedMissing?: boolean } = {},
+): Promise<import("@/lib/backend/tauri").ExternalSqlFileWriteResult> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function closePluginLocalFolder(_pluginId: string, _folderHandleId: string): Promise<void> {
+  throw new Error("Plugin folder handle is not available in the web backend");
+}
+
+export async function writePluginLocalFolderBinary(_pluginId: string, _folderHandleId: string, _relativePath: string, _dataBase64: string, _create = true, _offset?: number): Promise<void> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function recentPluginLocalFolders(_pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>> {
+  return [];
+}
+
+export async function forgetPluginLocalFolderGrant(_pluginId: string, _reference: string): Promise<boolean> {
+  return false;
+}
+
+export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string, _sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }> {
+  // Folder grants are a desktop host capability; the web build never wires this.
+  throw new Error("Plugin folder reopening is unavailable in the web build");
+}
+
+export async function closePluginSessionFolders(_pluginId: string, _sessionId: string): Promise<number> {
+  return 0;
+}
+
 export async function openPluginMedia(_pluginId: string, _method: string, _params: Record<string, unknown>): Promise<string> {
   throw new Error("Plugin media URLs are not available in the web backend");
 }

@@ -1877,6 +1877,9 @@ onBeforeUnmount(() => {
                           <div class="mt-1">
                             {{ t("dataCompare.keyColumnsInline", { columns: item.keyColumns.join(", ") }) }}
                           </div>
+                          <div v-if="item.syncBlockedByRowversion" class="mt-1 text-amber-700 dark:text-amber-400">
+                            {{ t("dataCompare.rowversionSyncBlocked") }}
+                          </div>
                           <div v-if="item.status === 'different'" class="mt-1">
                             {{
                               t("dataCompare.selectedInline", {

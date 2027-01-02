@@ -224,4 +224,23 @@ describe("optional per-user DBX data directory", () => {
     expect(template.indexOf("WriteUninstaller")).toBeLessThan(template.indexOf("${If} $DbxDataDirectoryFor == $INSTDIR"));
     expect(template).not.toMatch(/RMDir.*\$DbxDataDirectory/);
   });
+
+  it("forgets this installation's mapping only on a real uninstall without deleting the selected data", () => {
+    const uninstall = template.slice(template.indexOf("Section Uninstall"));
+    expect(uninstall).toContain('${If} $UpdateMode <> 1\n    DeleteRegValue HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR"');
+    expect(uninstall).not.toMatch(/DeleteRegKey.*DBX_DATADIRS_KEY|RMDir.*DbxDataDirectory/i);
+  });
+
+  it("uses the unelevated user context for directory creation and the write probe", () => {
+    const leave = template.slice(template.indexOf("Function DbxDataLeave"), template.indexOf("; 6. Start menu shortcut page"));
+    expect(leave).toContain("PathIsUNCW");
+    expect(leave).toContain("PathGetDriveNumberW");
+    expect(leave).toContain("GetTokenInformation");
+    expect(leave).toContain("ImpersonateLoggedOnUser");
+    const probe = leave.slice(leave.indexOf("ImpersonateLoggedOnUser"), leave.indexOf("RevertToSelf"));
+    expect(probe).toMatch(/IsUserAnAdmin[^]*\$0 = 0[^]*SHCreateDirectoryExW[^]*GetTempFileNameW[^]*DeleteFileW/);
+    expect(leave).toMatch(/ImpersonateLoggedOnUser[^]*\$0 = 0\s+Goto dbx_data_invalid/);
+    expect(leave).toMatch(/RevertToSelf[^]*\$0 = 0[^]*Quit/);
+    expect(probe.slice(probe.indexOf("IsUserAnAdmin"))).not.toMatch(/Goto|Abort|Return|MessageBox/);
+  });
 });

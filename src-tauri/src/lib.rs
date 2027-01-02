@@ -2254,7 +2254,7 @@ pub fn run() {
     let _runtime = Box::leak(Box::new(runtime));
     tauri::async_runtime::set(runtime_handle);
 
-    startup_recovery::initialize();
+    startup_recovery::initialize(&data_dir_resolution);
     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("Failed to install rustls crypto provider");
     append_startup_probe("runtime prerequisites configured");
     #[cfg(target_os = "windows")]
@@ -2670,7 +2670,7 @@ pub fn run() {
             if !temporary {
                 let app_identifier = app.config().identifier.clone();
                 let backups = tauri::async_runtime::block_on(async {
-                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
+                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier).await
                 });
                 match backups {
                     Ok(backups) => {
@@ -3087,6 +3087,21 @@ pub fn run() {
             commands::plugin_file::plugin_file_read,
             commands::plugin_file::plugin_file_write,
             commands::plugin_file::plugin_file_close,
+            commands::plugin_file::plugin_file_pick_folder,
+            commands::plugin_file::plugin_file_recent_folders,
+            commands::plugin_file::plugin_file_forget_folder_grant,
+            commands::plugin_file::plugin_file_open_folder_ref,
+            commands::plugin_file::plugin_file_folder_close_all,
+            commands::plugin_file::plugin_file_folder_close_session,
+            commands::plugin_file::plugin_file_folder_list,
+            commands::plugin_file::plugin_file_folder_read_text,
+            commands::plugin_file::plugin_file_folder_read_binary,
+            commands::plugin_file::plugin_file_folder_open_entry,
+            commands::plugin_file::plugin_file_folder_write_text,
+            commands::plugin_file::plugin_file_folder_write_editor_entry,
+            commands::plugin_file::plugin_file_folder_inspect_entry,
+            commands::plugin_file::plugin_file_folder_write_binary,
+            commands::plugin_file::plugin_file_folder_close,
             commands::plugin_media::plugin_media_open,
             commands::plugin_media::plugin_media_close,
             commands::plugin_storage::plugin_ui_storage_get,

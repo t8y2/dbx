@@ -6,6 +6,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::models::*;
 
+const BACKUP_STATE_FILE: &str = "state.db";
+
 #[derive(Clone)]
 pub struct BackupStore {
     pub(crate) directory: PathBuf,
@@ -37,6 +39,11 @@ fn schedules(conn: &Connection) -> Result<Vec<BackupSchedule>, String> {
     let mut statement = conn.prepare("SELECT payload FROM schedules ORDER BY id").map_err(sql_error)?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(sql_error)?;
     rows.map(|row| decode(row.map_err(sql_error)?)).collect()
+}
+
+fn has_active_runs(conn: &Connection) -> Result<bool, String> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))", [], |row| row.get(0))
+        .map_err(sql_error)
 }
 
 fn run_rows(conn: &Connection) -> Result<Vec<BackupRun>, String> {
@@ -116,7 +123,7 @@ impl BackupStore {
         let dir = self.directory.clone();
         tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let mut conn = Connection::open(dir.join("state.db")).map_err(sql_error)?;
+            let mut conn = Connection::open(dir.join(BACKUP_STATE_FILE)).map_err(sql_error)?;
             conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql_error)?;
             conn.execute_batch("PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
@@ -125,6 +132,22 @@ impl BackupStore {
                 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);").map_err(sql_error)?;
             action(&mut conn)
         }).await.map_err(|e| e.to_string())?
+    }
+
+    pub fn state_exists(&self) -> Result<bool, String> {
+        self.directory.join(BACKUP_STATE_FILE).try_exists().map_err(|err| err.to_string())
+    }
+
+    /// An enabled schedule needs a worker even when its next run is in the future.
+    pub async fn needs_worker(&self) -> Result<bool, String> {
+        if !self.state_exists()? {
+            return Ok(false);
+        }
+        self.access(|conn| {
+            let tx = conn.transaction().map_err(sql_error)?;
+            Ok(has_active_runs(&tx)? || schedules(&tx)?.iter().any(|schedule| schedule.enabled))
+        })
+        .await
     }
 
     pub async fn snapshot(&self) -> Result<BackupSnapshot, String> {
@@ -315,12 +338,7 @@ impl BackupStore {
     /// rechecks deadlines in the same transaction that inserts the jobs.
     pub(super) async fn has_pending_work(&self) -> Result<bool, String> {
         self.access(|conn| {
-            let pending: bool = conn
-                .query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))", [], |row| {
-                    row.get(0)
-                })
-                .map_err(sql_error)?;
-            if pending {
+            if has_active_runs(conn)? {
                 return Ok(true);
             }
             let now = Utc::now();

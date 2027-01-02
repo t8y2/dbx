@@ -221,6 +221,7 @@ import { disposeAllSqlServerActivityTraces, disposeSqlServerActivityTrace } from
 import type { SavedSqlFile } from "@/types/database";
 import i18n, { currentLocale } from "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { repeatingChangesData, STATEMENT_NOT_REPEATED } from "@/lib/query/repeatedStatement";
 import type { SqlExecutionTargetContext } from "@/lib/database/sqlExecutionTargetRegistry";
 import { targetDefaultDatabase } from "@/lib/database/sqlExecutionTargetCapabilities";
 import type { DriverProfileWorkspaceScope } from "@/lib/database/driverProfileExtensions";
@@ -3767,10 +3768,22 @@ export const useQueryStore = defineStore("query", () => {
     });
   }
 
-  function openExternalSqlFile(connectionId: string, database: string, path: string, sql: string, version?: QueryTab["externalSqlFileVersion"], catalog?: string, schema?: string, reveal?: { line: number; column?: number }, encoding: QueryTab["externalSqlEncoding"] = "auto") {
+  function openExternalSqlFile(
+    connectionId: string,
+    database: string,
+    path: string,
+    sql: string,
+    version?: QueryTab["externalSqlFileVersion"],
+    catalog?: string,
+    schema?: string,
+    reveal?: { line: number; column?: number },
+    encoding: QueryTab["externalSqlEncoding"] = "auto",
+    folderEntry?: QueryTab["externalSqlFolderEntry"],
+  ) {
     const normalizedPath = normalizeExternalSqlPath(path);
     const existing = tabs.value.find((tab) => tab.mode === "query" && tab.externalSqlPath && normalizeExternalSqlPath(tab.externalSqlPath) === normalizedPath);
     if (existing) {
+      if (folderEntry) existing.externalSqlFolderEntry = folderEntry;
       if (reveal) existing.editorRevealRequest = { id: ++contentRevealSeq, line: reveal.line, column: reveal.column };
       switchTab(existing.id);
       return existing.id;
@@ -3794,6 +3807,7 @@ export const useQueryStore = defineStore("query", () => {
       sql,
       originalSql: sql,
       externalSqlPath: path,
+      externalSqlFolderEntry: folderEntry,
       externalSqlEncoding: encoding,
       externalSqlFileVersion: version,
       editorRevealRequest: reveal ? { id: ++contentRevealSeq, line: reveal.line, column: reveal.column } : undefined,
@@ -4971,12 +4985,40 @@ export const useQueryStore = defineStore("query", () => {
     tab.externalSqlFileMissing = true;
   }
 
+  function updateExternalSqlFolderEntryPath(tab: QueryTab, previousPath: string, nextPath: string) {
+    const entry = tab.externalSqlFolderEntry;
+    if (!entry) return;
+    const previous = normalizeExternalSqlPath(previousPath);
+    const next = normalizeExternalSqlPath(nextPath);
+    const relative = entry.relativePath
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    if (!previous || !next || !relative) return;
+    const suffix = `/${relative}`;
+    if (!previous.endsWith(suffix)) return;
+    const root = previous.slice(0, -suffix.length);
+    if (root && next !== root && !next.startsWith(`${root}/`)) {
+      entry.blocked = true;
+      return;
+    }
+    const relocated = root ? next.slice(root.length).replace(/^\/+/, "") : next.replace(/^\/+/, "");
+    if (relocated) {
+      entry.relativePath = relocated;
+      entry.blocked = false;
+    } else {
+      entry.blocked = true;
+    }
+    return;
+  }
+
   function relocateExternalSqlFilePath(previousPath: string, nextPath: string, version?: QueryTab["externalSqlFileVersion"]) {
     const previous = normalizeExternalSqlPath(previousPath);
     if (!previous) return;
     for (const tab of tabs.value) {
       if (tab.mode !== "query" || !tab.externalSqlPath || normalizeExternalSqlPath(tab.externalSqlPath) !== previous) continue;
       tab.externalSqlPath = nextPath;
+      updateExternalSqlFolderEntryPath(tab, previousPath, nextPath);
       if (version) tab.externalSqlFileVersion = version;
       tab.externalSqlIgnoredFileVersion = undefined;
       tab.externalSqlFileMissing = undefined;
@@ -4991,7 +5033,11 @@ export const useQueryStore = defineStore("query", () => {
     for (const tab of tabs.value) {
       if (tab.mode !== "query" || !tab.externalSqlPath) continue;
       const relocated = relocateExternalSqlPathWithinFolder(tab.externalSqlPath, previousPath, nextPath);
-      if (relocated) tab.externalSqlPath = relocated;
+      if (relocated) {
+        const previousFilePath = tab.externalSqlPath;
+        tab.externalSqlPath = relocated;
+        updateExternalSqlFolderEntryPath(tab, previousFilePath, relocated);
+      }
     }
     refreshExternalSqlFileTitles();
   }
@@ -6633,6 +6679,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.savedSqlId = savedSqlId;
     tab.isDefaultQuery = useSavedSqlStore().getFile(savedSqlId)?.isDefaultQuery === true;
     tab.externalSqlPath = undefined;
+    tab.externalSqlFolderEntry = undefined;
     tab.externalSqlCustomTitle = undefined;
     tab.externalSqlEncoding = undefined;
     tab.externalSqlFileVersion = undefined;
@@ -6652,6 +6699,7 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
     tab.externalSqlPath = path;
+    tab.externalSqlFolderEntry = undefined;
     tab.externalSqlEncoding = encoding;
     tab.externalSqlFileVersion = version;
     tab.externalSqlIgnoredFileVersion = undefined;
@@ -8549,6 +8597,8 @@ export const useQueryStore = defineStore("query", () => {
        * Explicit executions keep capturing runs.
        */
       refreshActiveResultRun?: boolean;
+      /** The user agreed to run SQL that changes data again. */
+      repeatConfirmed?: boolean;
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: (executionTab: QueryTab) => void;
@@ -8827,9 +8877,11 @@ export const useQueryStore = defineStore("query", () => {
     let appliedQueryResultMaxRowsOverride: number | undefined;
     let pageProbeLimit: number | undefined;
     let batchPagination: BatchQueryPaginationPlan | undefined;
+    let batchStatementPlans: BatchQueryPaginationPlan["statements"] | undefined;
     let oracleBatch: OracleBatchRowIds | undefined;
     let pageOffset: number | undefined;
     let countSql: string | undefined;
+    let changesData = false;
     let exactQueryRowBound: number | undefined;
     let useAgentResultSession = false;
     let needsOffsetReplay = false;
@@ -8975,6 +9027,9 @@ export const useQueryStore = defineStore("query", () => {
 
       // Redis command execution — split multi-line input into individual commands
       if (conn?.db_type === "redis") {
+        if (options?.refreshActiveResultRun && !options.repeatConfirmed && (await repeatingChangesData(sql, "redis"))) {
+          throw new Error(STATEMENT_NOT_REPEATED);
+        }
         await connStore.ensureConnected(executionConnectionId, options?.passiveReconnect ? { skipIfClosedByUser: true, passive: true } : undefined);
         if (execution.cancelled()) return false;
         let currentDb = Number(executionDatabase) || Number(tab.database) || 0;
@@ -9717,6 +9772,8 @@ export const useQueryStore = defineStore("query", () => {
         });
         const canPaginateSqlServerUseScript = !!sqlServerUseScript && !!plan.pageSql && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number";
         if (plan.paginationError) throw new Error(plan.paginationError);
+        changesData = plan.changesData === true;
+        if (changesData && options?.refreshActiveResultRun && !options.repeatConfirmed) throw new Error(STATEMENT_NOT_REPEATED);
         const boundedCursorPagination = !options?.appendResult && plan.useAgentResultSession && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number" ? limitQueryPagination({ limit: plan.pageLimit, offset: plan.pageOffset }, queryResultMaxRows) : undefined;
         const effectiveCursorOffset = boundedCursorPagination?.offset ?? pagination.offset;
         if (effectiveDbType === "oceanbase-oracle" && tab.autoCommit === false && plan.useAgentResultSession && !plan.pageSql && effectiveCursorOffset > 0 && !pagination.sessionId) {
@@ -9739,7 +9796,7 @@ export const useQueryStore = defineStore("query", () => {
           paginationRowNumberColumn = plan.paginationRowNumberColumn;
         }
         if (!plan.pageSql && !plan.useAgentResultSession && !sqlServerUseScript) {
-          batchPagination = await prepareBatchQueryPagination(
+          const plannedBatch = await prepareBatchQueryPagination(
             {
               sql: sqlBeforePagination,
               queryBaseSql,
@@ -9753,8 +9810,11 @@ export const useQueryStore = defineStore("query", () => {
             api.prepareQueryPaginationExecutionPlan,
             sqlStatementParameterOptions,
             execution.cancelled,
+            changesData,
           );
-          if (batchPagination) {
+          batchStatementPlans = plannedBatch?.statements;
+          if (plannedBatch?.statements.some((statement) => statement?.pageSql && !statement.changesData)) {
+            batchPagination = plannedBatch;
             sqlToExecute = batchPagination.sql;
             // The batch SQL already contains each statement's LIMIT/OFFSET;
             // expose one logical page bound to the common execution options so
@@ -9763,6 +9823,8 @@ export const useQueryStore = defineStore("query", () => {
             pageOffset = pagination.offset;
           }
         }
+      } else if (tab.mode === "query") {
+        if (options?.refreshActiveResultRun && !options.repeatConfirmed && (await repeatingChangesData(sqlToExecute, effectiveDbType))) throw new Error(STATEMENT_NOT_REPEATED);
       } else if (tab.mode === "data") {
         const requestedPagination = {
           limit: options?.pagination?.limit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize),
@@ -10341,11 +10403,15 @@ export const useQueryStore = defineStore("query", () => {
       // Attach page state before applying recovery's statement-index offset.
       // Multiple result sets from an unplanned statement must not shift the
       // next query's plan; prefer the backend's explicit statement index.
-      if (batchPagination) {
-        const statementPlans = batchPagination.statements;
+      if (batchStatementPlans) {
+        const statementPlans = batchStatementPlans;
         annotatedResults.results = annotatedResults.results.map((result, index) => {
           const statementIndex = result.statement_index ?? (annotatedResults.results.length === statementPlans.length ? index : undefined);
           const plan = statementIndex === undefined ? undefined : statementPlans[statementIndex];
+          if (plan?.changesData) {
+            result.changes_data = true;
+            return result;
+          }
           if (!plan?.pageSql || plan.pageLimit === undefined || plan.pageOffset === undefined || result.execution_error || result.server_message || result.columns.length === 0) return result;
           const probe = effectiveDbType === "mysql" && !!plan.pageProbeSql;
           const pagedResult = stripPaginationRowNumber(probe ? trimQueryPageProbe(result, plan.pageLimit) : result, plan.paginationRowNumberColumn);
@@ -10366,6 +10432,7 @@ export const useQueryStore = defineStore("query", () => {
           });
         });
       }
+      if (changesData && !batchStatementPlans && annotatedResults.results.length === 1) annotatedResults.results[0]!.changes_data = true;
       if (oracleBatch) bindOracleBatchRowIds(annotatedResults.results, oracleBatch, markResultReplayUnavailable);
       const results = offsetBatchQueryResultIndexes(annotatedResults.results, batchResume?.startStatementIndex ?? 0);
       const rawPage = results.length === 1 ? results[0] : undefined;

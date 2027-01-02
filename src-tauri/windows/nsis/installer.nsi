@@ -485,19 +485,70 @@ Function DbxDataLeave
   ${If} $DbxDataDirectory == ""
     Return
   ${EndIf}
-  System::Call 'shlwapi::PathIsRelativeW(w "$DbxDataDirectory") i .r0'
-  ${If} $0 != 0
+  ; Reject drive-relative and current-drive paths, which are not absolute
+  ; paths to Rust. Pass the selection as data, never as a System signature.
+  StrCpy $4 $DbxDataDirectory
+  System::Call 'shlwapi::PathIsUNCW(w r4) i .r0'
+  ${If} $0 = 0
+    System::Call 'shlwapi::PathGetDriveNumberW(w r4) i .r0'
+    ${If} $0 = -1
+      Goto dbx_data_invalid
+    ${EndIf}
+    StrCpy $0 $4 1 2
+    ${If} $0 != "\"
+    ${AndIf} $0 != "/"
+      Goto dbx_data_invalid
+    ${EndIf}
+  ${EndIf}
+
+  ; A UAC restart can write to folders that the normal DBX process cannot.
+  ; In that case use our own linked, non-elevated token for both operations.
+  ; If it is unavailable, do not silently fall back to the admin probe.
+  Call DbxUpdateElevationStatus
+  ${If} $DbxIsAdmin != 0
+    System::Call 'advapi32::OpenProcessToken(p -1, i 8, *p .r1) i .r0'
+    ${If} $0 = 0
+      Goto dbx_data_invalid
+    ${EndIf}
+    System::Call 'advapi32::GetTokenInformation(p r1, i 19, *p .r2, i ${NSIS_PTR_SIZE}, *i .r3) i .r0'
+    System::Call 'kernel32::CloseHandle(p r1)'
+    ${If} $0 = 0
+      Goto dbx_data_invalid
+    ${EndIf}
+    System::Call 'advapi32::ImpersonateLoggedOnUser(p r2) i .r0'
+    System::Call 'kernel32::CloseHandle(p r2)'
+    ${If} $0 = 0
+      Goto dbx_data_invalid
+    ${EndIf}
+  ${EndIf}
+
+  ; Keep all exits, UI and installation work outside the limited context.
+  StrCpy $5 0
+  System::Call 'shell32::IsUserAnAdmin() i .r0'
+  ${If} $0 = 0
+    System::Call 'shell32::SHCreateDirectoryExW(p 0, w r4, p 0) i .r0'
+    ${If} $0 = 0
+    ${OrIf} $0 = 183
+      System::Call 'kernel32::GetTempFileNameW(w r4, w "dbx", i 0, w .r3) i .r0'
+      ${If} $0 != 0
+        System::Call 'kernel32::DeleteFileW(w r3) i .r5'
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $DbxIsAdmin != 0
+    System::Call 'advapi32::RevertToSelf() i .r0'
+    ${If} $0 = 0
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+  ${EndIf}
+  ${If} $5 != 0
+    Return
+  ${EndIf}
+
+  dbx_data_invalid:
     MessageBox MB_ICONEXCLAMATION "$(dbxDataInvalid)"
     Abort
-  ${EndIf}
-  ClearErrors
-  CreateDirectory "$DbxDataDirectory"
-  GetTempFileName $0 "$DbxDataDirectory"
-  ${If} ${Errors}
-    MessageBox MB_ICONEXCLAMATION "$(dbxDataInvalid)"
-    Abort
-  ${EndIf}
-  Delete "$0"
 FunctionEnd
 
 ; 6. Start menu shortcut page
@@ -1281,6 +1332,13 @@ Section Uninstall
   RMDir /REBOOTOK "$INSTDIR\\{{this}}"
   {{/each}}
   RMDir "$INSTDIR"
+
+  ; Retain custom data on disk. Forget only this installation's pointer
+  ; on a real uninstall, not during the installer's /UPDATE handoff.
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR"
+    ClearErrors
+  ${EndIf}
 
   ; Remove shortcuts if not updating
   ${If} $UpdateMode <> 1

@@ -15,6 +15,7 @@ use super::response::{
     decode_json_body, decode_json_response, decode_text_response, ensure_success, is_consul_kv_not_found,
     ConsulResponseMetadata, MAX_RESPONSE_BYTES,
 };
+use super::txn::{operation, ConsulTxnKvOperation, ConsulTxnRequest, ConsulTxnVerb};
 use super::types::ConsulKvEntry;
 
 const MAX_VALUE_BYTES: usize = 512 * 1024;
@@ -91,26 +92,17 @@ impl ConsulClient {
             return Err("CONSUL_CAS_CONFLICT: The Consul KV key no longer exists".to_string());
         }
 
-        let cas = current.as_ref().map(|entry| entry.modify_index).unwrap_or(0);
         let flags = request
             .flags
             .as_ref()
             .map(parse_u64)
             .transpose()?
             .unwrap_or_else(|| current.as_ref().map(|entry| entry.flags).unwrap_or(0));
-        let mut url = self.kv_url(&request.key)?;
-        self.append_scope(&mut url, false);
-        url.query_pairs_mut()
-            .append_pair("acquire", session)
-            .append_pair("cas", &cas.to_string())
-            .append_pair("flags", &flags.to_string());
-        let response =
-            ensure_success(self.send(Method::PUT, url, Some(bytes)).await?, "acquire Consul KV lock", self.token())
-                .await?;
-        let acquired = decode_text_response(response, "acquire Consul KV lock").await?;
-        if acquired.trim() != "true" {
-            return Err("CONSUL_LOCK_CONFLICT: Consul refused lock acquisition".to_string());
-        }
+        let mut lock = operation(ConsulTxnVerb::Lock, &request.key);
+        lock.value = Some(request.value);
+        lock.flags = Some(KvInt64(flags.to_string()));
+        lock.session = Some(session.to_string());
+        self.change_lock(current.as_ref().map(|entry| entry.modify_index), lock).await?;
         Ok(ConsulLockResponse { acquired: true, key: request.key, session: session.to_string() })
     }
 
@@ -120,21 +112,28 @@ impl ConsulClient {
         if current.session.as_deref() != Some(session) {
             return Err("CONSUL_LOCK_SESSION_MISMATCH: Only the Session holding this key can release it".to_string());
         }
-        let bytes = decode_consul_value(current.value.as_deref())?;
-        let mut url = self.kv_url(key)?;
-        self.append_scope(&mut url, false);
-        url.query_pairs_mut()
-            .append_pair("release", session)
-            .append_pair("cas", &current.modify_index.to_string())
-            .append_pair("flags", &current.flags.to_string());
-        let response =
-            ensure_success(self.send(Method::PUT, url, Some(bytes)).await?, "release Consul KV lock", self.token())
-                .await?;
-        let released = decode_text_response(response, "release Consul KV lock").await?;
-        if released.trim() != "true" {
-            return Err("CONSUL_LOCK_CONFLICT: Consul refused lock release".to_string());
-        }
+        let mut unlock = operation(ConsulTxnVerb::Unlock, key);
+        unlock.value = Some(value_from_bytes(&decode_consul_value(current.value.as_deref())?));
+        unlock.flags = Some(KvInt64(current.flags.to_string()));
+        unlock.session = Some(session.to_string());
+        self.change_lock(Some(current.modify_index), unlock).await?;
         Ok(ConsulLockResponse { acquired: false, key: key.to_string(), session: session.to_string() })
+    }
+
+    /// Takes or gives back a lock, if the key is still as it was read. Consul does not take a lock and
+    /// an index in one request, but in one transaction.
+    async fn change_lock(&self, index: Option<u64>, change: ConsulTxnKvOperation) -> Result<(), String> {
+        let mut check = match index {
+            Some(_) => operation(ConsulTxnVerb::CheckIndex, &change.key),
+            None => operation(ConsulTxnVerb::CheckNotExists, &change.key),
+        };
+        check.index = index.map(|index| KvInt64(index.to_string()));
+        let result = self.txn(ConsulTxnRequest { operations: vec![check, change] }).await?;
+        if result.committed {
+            return Ok(());
+        }
+        let why = result.errors.into_iter().map(|error| error.message).collect::<Vec<_>>().join("; ");
+        Err(format!("CONSUL_LOCK_CONFLICT: Consul refused to change the lock: {why}"))
     }
 
     pub async fn list_recursive(
@@ -553,7 +552,34 @@ fn decode_continuation(value: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{serve_once, test_client};
     use super::*;
+
+    #[tokio::test]
+    async fn a_lock_is_taken_with_the_index_in_one_transaction() {
+        for (index, check, known) in
+            [(Some(7), "check-index", serde_json::json!(7)), (None, "check-not-exists", serde_json::Value::Null)]
+        {
+            let body = r#"{"Results":null,"Errors":[{"OpIndex":1,"What":"locked by another"}]}"#;
+            let (url, request_rx) = serve_once(format!(
+                "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ))
+            .await;
+            let mut lock = operation(ConsulTxnVerb::Lock, "app/lock");
+            lock.value = Some(value_from_bytes(b"held"));
+            lock.session = Some("session".to_string());
+            let refused = test_client(url).await.change_lock(index, lock).await.unwrap_err();
+            assert!(refused.contains("LOCK_CONFLICT") && refused.contains("locked by another"));
+
+            let request = request_rx.await.unwrap();
+            let wire: serde_json::Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(wire[0]["KV"]["Verb"], check);
+            assert_eq!(wire[0]["KV"]["Index"], known);
+            assert_eq!(wire[1]["KV"]["Verb"], "lock");
+            assert_eq!(wire[1]["KV"]["Session"], "session");
+        }
+    }
 
     #[test]
     fn u64_fields_accept_the_full_unsigned_range_only() {

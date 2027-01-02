@@ -11248,6 +11248,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "SQLセマンティック診断",
     sqlSemanticDiagnosticsEnabledDescription: "既定では結果の列名の重複のみをローカルで確認します。オフにしてから再度オンにすると、不明なテーブルや列も確認します。既定値に戻すとローカル確認のみになります。",
     confirmDangerousSqlExecution: "危険な操作の前に確認",
+    sqlConfirmationOperations: "エディターで確認が必要な SQL 操作",
+    confirmUnfilteredUpdatesOnly: "外側に WHERE 句がない場合のみ UPDATE を確認する",
     confirmDangerousSqlExecutionDescription: "無効時、危険なSQLおよびテーブル行やドキュメントの削除が警告ダイアログなしで実行されます。",
     blockDdlExecution: "対話的な DDL 実行をブロック（誤操作防止）",
     blockDdlExecutionDescription: "有効時、誤操作によるスキーマ変更を防ぐため、SQL エディター、複数データベース実行、AI 自動実行、テーブル構造エディター保存の前に CREATE・ALTER・DROP・TRUNCATE・RENAME などの DDL 文をブロックします。",

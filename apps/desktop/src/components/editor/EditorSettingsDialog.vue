@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { normalizeDangerousSqlOperations, SQL_CONFIRMATION_OPERATIONS } from "@/lib/sql/sqlConfirmation";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
 import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
@@ -952,6 +953,8 @@ const editRestoreSqlFromSourcePasteEnabled = ref(settingsStore.editorSettings.re
 const editSqlSemanticDiagnosticsMode = ref<SqlSemanticDiagnosticsMode>(settingsStore.editorSettings.sqlSemanticDiagnosticsMode);
 const editSqlDiagnostics = computed(() => sqlDiagnosticsPolicy(editSqlSemanticDiagnosticsMode.value));
 const editConfirmDangerousSqlExecution = ref(settingsStore.editorSettings.confirmDangerousSqlExecution);
+const editDangerousSqlOperations = ref(normalizeDangerousSqlOperations(settingsStore.editorSettings.dangerousSqlOperations));
+const editConfirmUnfilteredUpdatesOnly = ref(settingsStore.editorSettings.confirmUnfilteredUpdatesOnly === true);
 const editBlockDdlExecution = ref(settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution);
 const editContinueOnErrorOnBatch = ref(settingsStore.editorSettings.continueOnErrorOnBatch);
 const editConfirmUnsavedSqlClose = ref(settingsStore.editorSettings.confirmUnsavedSqlClose);
@@ -1563,6 +1566,8 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     restoreSqlFromSourcePasteEnabled: editRestoreSqlFromSourcePasteEnabled.value,
     sqlSemanticDiagnosticsMode: editSqlSemanticDiagnosticsMode.value,
     confirmDangerousSqlExecution: editConfirmDangerousSqlExecution.value,
+    dangerousSqlOperations: normalizeDangerousSqlOperations(editDangerousSqlOperations.value),
+    confirmUnfilteredUpdatesOnly: editConfirmUnfilteredUpdatesOnly.value,
     blockDdlExecution: editConfirmDangerousSqlExecution.value && editBlockDdlExecution.value,
     continueOnErrorOnBatch: editContinueOnErrorOnBatch.value,
     confirmUnsavedSqlClose: editConfirmUnsavedSqlClose.value,
@@ -2468,6 +2473,8 @@ function syncEditorSettingsDraftFromStore() {
   editRestoreSqlFromSourcePasteEnabled.value = settingsStore.editorSettings.restoreSqlFromSourcePasteEnabled;
   editSqlSemanticDiagnosticsMode.value = settingsStore.editorSettings.sqlSemanticDiagnosticsMode;
   editConfirmDangerousSqlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution;
+  editDangerousSqlOperations.value = normalizeDangerousSqlOperations(settingsStore.editorSettings.dangerousSqlOperations);
+  editConfirmUnfilteredUpdatesOnly.value = settingsStore.editorSettings.confirmUnfilteredUpdatesOnly === true;
   editBlockDdlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution;
   editContinueOnErrorOnBatch.value = settingsStore.editorSettings.continueOnErrorOnBatch;
   editConfirmUnsavedSqlClose.value = settingsStore.editorSettings.confirmUnsavedSqlClose;
@@ -2707,6 +2714,8 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   restoreSqlFromSourcePasteEnabled: editRestoreSqlFromSourcePasteEnabled,
   sqlSemanticDiagnosticsMode: editSqlSemanticDiagnosticsMode,
   confirmDangerousSqlExecution: editConfirmDangerousSqlExecution,
+  dangerousSqlOperations: editDangerousSqlOperations,
+  confirmUnfilteredUpdatesOnly: editConfirmUnfilteredUpdatesOnly,
   blockDdlExecution: editBlockDdlExecution,
   confirmUnsavedSqlClose: editConfirmUnsavedSqlClose,
   appCloseUnsavedTabsMode: editAppCloseUnsavedTabsMode,
@@ -3257,6 +3266,8 @@ async function persistSettings() {
     // reporting unsaved changes after a successful apply.
     editRedisDatabaseDisplayLimit.value = settingsStore.editorSettings.redisDatabaseDisplayLimit;
     editConfirmDangerousSqlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution;
+    editDangerousSqlOperations.value = normalizeDangerousSqlOperations(settingsStore.editorSettings.dangerousSqlOperations);
+    editConfirmUnfilteredUpdatesOnly.value = settingsStore.editorSettings.confirmUnfilteredUpdatesOnly === true;
     editBlockDdlExecution.value = settingsStore.editorSettings.blockDdlExecution;
     editPreferredExportPath.value = settingsStore.editorSettings.preferredExportPath;
     editDamengClientBinDir.value = settingsStore.editorSettings.damengClientBinDir;
@@ -3435,6 +3446,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editRestoreSqlFromSourcePasteEnabled.value = DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled;
     editSqlSemanticDiagnosticsMode.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
     editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
+    editDangerousSqlOperations.value = [...DEFAULT_EDITOR_SETTINGS.dangerousSqlOperations];
+    editConfirmUnfilteredUpdatesOnly.value = DEFAULT_EDITOR_SETTINGS.confirmUnfilteredUpdatesOnly;
     editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
     editContinueOnErrorOnBatch.value = DEFAULT_EDITOR_SETTINGS.continueOnErrorOnBatch;
     editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
@@ -3704,6 +3717,8 @@ function resetAllDefaults() {
   editRestoreSqlFromSourcePasteEnabled.value = DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled;
   editSqlSemanticDiagnosticsMode.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
   editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
+  editDangerousSqlOperations.value = [...DEFAULT_EDITOR_SETTINGS.dangerousSqlOperations];
+  editConfirmUnfilteredUpdatesOnly.value = DEFAULT_EDITOR_SETTINGS.confirmUnfilteredUpdatesOnly;
   editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
   editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
   editAppCloseUnsavedTabsMode.value = DEFAULT_EDITOR_SETTINGS.appCloseUnsavedTabsMode;
@@ -10495,6 +10510,19 @@ onUnmounted(() => {
                   </div>
 
                   <div v-if="editConfirmDangerousSqlExecution" class="mt-3 border-t border-border/60 pt-3">
+                    <fieldset class="mb-4 space-y-2 text-xs">
+                      <legend class="text-muted-foreground">{{ t("settings.sqlConfirmationOperations") }}</legend>
+                      <div class="flex flex-wrap gap-x-4 gap-y-2">
+                        <label v-for="operation in SQL_CONFIRMATION_OPERATIONS" :key="operation" class="flex items-center gap-1.5">
+                          <input v-model="editDangerousSqlOperations" type="checkbox" :value="operation" />
+                          {{ operation }}
+                        </label>
+                      </div>
+                      <label v-if="editDangerousSqlOperations.includes('UPDATE')" class="flex items-center gap-1.5">
+                        <input v-model="editConfirmUnfilteredUpdatesOnly" type="checkbox" />
+                        {{ t("settings.confirmUnfilteredUpdatesOnly") }}
+                      </label>
+                    </fieldset>
                     <div data-editor-block-ddl-execution class="-mx-1.5 -my-1 flex min-w-0 items-start justify-between gap-4 rounded-md px-1.5 py-1">
                       <div class="min-w-0 space-y-1.5">
                         <div class="flex items-center gap-1.5">

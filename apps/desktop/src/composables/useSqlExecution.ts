@@ -44,7 +44,7 @@ import { translateBackendError } from "@/i18n/backend-errors";
 import type { SqlExecutionDeferredReason, SqlExecutionNotStartedReason, SqlExecutionOutcome } from "@/lib/sql/sqlExecutionOutcome";
 import { isObjectDependencySection } from "@/lib/database/objectDependencyDetails";
 
-const DANGER_RE = /^\s*(DROP|DELETE|TRUNCATE|ALTER|UPDATE|MERGE|REPLACE)\b/i;
+import { requiresSqlConfirmation, type SqlConfirmationSettings } from "@/lib/sql/sqlConfirmation";
 
 interface SqlExecutionOptions {
   openInNewResultTab?: boolean;
@@ -162,7 +162,7 @@ function isDangerousMeilisearchRequest(method: "GET" | "POST" | "PUT" | "PATCH" 
   return !(pathname === "/multi-search" || /\/search$/i.test(pathname) || /\/facet-search$/i.test(pathname) || /\/similar$/i.test(pathname) || /\/documents\/fetch$/i.test(pathname));
 }
 
-export function isDangerousSql(sql: string, databaseType?: DatabaseType): boolean {
+export function isDangerousSql(sql: string, databaseType?: DatabaseType, settings?: SqlConfirmationSettings): boolean {
   if (databaseType === "elasticsearch" || databaseType === "easysearch" || databaseType === "meilisearch" || databaseType === "solr" || databaseType === "couchdb") {
     const requests = splitSqlStatementRanges(sql, databaseType)
       .map((statement) => parseElasticsearchRestRequestTarget(statement.sql))
@@ -179,8 +179,7 @@ export function isDangerousSql(sql: string, databaseType?: DatabaseType): boolea
       );
     }
   }
-  const cleaned = stripSqlComments(sql);
-  return cleaned.split(";").some((stmt) => DANGER_RE.test(stmt));
+  return requiresSqlConfirmation(sql, databaseType, settings);
 }
 
 function primarySqlOperation(sql: string): string {
@@ -316,7 +315,7 @@ export function useSqlExecution(deps: {
       databaseType,
       confirmDangerousSqlExecution: settingsStore.editorSettings.confirmDangerousSqlExecution,
       blockDdlExecution: settingsStore.editorSettings.blockDdlExecution,
-      isDangerousSql,
+      isDangerousSql: (text, dialect) => isDangerousSql(text, dialect, settingsStore.editorSettings),
     });
   }
 

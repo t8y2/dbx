@@ -9436,6 +9436,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "SQL anlamsal tanılama",
     sqlSemanticDiagnosticsEnabledDescription: "Varsayılan olarak yalnızca yinelenen sonuç sütunu adları yerel olarak denetlenir. Bilinmeyen tablo ve sütunları da denetlemek için kapatıp yeniden açın. Yalnızca yerel denetimlere dönmek için varsayılanları geri yükleyin.",
     confirmDangerousSqlExecution: "Tehlikeli işlemlerden önce onayla",
+    sqlConfirmationOperations: "Düzenleyicide onaylanacak SQL işlemleri",
+    confirmUnfilteredUpdatesOnly: "UPDATE işlemini yalnızca dış WHERE koşulu yoksa onayla",
     confirmDangerousSqlExecutionDescription: "Kapatıldığında tehlikeli SQL ile tablo satırı veya belge silme işlemleri uyarı iletişim kutusu olmadan çalışır.",
     blockDdlExecution: "Etkileşimli DDL yürütmesini engelle (hata koruması)",
     blockDdlExecutionDescription:

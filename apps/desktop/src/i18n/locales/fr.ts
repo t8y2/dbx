@@ -11390,6 +11390,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "Diagnostics sémantiques SQL",
     sqlSemanticDiagnosticsEnabledDescription: "Par défaut, seuls les doublons de noms de colonnes sont vérifiés en local. Désactivez puis réactivez cette option pour détecter aussi les tables et colonnes inconnues. Rétablissez les valeurs par défaut pour revenir aux contrôles locaux.",
     confirmDangerousSqlExecution: "Confirmer avant les opérations dangereuses",
+    sqlConfirmationOperations: "Opérations SQL à confirmer dans l’éditeur",
+    confirmUnfilteredUpdatesOnly: "Confirmer UPDATE uniquement en l’absence de clause WHERE externe",
     confirmDangerousSqlExecutionDescription: "Si désactivé, le SQL dangereux et les suppressions de lignes de table ou de documents s’exécutent sans boîte de dialogue d’avertissement.",
     blockDdlExecution: "Bloquer l’exécution DDL interactive (anti-erreur)",
     blockDdlExecutionDescription:

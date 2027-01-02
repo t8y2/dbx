@@ -12538,6 +12538,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "Семантическая диагностика SQL",
     sqlSemanticDiagnosticsEnabledDescription: "По умолчанию локально проверяются только повторы имён столбцов результата. Выключите и снова включите проверку, чтобы также выявлять неизвестные таблицы и столбцы. Сбросьте настройки, чтобы вернуться к локальной проверке.",
     confirmDangerousSqlExecution: "Подтверждать перед опасными операциями",
+    sqlConfirmationOperations: "Операции SQL с подтверждением в редакторе",
+    confirmUnfilteredUpdatesOnly: "Подтверждать UPDATE только при отсутствии внешнего условия WHERE",
     confirmDangerousSqlExecutionDescription: "Если отключено, опасный SQL и удаление строк таблиц или документов выполняются без предупреждающего диалога.",
     blockDdlExecution: "Блокировать интерактивное выполнение DDL (защита от ошибок)",
     blockDdlExecutionDescription:

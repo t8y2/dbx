@@ -7088,6 +7088,7 @@ export default withEnglishFallback({
     loadedMembers: "已載入 {loaded} / 共 {total} 個成員",
     entries: "{count} 筆項目",
     streamData: "Stream 資料",
+    streamSearchProgress: "已檢查 {checked} 則訊息 · 符合 {matched} 則",
     streamEntryTime: "項目 ID 中的時間（本地時區）",
     consumerGroups: "消費者群組",
     group: "群組",

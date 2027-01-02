@@ -353,13 +353,14 @@ pub async fn redis_stream_entries_in_db_core(
     key_raw: &str,
     cursor: Option<&str>,
     newest_first: bool,
+    query: Option<&str>,
 ) -> Result<RedisStreamPage, String> {
     ensure_redis_pool(state, connection_id).await?;
     let pool = state.pool_handle(connection_id).await.ok_or("Connection not found")?;
     match &pool {
         PoolKind::Redis(redis) => {
             let key = redis_driver::redis_key_raw_to_bytes(key_raw)?;
-            match redis.as_ref() {
+            let page = match redis.as_ref() {
                 RedisConnection::Direct(con) => {
                     let mut con = con.lock().await;
                     redis_driver::select_db(&mut *con, db).await?;
@@ -370,7 +371,8 @@ pub async fn redis_stream_entries_in_db_core(
                     let mut con = redis_driver::cluster_key_connection_in_db(cluster, &key, db).await?;
                     redis_driver::get_stream_entries_page_with_order(&mut con, &key, cursor, newest_first).await
                 }
-            }
+            }?;
+            Ok(page.filter_entries(query))
         }
         _ => Err("Not a Redis connection".to_string()),
     }

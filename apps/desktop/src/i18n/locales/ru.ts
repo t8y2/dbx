@@ -9277,6 +9277,7 @@ export default withEnglishFallback({
     loadedMembers: "Загружено {loaded} из {total} элементов",
     entries: "{count} записей",
     streamData: "Данные потока",
+    streamSearchProgress: "Проверено записей: {checked} · Совпадений: {matched}",
     streamEntryTime: "Время, закодированное в ID записи (местное время)",
     consumerGroups: "Группы потребителей",
     group: "Группа",

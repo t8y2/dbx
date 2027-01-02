@@ -8201,6 +8201,7 @@ export default withEnglishFallback({
     loadedMembers: "{loaded} de {total} miembros cargados",
     entries: "{count} entradas",
     streamData: "Datos del stream",
+    streamSearchProgress: "Entradas revisadas: {checked} · Coincidencias: {matched}",
     streamEntryTime: "Hora codificada en el ID de la entrada (hora local)",
     consumerGroups: "Grupos de consumidores",
     group: "Grupo",

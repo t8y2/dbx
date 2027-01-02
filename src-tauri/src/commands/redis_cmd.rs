@@ -165,6 +165,7 @@ pub async fn redis_get_stream_entries(
     key_raw: String,
     cursor: Option<String>,
     newest_first: Option<bool>,
+    query: Option<String>,
 ) -> Result<RedisStreamPage, String> {
     dbx_core::redis_ops::redis_stream_entries_in_db_core(
         &state,
@@ -173,6 +174,7 @@ pub async fn redis_get_stream_entries(
         &key_raw,
         cursor.as_deref(),
         newest_first.unwrap_or_default(),
+        query.as_deref(),
     )
     .await
 }

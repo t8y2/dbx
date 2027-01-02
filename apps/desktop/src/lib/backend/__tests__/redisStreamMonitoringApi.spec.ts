@@ -18,6 +18,14 @@ describe("Redis stream monitoring Tauri API", () => {
     vi.unstubAllGlobals();
   });
 
+  it("forwards the Stream filter and raw cursor only when supplied", async () => {
+    const { redisGetStreamEntries } = await import("@/lib/backend/tauri");
+    await redisGetStreamEntries("redis-1", 2, "b3JkZXJz", "1700000000000-49", true, "reject");
+    expect(mocks.invoke).toHaveBeenCalledWith("redis_get_stream_entries", { connectionId: "redis-1", db: 2, keyRaw: "b3JkZXJz", cursor: "1700000000000-49", newestFirst: true, query: "reject" });
+    await redisGetStreamEntries("redis-1", 2, "b3JkZXJz");
+    expect(mocks.invoke.mock.lastCall?.[1]).not.toHaveProperty("query");
+  });
+
   it("invokes the group, consumer, and pending read commands with binary-safe raw names", async () => {
     mocks.invoke.mockResolvedValue(undefined);
     const { redisGetStreamConsumers, redisGetStreamGroups, redisGetStreamPending } = await import("@/lib/backend/tauri");
@@ -82,6 +90,18 @@ describe("Redis stream monitoring HTTP API", () => {
     const [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
     return { url, body: JSON.parse(String(init.body)) as Record<string, unknown> };
   }
+
+  it("posts filtered and ordinary Stream reads to the same endpoint", async () => {
+    const fetchMock = stubFetch();
+    const { redisGetStreamEntries } = await import("@/lib/backend/http");
+    await redisGetStreamEntries("redis-1", 2, "b3JkZXJz", "1700000000000-49", true, "reject");
+    expect(lastCall(fetchMock)).toEqual({
+      url: "/api/redis/get-stream-entries",
+      body: { connectionId: "redis-1", db: 2, keyRaw: "b3JkZXJz", cursor: "1700000000000-49", newestFirst: true, query: "reject" },
+    });
+    await redisGetStreamEntries("redis-1", 2, "b3JkZXJz");
+    expect(lastCall(fetchMock).body).toEqual({ connectionId: "redis-1", db: 2, keyRaw: "b3JkZXJz" });
+  });
 
   it("posts group, consumer, and pending queries to their read-only endpoints", async () => {
     const fetchMock = stubFetch();

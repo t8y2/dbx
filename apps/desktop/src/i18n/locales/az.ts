@@ -6725,6 +6725,7 @@ export default withEnglishFallback({
     loadedMembers: "{total} üzvdən {loaded} yüklənib",
     entries: "{count} qeyd",
     streamData: "Axın verilənləri",
+    streamSearchProgress: "Yoxlanılan qeydlər: {checked} · Uyğun gələnlər: {matched}",
     consumerGroups: "İstehlakçı qrupları",
     group: "Qrup",
     consumers: "İstehlakçılar",

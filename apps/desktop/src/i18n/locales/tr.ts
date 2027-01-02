@@ -6622,6 +6622,7 @@ export default withEnglishFallback({
     loadedMembers: "{total} üyenin {loaded} tanesi yüklendi",
     entries: "{count} girdi",
     streamData: "Akış Verisi",
+    streamSearchProgress: "Kontrol edilen kayıt: {checked} · Eşleşen: {matched}",
     consumerGroups: "Tüketici Grupları",
     group: "Grup",
     consumers: "Tüketiciler",

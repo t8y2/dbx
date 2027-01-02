@@ -7998,6 +7998,7 @@ export default withEnglishFallback({
     loadedMembers: "{loaded} di {total} membri caricati",
     entries: "{count} voci",
     streamData: "Dati stream",
+    streamSearchProgress: "Voci esaminate: {checked} · Corrispondenze: {matched}",
     streamEntryTime: "Ora codificata nell'ID della voce (ora locale)",
     consumerGroups: "Gruppi di consumer",
     group: "Gruppo",

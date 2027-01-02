@@ -7396,6 +7396,7 @@ export default withEnglishFallback({
     loadedMembers: "{loaded} dari {total} member dimuat",
     entries: "{count} entri",
     streamData: "Data Stream",
+    streamSearchProgress: "Entri diperiksa: {checked} · Cocok: {matched}",
     consumerGroups: "Consumer Group",
     group: "Group",
     consumers: "Consumer",

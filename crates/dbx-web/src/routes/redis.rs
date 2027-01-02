@@ -107,6 +107,7 @@ pub struct RedisStreamEntriesRequest {
     pub key_raw: String,
     pub cursor: Option<String>,
     pub newest_first: Option<bool>,
+    pub query: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -502,6 +503,7 @@ pub async fn get_stream_entries(
         &req.key_raw,
         req.cursor.as_deref(),
         req.newest_first.unwrap_or_default(),
+        req.query.as_deref(),
     )
     .await
     .map_err(AppError::from)?;

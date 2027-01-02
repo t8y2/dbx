@@ -275,6 +275,25 @@ pub struct RedisStreamPage {
     pub entries: Vec<RedisStreamEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Entries examined before filtering. Absent for ordinary browsing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned: Option<usize>,
+}
+
+impl RedisStreamPage {
+    /// Filter only after pagination: even an empty result can advance the raw Stream cursor.
+    pub fn filter_entries(mut self, query: Option<&str>) -> Self {
+        if let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) {
+            let needle = query.to_lowercase();
+            self.scanned = Some(self.entries.len());
+            self.entries.retain(|entry| {
+                entry.fields.iter().any(|pair| {
+                    pair.field.to_lowercase().contains(&needle) || pair.value.to_lowercase().contains(&needle)
+                })
+            });
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4555,7 +4574,7 @@ fn stream_entries_page_from_raw(raw: RedisRawValue, cursor: Option<&str>) -> Red
         None
     };
 
-    RedisStreamPage { entries, next_cursor }
+    RedisStreamPage { entries, next_cursor, scanned: None }
 }
 
 pub async fn get_stream_groups<C>(con: &mut C, key: &[u8]) -> Result<Vec<RedisStreamGroup>, String>
@@ -10067,6 +10086,64 @@ mod tests {
         assert_eq!(third.next_cursor, None);
         assert_eq!(ids, expected);
         assert_eq!(con.command_count("XRANGE"), 3);
+    }
+
+    #[tokio::test]
+    async fn stream_search_advances_past_empty_pages_and_keeps_whole_matching_entries() {
+        let rows = |start, end| {
+            RedisRawValue::Array(
+                (start..=end)
+                    .map(|i| {
+                        let status = if i == 51 { "Payment ReJeCtEd" } else { "pending" };
+                        RedisRawValue::Array(vec![
+                            bulk(&format!("1700000000000-{i}")),
+                            RedisRawValue::Array(vec![
+                                bulk("status"),
+                                bulk(status),
+                                bulk("order"),
+                                bulk(&format!("#{i}")),
+                            ]),
+                        ])
+                    })
+                    .collect(),
+            )
+        };
+        let mut con = FakeRedisConnection::new(vec![rows(0, 50), rows(49, 52)]);
+        let first = super::get_stream_entries_page(&mut con, b"orders", None).await.unwrap();
+        assert_eq!(first.clone().filter_entries(Some("  ")), first);
+        assert!(serde_json::to_value(&first).unwrap().get("scanned").is_none());
+        let first = first.filter_entries(Some("reject"));
+        assert!(first.entries.is_empty());
+        assert_eq!(first.scanned, Some(50));
+        assert_eq!(first.next_cursor.as_deref(), Some("1700000000000-49"));
+
+        let last = super::get_stream_entries_page(&mut con, b"orders", first.next_cursor.as_deref())
+            .await
+            .unwrap()
+            .filter_entries(Some(" reject "));
+        assert_eq!(last.scanned, Some(3));
+        assert_eq!(last.next_cursor, None);
+        assert_eq!(last.entries.len(), 1);
+        assert_eq!(last.entries[0].id, "1700000000000-51");
+        assert_eq!(last.entries[0].fields[1].value, "#51");
+        assert_eq!(con.command_count("XRANGE"), 2);
+    }
+
+    #[tokio::test]
+    async fn stream_search_matches_individual_fields_in_reverse_order_without_matching_ids() {
+        let raw = RedisRawValue::Array(
+            ["3-0", "2-0", "1-0"]
+                .map(|id| RedisRawValue::Array(vec![bulk(id), RedisRawValue::Array(vec![bulk("État"), bulk("ok")])]))
+                .into(),
+        );
+        let mut con = FakeRedisConnection::new(vec![raw]);
+        let page = super::get_stream_entries_page_with_order(&mut con, b"orders", Some("3-0"), true).await.unwrap();
+        assert!(page.clone().filter_entries(Some("2-0")).entries.is_empty());
+        assert!(page.clone().filter_entries(Some("tat ok")).entries.is_empty());
+        let matches = page.filter_entries(Some("ét"));
+        assert_eq!(matches.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["2-0", "1-0"]);
+        assert_eq!(matches.scanned, Some(2));
+        assert_eq!(con.command_count("XREVRANGE"), 1);
     }
 
     #[tokio::test]

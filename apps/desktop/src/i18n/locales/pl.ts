@@ -7417,6 +7417,7 @@ export default withEnglishFallback({
     loadedMembers: "Wczytano {loaded} z {total} elementów",
     entries: "Wpisy: {count}",
     streamData: "Dane strumienia",
+    streamSearchProgress: "Sprawdzone wpisy: {checked} · Dopasowania: {matched}",
     consumerGroups: "Grupy konsumentów",
     group: "Grupa",
     consumers: "Odbiorcy",

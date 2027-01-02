@@ -1613,6 +1613,7 @@ export interface ColumnInfo {
 }
 
 export interface SqlServerColumnMetadata extends ColumnInfo {
+  code_page?: number | null;
   is_identity: boolean;
   is_computed: boolean;
   is_hidden: boolean;

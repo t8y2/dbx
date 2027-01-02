@@ -1,13 +1,26 @@
 <script setup lang="ts">
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { reactive, ref, computed, watch, type ComponentPublicInstance } from "vue";
+import { useToast } from "@/composables/useToast";
 import { useI18n } from "vue-i18n";
 import dayjs from "dayjs";
 import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
 import { BackendErrorException } from "@/lib/backend/errorUtils";
 import type { ColumnGenerateConfig, TableGenerateConfig } from "@/lib/dataGrid/dataGenerate";
-import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, formatGeneratedValue, generateTableData, nextIntegerSequenceStart, supportsGeneratedMultiRowValues, UniqueValueGenerationError } from "@/lib/dataGrid/dataGenerate";
+import {
+  defaultGeneratorParams,
+  displayGeneratedValue,
+  findGeneratorKey,
+  fitsGeneratedPreviewString,
+  formatGeneratedPreview,
+  formatGeneratedValue,
+  generateTableData,
+  isUniqueGeneratedColumn,
+  nextIntegerSequenceStart,
+  supportsGeneratedMultiRowValues,
+  UniqueValueGenerationError,
+} from "@/lib/dataGrid/dataGenerate";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { isComputedOrGeneratedColumnInfo } from "@/lib/table/tableEditing";
 import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGeneratePartitionError, type MysqlGeneratePartition } from "@/lib/dataGrid/mysqlGeneratePartitions";
@@ -32,6 +45,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Database, Table, Columns, Loader2, Save, Upload, Settings, ChevronRight, X, AlertCircle, ArrowUp, ArrowDown, Minimize2 } from "@lucide/vue";
 
 const { t } = useI18n();
+const { toast } = useToast();
 const store = useConnectionStore();
 const dbType = computed(() => effectiveDatabaseTypeForConnection(store.getConfig(props.prefillConnectionId ?? "")));
 const open = defineModel<boolean>("open", { default: false });
@@ -246,13 +260,17 @@ async function loadColumns(schema: string, table: string) {
         numericPrecision: c.numeric_precision,
         numericScale: c.numeric_scale,
         characterMaximumLength: c.character_maximum_length,
+        isPrimaryKey: c.is_primary_key,
+        uniqueConstraint: c.is_unique === true || uniqueColumns.has(c.name),
+        collation: c.collation,
+        codePage: "code_page" in c && typeof c.code_page === "number" ? c.code_page : undefined,
       };
       return {
         ...attrs,
         columnName: c.name,
         rowCount: 1000,
         generatorKey: gKey,
-        generatorParams: defaultGeneratorParams(c.name, { ...attrs, isPrimaryKey: c.is_primary_key, uniqueConstraint: uniqueColumns.has(c.name) }, gKey, dbType.value),
+        generatorParams: defaultGeneratorParams(c.name, attrs, gKey, dbType.value),
         isTag: isTdengineTagColumn(c),
       };
     }),
@@ -391,6 +409,29 @@ function changePreviewRowCount(event: Event) {
   input.value = String(rowCount);
   config.rowCount = rowCount;
   if (currentPreview.value.targetRowCount !== rowCount || generationError.value) void regenerate();
+}
+
+function canEditPreviewCell(cell: unknown, index: number) {
+  const column = currentPreview.value.resolvedColumns[index];
+  return typeof cell === "string" && !/[\r\n]/.test(cell) && dbType.value !== "tdengine" && column?.uniqueConstraint === false && !isUniqueGeneratedColumn(column);
+}
+
+function updatePreviewCell(row: number, index: number, input: HTMLInputElement) {
+  const value = input.value;
+  const target = currentPreview.value;
+  if (executing.value || regenerating.value || !canEditPreviewCell(target.rows[row]?.[index], index) || value === target.rows[row][index]) return;
+  const column = target.resolvedColumns[index];
+  if (!fitsGeneratedPreviewString(column, dbType.value, value)) {
+    input.value = String(target.rows[row][index]);
+    toast(t("dataGenerate.previewTooLong", { column: column.columnName, type: column.dataType }), 5000);
+    return;
+  }
+  const rows = target.rows.slice();
+  rows[row] = rows[row].slice();
+  rows[row][index] = value;
+  const config = { ...target, columns: target.resolvedColumns, rowCount: target.targetRowCount };
+  const preview = formatGeneratedPreview(config, dbType.value, rows);
+  generatedResults.value[previewTableIndex.value] = { ...target, ...preview };
 }
 
 function displayPreviewCell(cell: unknown): string {
@@ -1104,7 +1145,17 @@ async function onFileSelected(event: Event) {
                     <tr v-for="(row, ri) in currentPreview.rows.slice(0, 50)" :key="ri" class="border-b border-border" :class="{ 'bg-muted/30': ri % 2 === 1 }">
                       <td class="data-grid-row-number px-2 py-1 border-r border-border text-center text-muted-foreground select-none text-xs">{{ ri + 1 }}</td>
                       <td v-for="(cell, ci) in row" :key="ci" class="px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis select-none font-mono" :class="{ 'text-muted-foreground italic': cell === null || cell === undefined }">
-                        <span class="block truncate">{{ displayPreviewCell(cell) }}</span>
+                        <input
+                          v-if="canEditPreviewCell(cell, ci)"
+                          :value="cell"
+                          :aria-label="currentPreview.columns[ci] + ' ' + (ri + 1)"
+                          :disabled="executing || regenerating"
+                          class="w-full min-w-0 truncate bg-transparent focus:outline-primary"
+                          @change="updatePreviewCell(ri, ci, $event.target as HTMLInputElement)"
+                          @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+                          @keydown.esc.stop="($event.target as HTMLInputElement).value = String(cell)"
+                        />
+                        <span v-else class="block truncate">{{ displayPreviewCell(cell) }}</span>
                       </td>
                     </tr>
                   </tbody>

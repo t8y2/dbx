@@ -1,3 +1,4 @@
+import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
 import type { DatabaseType } from "@/types/database";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { generateTimeInRange } from "@/lib/dataGrid/generatorTimeRange";
@@ -1310,6 +1311,8 @@ export interface ColumnAttrs {
   numericPrecision?: number | null;
   numericScale?: number | null;
   characterMaximumLength?: number | null;
+  collation?: string | null;
+  codePage?: number;
   /// True when a single-column unique constraint (primary key or unique index)
   /// covers this column on the target table.
   uniqueConstraint?: boolean;
@@ -1343,6 +1346,39 @@ function fitCharacterValue(value: string, limit: { length: number; bytes: boolea
   // An empty string is NULL in Oracle. A single multibyte character may
   // already exceed the budget of a non-null VARCHAR2(1 BYTE).
   return end === 0 && value.length > 0 ? "X" : value.slice(0, end);
+}
+
+/** Reject overlong manual edits rather than silently shortening a user's value. */
+export function fitsGeneratedPreviewString(column: ColumnAttrs, databaseType: DatabaseType | undefined, value: string): boolean {
+  const limit = characterLimit(column, databaseType);
+  if (limit) return fitCharacterValue(value, limit) === value;
+  const declared = /^\s*(?:n?(?:var)?char|character(?: varying)?)\s*\(\s*(\d+)\s*\)/i.exec(column.dataType);
+  const length = column.characterMaximumLength ?? Number(declared?.[1]);
+  if (!(length > 0)) return true;
+  // SQL Server counts UTF-16 code units for NCHAR and NVARCHAR.
+  if (databaseType === "sqlserver" && /^\s*n(?:var)?char\b/i.test(column.dataType)) return value.length <= length;
+  if (databaseType === "sqlserver" && /^\s*(?:(?:var)?char|character(?: varying)?)\b/i.test(column.dataType)) {
+    // Use COLLATIONPROPERTY rather than guessing a byte budget from a
+    // language prefix. Older metadata may only have a collation name.
+    const collation = column.collation ?? "";
+    const cp = column.codePage || Number(/_CP(\d+)_/i.exec(collation)?.[1]);
+    const utf8 = cp === 65001 || /_UTF8$/i.test(collation);
+    const dbcs = cp ? [932, 936, 949, 950].includes(cp) : /^(?:SQL_)?(?:Chinese|Japanese|Korean)_/i.test(collation);
+    if (!utf8 && dbcs) {
+      let remaining = length;
+      for (const char of value) {
+        const code = char.charCodeAt(0);
+        const halfWidthKana = (cp === 932 || (!cp && /^Japanese_/i.test(collation))) && code >= 0xff61 && code <= 0xff9f;
+        remaining -= code < 128 || halfWidthKana ? 1 : 2;
+        if (remaining < 0) return false;
+      }
+      return true;
+    }
+    const singleByte = cp ? (cp >= 1250 && cp <= 1258) || [1, 437, 850, 874].includes(cp) : /^(?:Latin1_General|Cyrillic_General|French|Polish)_/i.test(collation);
+    if (!utf8 && singleByte) return value.length <= length;
+    return fitCharacterValue(value, { length, bytes: true }) === value;
+  }
+  return fitCharacterValue(value, { length, bytes: false }) === value;
 }
 
 function oracleNumberShape(attrs: ColumnAttrs, databaseType?: DatabaseType) {
@@ -1390,6 +1426,10 @@ function constrainOracleNumber(params: GeneratorParams, { precision, scale }: { 
 /// Generators that already produce a distinct value per row, so an extra
 /// uniqueness check would only burn attempts without changing the result.
 const INHERENTLY_UNIQUE_GENERATORS = new Set(["sequence", "uuid"]);
+
+export function isUniqueGeneratedColumn(column: ColumnGenerateConfig): boolean {
+  return !!(column.uniqueConstraint || column.isPrimaryKey || column.generatorParams?.unique || INHERENTLY_UNIQUE_GENERATORS.has(column.generatorKey ?? ""));
+}
 
 /**
  * Resolve the default parameters for one column.
@@ -2194,6 +2234,7 @@ export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType
     const temporalValue = formatOracleTemporalValue(stringValue, dataType);
     if (temporalValue) return temporalValue;
   }
+  const escapeBackslash = !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
   if (isJsonType(dataType)) {
     // MySQL (and MariaDB) reject any non-JSON text in a JSON column, so free
     // text from a string generator must land as a JSON string scalar; values
@@ -2201,10 +2242,11 @@ export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType
     const jsonText = isWellFormedJson(stringValue) ? stringValue : JSON.stringify(stringValue);
     // MySQL's lexer consumes backslash escapes inside '...' literals, so the
     // JSON escape sequences must double their backslashes to survive the trip.
-    if (databaseType === "mysql") return quoteGeneratedString(jsonText.replace(/\\/g, "\\\\"));
+    if (escapeBackslash) return quoteGeneratedString(jsonText.replace(/\\/g, "\\\\"));
     return quoteGeneratedString(jsonText);
   }
-  return quoteGeneratedString(stringValue);
+  // Ordinary edited text (e.g. Windows paths) needs the same backslash handling as JSON.
+  return quoteGeneratedString(escapeBackslash ? stringValue.replace(/\\/g, "\\\\") : stringValue);
 }
 
 const POSTGRES_BIT_LITERAL_DATABASES = new Set<string>(["postgres", "kingbase", "highgo", "uxdb", "vastbase", "gaussdb", "opengauss", "redshift", "kwdb"]);
@@ -2353,13 +2395,17 @@ export function createTableGenerateState(config: TableGenerateConfig, databaseTy
 }
 
 /** Generates the next `chunkSize` rows (or whatever remains) and advances `state.nextIndex`. */
-export function generateTableRowsChunk(config: TableGenerateConfig, state: TableGenerateChunkState, chunkSize: number): unknown[][] {
+export function generateTableRowsChunk(config: TableGenerateConfig, state: TableGenerateChunkState, chunkSize: number, preview?: readonly unknown[][]): unknown[][] {
   const rows: unknown[][] = [];
   if (chunkSize <= 0) return rows;
   const total = Math.max(0, config.rowCount);
   const end = Math.min(total, state.nextIndex + chunkSize);
   for (let i = state.nextIndex; i < end; i++) {
     const row = config.columns.map((col, columnIndex) => {
+      // A new streaming session owns its unique generators and TDengine child table.
+      // Reuse ordinary preview values by absolute index, even across small batches.
+      const sample = preview?.[i];
+      if (sample && !state.isTdengineStable && !col.generatorParams?.unique && columnIndex < sample.length) return sample[columnIndex];
       if (state.isTdengineStable && col.isTag && state.tagValues.has(col.columnName)) {
         return state.tagValues.get(col.columnName);
       }
@@ -2473,6 +2519,10 @@ export function splitValueRowsByByteBudget(state: TableGenerateChunkState, value
 export function generateTableData(config: TableGenerateConfig, databaseType?: DatabaseType): GenerateResult {
   const state = createTableGenerateState(config, databaseType);
   const rows = generateTableRowsChunk(config, state, config.rowCount);
+  return formatGeneratedPreview(config, databaseType, rows, state);
+}
+
+export function formatGeneratedPreview(config: TableGenerateConfig, databaseType: DatabaseType | undefined, rows: unknown[][], state = createTableGenerateState(config, databaseType)): GenerateResult {
   const valueRows = rows.map((row) => formatGeneratedRowValues(config, databaseType, state, row));
   const statements = buildGenerateInsertStatements(databaseType, state, valueRows);
   return { columns: state.colNames, rows, sql: statements.join("\n"), statements };

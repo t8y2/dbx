@@ -234,6 +234,9 @@ const SQLSERVER_LEGACY_ENCRYPTION_FALLBACKS: [(&str, tiberius::EncryptionLevel);
 pub struct SqlServerColumnMetadata {
     #[serde(flatten)]
     pub column: ColumnInfo,
+    /// Non-Unicode code page from SQL Server for CHAR/VARCHAR byte limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_page: Option<i32>,
     pub is_identity: bool,
     pub is_computed: bool,
     pub is_hidden: bool,
@@ -3918,7 +3921,12 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
-        collation: row.try_get::<&str, _>("COLLATION_NAME").ok().flatten().map(str::to_string),
+        collation: row
+            .try_get::<&str, _>("COLLATION_NAME")
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
         identity_seed: row
             .try_get::<&str, _>(17)
             .ok()
@@ -3944,6 +3952,7 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     };
     SqlServerColumnMetadata {
         column,
+        code_page: row.get::<i32, _>("CODE_PAGE"),
         is_identity: row.get::<i32, _>(11).unwrap_or(0) == 1,
         is_computed,
         is_hidden: row.get::<i32, _>(13).unwrap_or(0) == 1,
@@ -4052,7 +4061,8 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT, \
-         c.collation_name AS COLLATION_NAME";
+         c.collation_name AS COLLATION_NAME, \
+         CONVERT(INT, COLLATIONPROPERTY(c.collation_name, 'CodePage')) AS CODE_PAGE";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -7797,6 +7807,16 @@ mod tests {
         assert!(!sql.contains("DECLARE @sql nvarchar(max) ="));
         assert!(sql.contains("DECLARE @retention nvarchar(max);"));
         assert!(sql.contains("DECLARE @sql nvarchar(max);"));
+    }
+
+    #[test]
+    fn sqlserver_column_queries_include_effective_column_collation() {
+        for sql in
+            [sqlserver_columns_sql("dbo", "orders"), sqlserver_columns_sql_for_tables("dbo", &["orders".to_string()])]
+        {
+            assert!(sql.contains("c.collation_name AS COLLATION_NAME"));
+            assert!(sql.contains("CONVERT(INT, COLLATIONPROPERTY(c.collation_name, 'CodePage')) AS CODE_PAGE"));
+        }
     }
 
     #[test]

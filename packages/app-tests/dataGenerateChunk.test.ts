@@ -4,6 +4,10 @@ import {
   buildGenerateInsertStatements,
   createTableGenerateState,
   generateTableData,
+  fitsGeneratedPreviewString,
+  formatGeneratedValue,
+  formatGeneratedPreview,
+  formatGeneratedRowValues,
   generateTableRowsChunk,
   splitValueRowsByByteBudget,
   type TableGenerateConfig,
@@ -206,4 +210,68 @@ test("splitValueRowsByByteBudget handles degenerate inputs", () => {
   // maxBytes <= 0 disables splitting and returns a single group.
   assert.deepEqual(splitValueRowsByByteBudget(state, ["(1, 'a')", "(2, 'b')"], 0), [["(1, 'a')", "(2, 'b')"]]);
   assert.deepEqual(splitValueRowsByByteBudget(state, ["(1, 'a')"], -5), [["(1, 'a')"]]);
+});
+
+test("edited preview strings survive batch boundaries, with normal SQL escaping and unique tracking", () => {
+  const config = makeConfig({ rowCount: 3 });
+  config.columns[0].generatorParams!.unique = true;
+  const sample = generateTableData({ ...config, rowCount: 2 }, "postgres");
+  sample.rows[1][1] = "O'Brien";
+  const edited = formatGeneratedPreview(config, "postgres", sample.rows);
+  assert.ok(edited.sql.includes("'O''Brien'"));
+  const state = createTableGenerateState(config, "postgres");
+  const first = generateTableRowsChunk(config, state, 1, edited.rows);
+  const rest = generateTableRowsChunk(config, state, 2, edited.rows);
+  assert.deepEqual(first[0], sample.rows[0]);
+  assert.equal(rest[0][1], "O'Brien");
+  assert.ok(edited.sql.includes(formatGeneratedRowValues(config, "postgres", state, rest[0])));
+  assert.equal(state.uniqueValues[0]?.size, 3);
+  assert.equal(state.nextIndex, 3);
+});
+
+test("manual preview edits respect byte and character budgets without splitting Unicode", () => {
+  const field = { ...makeConfig().columns[1], dataType: "VARCHAR2(3 BYTE)" };
+  assert.equal(fitsGeneratedPreviewString(field, "oracle", "张"), true);
+  assert.equal(fitsGeneratedPreviewString(field, "oracle", "张三"), false);
+  assert.equal(fitsGeneratedPreviewString(field, "oracle", "🌍"), false);
+  assert.equal(fitsGeneratedPreviewString({ ...field, dataType: "VARCHAR2(3 CHAR)" }, "oracle", "张三🌍"), true);
+  assert.equal(fitsGeneratedPreviewString({ ...field, dataType: "VARCHAR(1)" }, "mysql", "🌍"), true);
+  assert.equal(fitsGeneratedPreviewString({ ...field, dataType: "VARCHAR(1)" }, "mysql", "🌍a"), false);
+});
+test("ordinary MySQL text preserves paths, apostrophes and trailing backslashes in previews and inserts", () => {
+  const value = "C:\\temp\\O'Brien\\";
+  assert.equal(formatGeneratedValue(value, "mysql", "varchar(80)"), "'C:\\\\temp\\\\O''Brien\\\\'");
+  assert.equal(formatGeneratedValue(value, "postgres", "varchar(80)"), "'C:\\temp\\O''Brien\\'");
+  const config = makeConfig({ rowCount: 1 });
+  const preview = formatGeneratedPreview(config, "mysql", [[1, value]]);
+  const state = createTableGenerateState(config, "mysql");
+  const [row] = generateTableRowsChunk(config, state, 1, preview.rows);
+  assert.ok(preview.sql.includes(formatGeneratedRowValues(config, "mysql", state, row)));
+});
+
+test("manual edits respect character budgets and dialect-specific escaping", () => {
+  assert.equal(fitsGeneratedPreviewString({ dataType: "varchar", characterMaximumLength: 2 }, "postgres", "🌍ab"), false);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "character varying(2)" }, "postgres", "🌍a"), true);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nvarchar(2)" }, "sqlserver", "🌍a"), false);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nvarchar(max)", characterMaximumLength: -1 }, "sqlserver", "🌍a"), true);
+  for (const dialect of ["doris", "starrocks", "databend"] as const) {
+    assert.equal(formatGeneratedValue("C:\\temp's", dialect), "'C:\\\\temp''s'");
+    assert.equal(formatGeneratedValue("C:\\temp", dialect, "json"), "'\"C:\\\\\\\\temp\"'");
+  }
+  assert.equal(formatGeneratedValue("C:\\temp", "postgres"), "'C:\\temp'");
+});
+
+test("SQL Server edits use byte budgets for CHAR/VARCHAR and UTF-16 budgets only for national character types", () => {
+  for (const dataType of ["varchar(10)", "CHAR", "character varying"]) {
+    const field = { dataType, characterMaximumLength: 10, collation: "Chinese_PRC_CI_AS" };
+    assert.equal(fitsGeneratedPreviewString(field, "sqlserver", "中文测试字"), true);
+    assert.equal(fitsGeneratedPreviewString(field, "sqlserver", "中文测试字节"), false);
+    assert.equal(fitsGeneratedPreviewString(field, "sqlserver", "abcdefgh中"), true);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: "Chinese_PRC_100_CI_AS_SC_UTF8" }, "sqlserver", "abcdefgh中"), false);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: "Latin1_General_CI_AS" }, "sqlserver", "é".repeat(10)), true);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: null }, "sqlserver", "abc中文"), true);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: null }, "sqlserver", "测试文字"), false);
+  }
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nchar(4)" }, "sqlserver", "🌍🌍"), true);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nchar(4)" }, "sqlserver", "🌍🌍a"), false);
 });

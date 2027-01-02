@@ -71,6 +71,17 @@ export function isTableLikeObjectKind(objectKind?: string | null): boolean {
 export function preservesExactTableIdentifier(dbType?: DatabaseType, objectKind?: string | null): boolean {
   return !!dbType && EXACT_TABLE_IDENTIFIER_DATABASES.has(dbType) && isTableLikeObjectKind(objectKind);
 }
+
+export function preservesExactSequenceIdentifier(dbType: DatabaseType | undefined, objectKind: string): boolean {
+  return objectKind === "SEQUENCE" && (dbType === "sundb" || dbType === "oracle");
+}
+
+// Node groups use v8 on native Oracle and v9 on JDBC. Both can already
+// carry the exact-trigger suffix when the owner-specific version is built.
+export function oracleSequenceCacheVersion(dbType: DatabaseType | undefined, version: string): string {
+  return dbType === "oracle" && version.startsWith("objects-") ? `${version}-oracle-sequences-v1` : version;
+}
+
 const XUGU_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "SEQUENCE", "SYNONYM", "PACKAGE", "PACKAGE_BODY", "TYPE", "TYPE_BODY"];
 const FIREBIRD_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION_INTERNAL", "FUNCTION_UDF", "TRIGGER", "SEQUENCE", "INDEX", "PACKAGE"];
 const PACKAGE_MEMBER_EXPANSION_DATABASES = new Set<DatabaseType>(["oracle", "oceanbase-oracle", "xugu"]);

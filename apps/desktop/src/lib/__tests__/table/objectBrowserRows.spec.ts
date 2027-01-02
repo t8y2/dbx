@@ -14,6 +14,16 @@ import {
 import type { TreeNode } from "@/types/database";
 
 describe("buildObjectBrowserRows", () => {
+  it("preserves exact Oracle sequence identifiers for navigation", () => {
+    const names = ["seq", " seq ", " "];
+    const objects = names.map((name) => ({ name, schema: " Owner ", object_type: "SEQUENCE" }));
+    const rows = buildObjectBrowserRows({ objects, database: "db", fallbackSchema: "public", databaseType: "oracle" });
+    expect(new Set(rows.map((row) => row.id)).size).toBe(3);
+    expect(rows.map((row) => row.name)).toEqual(names);
+    expect(rows.every((row) => row.schema === " Owner ")).toBe(true);
+    expect(rows[1]?.displayName).toBe("seq");
+  });
+
   /**
    * #14717 review: PostgreSQL rejects `DROP TABLE` on a foreign table. The row
    * type cannot carry that: `normalizeObjectBrowserType` folds "FOREIGN TABLE"

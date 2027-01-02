@@ -567,6 +567,8 @@ const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./Si
 const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
+const OracleSequenceDialog = defineAsyncComponent(() => import("@/components/objects/OracleSequenceDialog.vue"));
+const oracleSequenceTarget = shallowRef<{ connectionId: string; database: string; schema: string; name: string; catalog?: string }>();
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
@@ -9783,6 +9785,16 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     } else {
       items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
     }
+    if (node.type === "sequence" && hasNodeDatabaseContext(node) && node.schema && node.objectName && databaseTypeForNode(node) === "oracle") {
+      const target = { connectionId: node.connectionId, database: node.database, schema: node.schema, name: node.objectName, catalog: node.catalog };
+      items.push({
+        label: t("postgresSequence.title"),
+        action: () => {
+          if (node.connectionId === target.connectionId && databaseTypeForNode(node) === "oracle") oracleSequenceTarget.value = target;
+        },
+        icon: Code2,
+      });
+    }
     if (node.type === "sequence" && connectionStore.getConfig(node.connectionId || "")?.db_type === "postgres") {
       const sequenceTarget = createSidebarActionTarget(node);
       const canOpenProperties = canOpenPostgresSequenceProperties(sequenceTarget);
@@ -10539,6 +10551,7 @@ defineExpose({
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
+  <OracleSequenceDialog v-if="oracleSequenceTarget" :target="oracleSequenceTarget" @close="oracleSequenceTarget = undefined" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog
     :open="!!aliasDialog"

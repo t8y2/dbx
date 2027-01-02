@@ -4,7 +4,7 @@ import { pinnedTreeNodeIdentityMatches, type PinnedTreeNodeIdentity } from "@/li
 import { toMongoCollectionKind } from "@/lib/sidebar/mongoCollectionMutation";
 import { buildGroupedObjectTreeNodes, buildSimpleObjectTreeNodes, buildTableTreeNodes, compareDatabaseObjectNames, normalizeDatabaseObjectName } from "@/lib/table/tableTree";
 import { parseSlashDelimitedRegexQuery } from "@/lib/common/searchPattern";
-import { preservesExactTableIdentifier } from "@/lib/database/databaseObjectCapabilities";
+import { preservesExactSequenceIdentifier, preservesExactTableIdentifier } from "@/lib/database/databaseObjectCapabilities";
 import { exactOracleTriggerMetadata, exactOracleTriggerObjectMetadata, oracleTriggerIdentityKey } from "@/lib/database/oracleTriggerIdentity";
 
 export type ObjectBrowserRow = {
@@ -246,14 +246,15 @@ export function buildObjectBrowserRows(options: { objects: ObjectInfo[]; databas
     // driver-reported name and normalize the display text; trimming would make
     // `ALTER TABLE` address a different table (#14905). Other dialects keep
     // their normalized name, preserving the pre-fix behavior.
-    const preserveIdentifier = preservesExactTableIdentifier(options.databaseType, type) || (type === "SEQUENCE" && options.databaseType === "sundb");
+    const exactSequence = preservesExactSequenceIdentifier(options.databaseType, type);
+    const preserveIdentifier = preservesExactTableIdentifier(options.databaseType, type) || exactSequence;
     const postgresSequenceIdentity = type === "SEQUENCE" && options.databaseType === "postgres" ? { name: object.name, schema: object.schema ?? options.rowSchema } : undefined;
     const name = type === "INDEX" || preserveIdentifier ? object.name : normalizeDatabaseObjectName(object.name);
-    if (!name.trim() && !postgresSequenceIdentity?.name) return [];
+    if (!name.trim() && !postgresSequenceIdentity?.name && !(exactSequence && name)) return [];
     const objectSchema = type === "INDEX" || preserveIdentifier ? object.schema : object.schema ? normalizeDatabaseObjectName(object.schema) : undefined;
     const schema = objectSchema || options.rowSchema;
     const signature = routineSignatureForDisplay(type, object.signature);
-    const displayNameBase = preserveIdentifier ? name.trim() : name;
+    const displayNameBase = preserveIdentifier ? name.trim() || name : name;
     const displayName = signature === undefined ? displayNameBase : `${displayNameBase}(${signature})`;
     const nameSpaces = preserveIdentifier ? objectBrowserNameSpaces(name) : undefined;
     const signatureIdPart = signature === undefined ? "" : `:${signature}`;

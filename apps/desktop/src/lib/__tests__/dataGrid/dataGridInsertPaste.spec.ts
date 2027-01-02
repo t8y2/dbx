@@ -77,6 +77,56 @@ describe("parseInsertStatementPaste", () => {
     expect(parsed?.rows).toEqual([["It's", "line1\nline2", "back\\slash", "tab\there"]]);
   });
 
+  it.each(["postgres", "sqlite", "oracle", "dameng", "sqlserver"] as const)("keeps backslashes in plain %s string literals", async (databaseType) => {
+    const text = String.raw`INSERT INTO t (a, b, c) VALUES ('C:\temp\new', N'^\d+$', 'C:\logs\'); INSERT INTO t (a, b, c) VALUES ('it''s', '\', 'x')`;
+    const rows = [
+      [String.raw`C:\temp\new`, String.raw`^\d+$`, "C:\\logs\\"],
+      ["it's", "\\", "x"],
+    ];
+    expect(parseInsertStatementPaste(text, {}, databaseType)?.rows).toEqual(rows);
+    expect((await parseInsertStatementPasteInBatches(text, {}, {}, databaseType))?.rows).toEqual(rows);
+  });
+
+  it.each([
+    [String.raw`E'C:\\temp\\new'`, String.raw`C:\temp\new`],
+    [String.raw`e'it''s\'; (ok)'`, "it's'; (ok)"],
+    [String.raw`E'a\x1Ab\\x1A\n'`, "a\x1ab\\x1A\n"],
+    [String.raw`E'\u4f60'`, String.raw`E'\u4f60'`],
+    [String.raw`E'a\n' || 'b'`, String.raw`E'a\n' || 'b'`],
+  ])("reads the PostgreSQL escape string %s", (literal, value) => {
+    const parsed = parseInsertStatementPaste(String.raw`INSERT INTO t (a, b) VALUES (${literal}, 'a\b')`, {}, "postgres");
+    expect(parsed?.rows).toEqual([[value, String.raw`a\b`]]);
+  });
+
+  it.each([
+    [String.raw`('It\'s', 'Tom\'s', 42)`, [["It's", "Tom's", "42"]]],
+    [String.raw`('It\'s'), ('a\\b')`, [["It's"], [String.raw`a\b`]]],
+    [String.raw`('f(\')', 'g(\')')`, [["f(')", "g(')"]]],
+    [String.raw`('a\', b', 'c\', d')`, [["a', b", "c', d"]]],
+    [String.raw`('a\', \'b')`, [["a', 'b"]]],
+    [String.raw`('James\'', 'x')`, [["James'", "x"]]],
+    [
+      String.raw`('a\')/*', 'b'), ('c', 'd')`,
+      [
+        ["a')/*", "b"],
+        ["c", "d"],
+      ],
+    ],
+    [String.raw`('a\') -- b', 'c')`, [["a') -- b", "c"]]],
+  ])("still reads MySQL quote escapes pasted into PostgreSQL: %s", (values, rows) => {
+    expect(parseInsertStatementPaste(`INSERT INTO t VALUES ${values}`, {}, "postgres")?.rows).toEqual(rows);
+  });
+
+  it("keeps backslashes in PostgreSQL statements with expressions and clauses", () => {
+    const text = String.raw`INSERT INTO t (a, b) VALUES ('C:\temp\new', CASE WHEN true THEN 'x' ELSE 'y' END) ON CONFLICT (a) DO UPDATE SET b = 'n' WHERE t.a <> ''`;
+    expect(parseInsertStatementPaste(text, {}, "postgres")?.rows).toEqual([[String.raw`C:\temp\new`, "CASE WHEN true THEN 'x' ELSE 'y' END"]]);
+  });
+
+  it.each(["mysql", "goldendb", "clickhouse", "tdengine"] as const)("unescapes backslashes in %s string literals", (databaseType) => {
+    const parsed = parseInsertStatementPaste(String.raw`INSERT INTO t (a, b) VALUES ('C:\\temp\\new', 'It\'s')`, {}, databaseType);
+    expect(parsed?.rows).toEqual([[String.raw`C:\temp\new`, "It's"]]);
+  });
+
   it("keeps an escaped quote from merging two values", () => {
     const parsed = parseInsertStatementPaste("INSERT INTO t (a, b) VALUES ('It\\'s', 'ok')");
     expect(parsed?.rows).toEqual([["It's", "ok"]]);

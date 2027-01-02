@@ -12230,7 +12230,7 @@ async function pasteTextAsNewRows(text: string, context: PasteAsNewRowsContext) 
     const firstNewRowId = -(newRows.value.length + 1);
     const limits = { maxRows: availableInsertRows.value };
     const result = await prepareGridRows(async (options) => {
-      const insertPaste = await parseInsertStatementPasteInBatches(text, options, limits);
+      const insertPaste = await parseInsertStatementPasteInBatches(text, options, limits, resolvedDatabaseType.value);
       if (options.signal?.aborted || options.isCurrent?.() === false) return undefined;
       const rows = insertPaste?.rows ?? (await parseDataGridClipboardInBatches(text, options, limits, clipboardNullText.value));
       if (!rows) return undefined;
@@ -12348,7 +12348,7 @@ function pasteTextIntoGrid(text: string): boolean | Promise<boolean> {
   const limits = insertionTarget ? { maxRows: dataGridPendingRowLimit(props.result.columns.length) } : {};
   if (text.length > DATA_GRID_CLIPBOARD_BATCH_CHARS) {
     return prepareGridRows(async (options) => {
-      const insertPaste = await parseInsertStatementPasteInBatches(text, options, limits);
+      const insertPaste = await parseInsertStatementPasteInBatches(text, options, limits, resolvedDatabaseType.value);
       if (options.signal?.aborted || options.isCurrent?.() === false) return false;
       const rows = insertPaste?.rows ?? (await parseDataGridClipboardInBatches(text, options, limits, clipboardNullText.value));
       if (!rows || options.signal?.aborted || options.isCurrent?.() === false) return false;
@@ -12361,7 +12361,7 @@ function pasteTextIntoGrid(text: string): boolean | Promise<boolean> {
       });
   }
   try {
-    const insertPaste = parseInsertStatementPaste(text, limits);
+    const insertPaste = parseInsertStatementPaste(text, limits, resolvedDatabaseType.value);
     return applyParsedGridPaste(insertPaste?.rows ?? parseDataGridClipboard(text, limits, clipboardNullText.value), insertPaste?.columnNames);
   } catch (error) {
     reportGridPasteError(error);

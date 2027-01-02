@@ -1,15 +1,36 @@
 // Parser for pasting SQL INSERT statements into blank new rows (#10573).
 // Accepts single or multiple statements and converts each VALUES tuple into a
-// grid row. String literals keep their unescaped text (doubled quotes and
-// MySQL backslash escapes), NULL becomes null, and every other token (numbers,
-// functions, hex literals) is kept verbatim so the regular cell coercion
-// handles it.
+// grid row. String literals keep their unescaped text (doubled quotes, and
+// backslash escapes where the database has them), NULL becomes null, and every
+// other token (numbers, functions, hex literals) is kept verbatim so the
+// regular cell coercion handles it.
 
+import type { DatabaseType } from "@/types/database";
 import { DATA_GRID_CLIPBOARD_BATCH_CHARS, DataGridClipboardCapacityError, finishDataGridRowPreparation, runDataGridRowPreparation, type DataGridClipboardLimits, type DataGridRowPreparationOptions, type DataGridRowPreparationProgress } from "./dataGridRowPreparation";
 
 export interface ParsedInsertStatementPaste {
   rows: Array<Array<string | null>>;
   columnNames: string[] | null;
+}
+
+// Engines whose ordinary string literals keep a backslash as it is. Mirrors how
+// copying a grid row as INSERT writes them (`is_sqlite_literal_database`,
+// `keeps_literal_backslashes` and the PostgreSQL and SQL Server branches in
+// dbx-sql-data/src/data_grid_sql.rs) — keep both in sync.
+const LITERAL_BACKSLASH_DATABASES: ReadonlySet<DatabaseType> = new Set(["sqlite", "rqlite", "turso", "cloudflare-d1", "oracle", "oceanbase-oracle", "dameng", "yashandb", "oscar", "xugu", "postgres", "gaussdb", "opengauss", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c", "kwdb", "sqlserver"]);
+
+/** PostgreSQL's `E'...'` has backslash escapes although its plain strings do not. */
+function opensEscapeString(source: string, quoteIndex: number): boolean {
+  const prefix = source[quoteIndex - 1];
+  return source[quoteIndex] === "'" && (prefix === "E" || prefix === "e") && !/[\w$]/.test(source[quoteIndex - 2] ?? "");
+}
+
+// What can follow a string inside VALUES: the next value, a cast, an operator or a comment.
+const AFTER_STRING = /\s*(?:[,)\];|:+\-/]|$)/y;
+
+function stringEndsAt(source: string, quoteIndex: number): boolean {
+  AFTER_STRING.lastIndex = quoteIndex + 1;
+  return AFTER_STRING.test(source);
 }
 
 type CharClass = "code" | "single-quote" | "double-quote" | "backtick" | "bracket-ident";
@@ -23,9 +44,15 @@ function appendRaw(state: ScanState, char: string): void {
   state.text += char;
 }
 
-function* splitTopLevelStatements(text: string): Generator<DataGridRowPreparationProgress, string[]> {
+/**
+ * Without `backslashEscapes`, the quote in `\'` is an ordinary one. Returns null
+ * when the rest of the text shows that it was written as an escaped quote.
+ */
+function* splitTopLevelStatements(text: string, backslashEscapes: boolean): Generator<DataGridRowPreparationProgress, string[] | null> {
   const statements: string[] = [];
   const state: ScanState = { class: "code", text: "" };
+  let literalEscapes = backslashEscapes;
+  let quoteAfterBackslash = false;
   let depth = 0;
   let nextYield = DATA_GRID_CLIPBOARD_BATCH_CHARS;
   if (text.length > DATA_GRID_CLIPBOARD_BATCH_CHARS) yield { completed: 0, total: text.length * 2, phase: "parsing" };
@@ -38,6 +65,7 @@ function* splitTopLevelStatements(text: string): Generator<DataGridRowPreparatio
     if (state.class === "code") {
       if (char === "'" || char === '"' || char === "`") {
         state.class = char === "'" ? "single-quote" : char === '"' ? "double-quote" : "backtick";
+        literalEscapes = backslashEscapes || opensEscapeString(text, index);
         appendRaw(state, char);
         continue;
       }
@@ -47,15 +75,20 @@ function* splitTopLevelStatements(text: string): Generator<DataGridRowPreparatio
         continue;
       }
       if (char === "-" && text[index + 1] === "-") {
+        const start = index;
         while (index < text.length && text[index] !== "\n") index++;
+        if (quoteAfterBackslash && text.slice(start, index).includes("'")) return null;
         if (index < text.length) index--;
         continue;
       }
       if (char === "/" && text[index + 1] === "*") {
+        const start = index;
         index = text.indexOf("*/", index + 2);
         index = index === -1 ? text.length : index + 1;
+        if (quoteAfterBackslash && text.slice(start, index).includes("'")) return null;
         continue;
       }
+      if (char === "\\" && quoteAfterBackslash) return null;
       if (char === "(") depth++;
       if (char === ")") depth = Math.max(0, depth - 1);
       if (char === ";" && depth === 0) {
@@ -66,7 +99,7 @@ function* splitTopLevelStatements(text: string): Generator<DataGridRowPreparatio
       appendRaw(state, char);
       continue;
     }
-    if (char === "\\" && (state.class === "single-quote" || state.class === "double-quote")) {
+    if (char === "\\" && literalEscapes && (state.class === "single-quote" || state.class === "double-quote")) {
       // MySQL string escapes: \' must not end the literal (backticks keep
       // backslashes literal).
       appendRaw(state, char);
@@ -76,15 +109,18 @@ function* splitTopLevelStatements(text: string): Generator<DataGridRowPreparatio
     appendRaw(state, char);
     const closing = state.class === "single-quote" ? "'" : state.class === "double-quote" ? '"' : state.class === "backtick" ? "`" : "]";
     if (char === closing) {
+      if (closing === "'" && !literalEscapes && text[index - 1] === "\\") quoteAfterBackslash = true;
       // Doubled quotes ('' / "" / ``) stay inside the literal; a doubled ]
       // inside a bracket identifier is not standard, so only quotes double.
       if (closing !== "]" && text[index + 1] === closing) {
         appendRaw(state, text[++index]!);
         continue;
       }
+      if (closing === "'" && quoteAfterBackslash && !stringEndsAt(text, index)) return null;
       state.class = "code";
     }
   }
+  if (quoteAfterBackslash && state.class !== "code") return null;
   if (state.text.trim()) statements.push(state.text);
   return statements;
 }
@@ -109,6 +145,7 @@ interface Lexer {
   progressOffset: number;
   progressTotal: number;
   maxItems: number;
+  backslashEscapes: boolean;
 }
 
 function skipWhitespace(lexer: Lexer): void {
@@ -133,6 +170,7 @@ function* readBracketedGroup(lexer: Lexer): Generator<DataGridRowPreparationProg
   let current = "";
   let depth = 0;
   let classState: CharClass = "code";
+  let literalEscapes = lexer.backslashEscapes;
   while (lexer.pos < lexer.source.length) {
     if (lexer.pos >= lexer.nextYield) {
       yield { completed: lexer.progressOffset + lexer.pos, total: lexer.progressTotal, phase: "parsing" };
@@ -142,6 +180,7 @@ function* readBracketedGroup(lexer: Lexer): Generator<DataGridRowPreparationProg
     if (classState === "code") {
       if (char === "'" || char === '"' || char === "`") {
         classState = char === "'" ? "single-quote" : char === '"' ? "double-quote" : "backtick";
+        literalEscapes = lexer.backslashEscapes || opensEscapeString(lexer.source, lexer.pos - 1);
       } else if (char === "[" && depth === 0) {
         classState = "bracket-ident";
       } else if (char === "(") {
@@ -159,12 +198,13 @@ function* readBracketedGroup(lexer: Lexer): Generator<DataGridRowPreparationProg
         current = "";
         continue;
       }
-    } else if (char === "\\" && (classState === "single-quote" || classState === "double-quote")) {
+    } else if (char === "\\" && literalEscapes && (classState === "single-quote" || classState === "double-quote")) {
       current += char;
       if (lexer.pos < lexer.source.length) current += lexer.source[lexer.pos++]!;
       continue;
     } else if (char === (classState === "bracket-ident" ? "]" : classState === "single-quote" ? "'" : classState === "double-quote" ? '"' : "`")) {
-      classState = "code";
+      if (classState !== "bracket-ident" && lexer.source[lexer.pos] === char) current += lexer.source[lexer.pos++]!;
+      else classState = "code";
     }
     current += char;
   }
@@ -250,25 +290,52 @@ function unescapeSqlString(text: string): string {
   });
 }
 
-function convertValue(raw: string | null): string | null {
+const POSTGRES_ESCAPES: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", x1a: "\x1a", x1A: "\x1a" };
+
+/** Returns null for an expression or a numeric escape that DBX does not write itself, so the value stays as pasted. */
+function unescapePostgresString(text: string): string | null {
+  let supported = true;
+  const unescaped = text.replace(/''|'|\\(x1[aA]|.)/gs, (match, escape: string | undefined) => {
+    if (escape === undefined) {
+      if (match === "'") supported = false;
+      return "'";
+    }
+    const char = POSTGRES_ESCAPES[escape];
+    if (char === undefined && /[0-7uUx]/.test(escape)) supported = false;
+    return char ?? escape;
+  });
+  return supported ? unescaped : null;
+}
+
+function convertValue(raw: string | null, backslashEscapes: boolean): string | null {
   if (raw === null) return null;
   let trimmed = raw.trim();
   if (trimmed.toUpperCase() === "NULL") return null;
+  if (!backslashEscapes && trimmed.length >= 3 && opensEscapeString(trimmed, 1) && trimmed.endsWith("'")) {
+    return unescapePostgresString(trimmed.slice(2, -1)) ?? trimmed;
+  }
   // Typed literals keep only the quoted payload: TIMESTAMP '...', DATE '...',
   // or a national-character prefix N'...'.
   const typed = trimmed.match(/^(?:N|DATE|TIME|TIMESTAMP|DATETIME)(?=\s*['"])/i);
   if (typed) trimmed = trimmed.slice(typed[0].length).trimStart();
-  if (trimmed.length >= 2 && trimmed[0] === "'" && trimmed[trimmed.length - 1] === "'") {
-    return unescapeSqlString(trimmed.slice(1, -1).replaceAll("''", "'"));
-  }
-  if (trimmed.length >= 2 && trimmed[0] === '"' && trimmed[trimmed.length - 1] === '"') {
-    return unescapeSqlString(trimmed.slice(1, -1).replaceAll('""', '"'));
+  const first = trimmed[0];
+  if (trimmed.length >= 2 && (first === "'" || first === '"') && trimmed[trimmed.length - 1] === first) {
+    const text = trimmed.slice(1, -1).replaceAll(first + first, first);
+    return backslashEscapes ? unescapeSqlString(text) : text;
   }
   return trimmed;
 }
 
-function* parseSingleInsertStatement(statement: string, rows: ParsedInsertStatementPaste["rows"], limits: Required<DataGridClipboardLimits>, progressOffset: number, progressTotal: number, budget: { cells: number }): Generator<DataGridRowPreparationProgress, { columnNames: string[] | null } | null> {
-  const lexer: Lexer = { source: statement, pos: 0, nextYield: DATA_GRID_CLIPBOARD_BATCH_CHARS, progressOffset, progressTotal, maxItems: limits.maxCells };
+function* parseSingleInsertStatement(
+  statement: string,
+  rows: ParsedInsertStatementPaste["rows"],
+  limits: Required<DataGridClipboardLimits>,
+  progressOffset: number,
+  progressTotal: number,
+  budget: { cells: number },
+  backslashEscapes: boolean,
+): Generator<DataGridRowPreparationProgress, { columnNames: string[] | null } | null> {
+  const lexer: Lexer = { source: statement, pos: 0, nextYield: DATA_GRID_CLIPBOARD_BATCH_CHARS, progressOffset, progressTotal, maxItems: limits.maxCells, backslashEscapes };
   if (!matchKeyword(lexer, "INSERT")) return null;
   if (!matchKeyword(lexer, "INTO")) return null;
   // Skip the table reference (possibly db.schema."table" or `db`.`table`).
@@ -294,7 +361,7 @@ function* parseSingleInsertStatement(statement: string, rows: ParsedInsertStatem
     // Values inside a tuple: split on top-level commas again (readBracketedGroup
     // already did that) and convert each token.
     budget.cells += rawValues.length;
-    rows.push(rawValues.map(convertValue));
+    rows.push(rawValues.map((value) => convertValue(value, backslashEscapes)));
     if (rows.length % 1000 === 0) yield { completed: progressOffset + lexer.pos, total: progressTotal, phase: "parsing" };
     skipWhitespace(lexer);
     if (lexer.source[lexer.pos] === ",") {
@@ -307,19 +374,25 @@ function* parseSingleInsertStatement(statement: string, rows: ParsedInsertStatem
   return { columnNames };
 }
 
-export function parseInsertStatementPaste(text: string, limits: DataGridClipboardLimits = {}): ParsedInsertStatementPaste | null {
-  return finishDataGridRowPreparation(prepareInsertStatementPaste(text, limits));
+export function parseInsertStatementPaste(text: string, limits: DataGridClipboardLimits = {}, databaseType?: DatabaseType): ParsedInsertStatementPaste | null {
+  return finishDataGridRowPreparation(prepareInsertStatementPaste(text, limits, databaseType));
 }
 
-export function parseInsertStatementPasteInBatches(text: string, options: DataGridRowPreparationOptions = {}, limits: DataGridClipboardLimits = {}): Promise<ParsedInsertStatementPaste | null> {
-  return runDataGridRowPreparation(prepareInsertStatementPaste(text, limits), options, null);
+export function parseInsertStatementPasteInBatches(text: string, options: DataGridRowPreparationOptions = {}, limits: DataGridClipboardLimits = {}, databaseType?: DatabaseType): Promise<ParsedInsertStatementPaste | null> {
+  return runDataGridRowPreparation(prepareInsertStatementPaste(text, limits, databaseType), options, null);
 }
 
-function* prepareInsertStatementPaste(text: string, limits: DataGridClipboardLimits): Generator<DataGridRowPreparationProgress, ParsedInsertStatementPaste | null> {
-  const statements = yield* splitTopLevelStatements(text);
+function* prepareInsertStatementPaste(text: string, limits: DataGridClipboardLimits, databaseType?: DatabaseType): Generator<DataGridRowPreparationProgress, ParsedInsertStatementPaste | null> {
+  let backslashEscapes = !databaseType || !LITERAL_BACKSLASH_DATABASES.has(databaseType);
+  let statements = yield* splitTopLevelStatements(text, backslashEscapes);
+  // An INSERT copied from MySQL can hold strings like 'It\'s'.
+  if (!statements && /insert\s+into\s/i.test(text)) {
+    backslashEscapes = true;
+    statements = yield* splitTopLevelStatements(text, backslashEscapes);
+  }
   // The first statement decides the paste's semantics; leading comments were
   // already stripped by the statement splitter.
-  if (statements.length === 0 || !/^\s*insert\s+into\s/i.test(statements[0]!)) return null;
+  if (!statements?.length || !/^\s*insert\s+into\s/i.test(statements[0]!)) return null;
   const rows: Array<Array<string | null>> = [];
   let columnNames: string[] | null = null;
   let sawColumnNames = false;
@@ -327,7 +400,7 @@ function* prepareInsertStatementPaste(text: string, limits: DataGridClipboardLim
   const budget = { cells: 0 };
   const resolvedLimits = { maxRows: limits.maxRows ?? 100_000, maxCells: limits.maxCells ?? 1_000_000 };
   for (const statement of statements) {
-    const parsed = yield* parseSingleInsertStatement(statement, rows, resolvedLimits, progressOffset, text.length * 2, budget);
+    const parsed = yield* parseSingleInsertStatement(statement, rows, resolvedLimits, progressOffset, text.length * 2, budget, backslashEscapes);
     if (!parsed) return null;
     if (parsed.columnNames) {
       if (!sawColumnNames) {

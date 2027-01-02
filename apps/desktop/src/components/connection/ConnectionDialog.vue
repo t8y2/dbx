@@ -382,11 +382,33 @@ const showConnectionNotesInSidebar = computed({
   get: () => connectionNoteVisibilityDraft.value,
   set: (value: boolean) => setConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, value),
 });
-const editGlobalConnectTimeoutSecs = ref(settingsStore.editorSettings.globalConnectTimeoutSecs);
-const editGlobalQueryTimeoutSecs = ref(settingsStore.editorSettings.globalQueryTimeoutSecs);
-const editGlobalWriteTimeoutSecs = ref(settingsStore.editorSettings.globalWriteTimeoutSecs);
-const editGlobalIdleDisconnectSecs = ref(settingsStore.editorSettings.globalIdleDisconnectSecs);
-const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
+// Keep only local edits. An open dialog must follow settings received from
+// another window without rehydrating the rest of the connection draft.
+const globalTimeoutNormalizers = {
+  globalConnectTimeoutSecs: normalizeGlobalConnectTimeoutSecs,
+  globalQueryTimeoutSecs: normalizeGlobalQueryTimeoutSecs,
+  globalWriteTimeoutSecs: normalizeGlobalWriteTimeoutSecs,
+  globalIdleDisconnectSecs: normalizeGlobalIdleDisconnectSecs,
+  globalKeepaliveIntervalSecs: normalizeGlobalKeepaliveIntervalSecs,
+};
+type GlobalTimeoutKey = keyof typeof globalTimeoutNormalizers;
+const globalTimeoutEdits = reactive(new Map<GlobalTimeoutKey, number>());
+
+function globalTimeoutDraft(key: GlobalTimeoutKey) {
+  return computed({
+    get: () => globalTimeoutEdits.get(key) ?? settingsStore.editorSettings[key],
+    set: (value: number) => {
+      if (value === settingsStore.editorSettings[key]) globalTimeoutEdits.delete(key);
+      else globalTimeoutEdits.set(key, value);
+    },
+  });
+}
+
+const editGlobalConnectTimeoutSecs = globalTimeoutDraft("globalConnectTimeoutSecs");
+const editGlobalQueryTimeoutSecs = globalTimeoutDraft("globalQueryTimeoutSecs");
+const editGlobalWriteTimeoutSecs = globalTimeoutDraft("globalWriteTimeoutSecs");
+const editGlobalIdleDisconnectSecs = globalTimeoutDraft("globalIdleDisconnectSecs");
+const editGlobalKeepaliveIntervalSecs = globalTimeoutDraft("globalKeepaliveIntervalSecs");
 const editRedisValuePreviewLimitKiB = ref(settingsStore.editorSettings.redisValuePreviewLimitKiB);
 const open = defineModel<boolean>("open", { default: false });
 const isDesktop = isTauriRuntime();
@@ -3463,11 +3485,7 @@ watch(
     const connectionUpdate = savedConfig && props.updatePrefill?.connectionId === savedConfig.id ? props.updatePrefill : null;
     const config = connectionUpdate && savedConfig ? applyConnectionEditPrefill(savedConfig, connectionUpdate) : savedConfig;
     resetConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes);
-    editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
-    editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
-    editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
-    editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
-    editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
+    globalTimeoutEdits.clear();
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
     if (syncAction === "hydrate" && config) {
       appliedConnectionUpdate = connectionUpdate;
@@ -6908,11 +6926,7 @@ function resetForm(options: { preservePickerState?: boolean } = {}) {
   form.value = defaultForm();
   redisKeyTemplatesText.value = "";
   resetConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes);
-  editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
-  editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
-  editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
-  editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
-  editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
+  globalTimeoutEdits.clear();
   editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
   selectedTransportLayerId.value = null;
   draggedTransportLayerId.value = null;
@@ -7480,36 +7494,23 @@ function clampKeepaliveIntervalInput(event: Event, target: "global" | "connectio
 }
 
 async function persistGlobalTimeoutDrafts() {
-  const nextConnect = normalizeGlobalConnectTimeoutSecs(editGlobalConnectTimeoutSecs.value);
-  const nextQuery = normalizeGlobalQueryTimeoutSecs(editGlobalQueryTimeoutSecs.value);
-  const nextWrite = normalizeGlobalWriteTimeoutSecs(editGlobalWriteTimeoutSecs.value);
-  const nextIdleDisconnect = normalizeGlobalIdleDisconnectSecs(editGlobalIdleDisconnectSecs.value);
-  const nextKeepalive = normalizeGlobalKeepaliveIntervalSecs(editGlobalKeepaliveIntervalSecs.value);
-  editGlobalConnectTimeoutSecs.value = nextConnect;
-  editGlobalQueryTimeoutSecs.value = nextQuery;
-  editGlobalWriteTimeoutSecs.value = nextWrite;
-  editGlobalIdleDisconnectSecs.value = nextIdleDisconnect;
-  editGlobalKeepaliveIntervalSecs.value = nextKeepalive;
-  const connectChanged = nextConnect !== normalizeGlobalConnectTimeoutSecs(settingsStore.editorSettings.globalConnectTimeoutSecs);
-  const queryChanged = nextQuery !== normalizeGlobalQueryTimeoutSecs(settingsStore.editorSettings.globalQueryTimeoutSecs);
-  const writeChanged = nextWrite !== normalizeGlobalWriteTimeoutSecs(settingsStore.editorSettings.globalWriteTimeoutSecs);
-  const idleDisconnectChanged = nextIdleDisconnect !== normalizeGlobalIdleDisconnectSecs(settingsStore.editorSettings.globalIdleDisconnectSecs);
-  const keepaliveChanged = nextKeepalive !== normalizeGlobalKeepaliveIntervalSecs(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
-  if (!connectChanged && !queryChanged && !writeChanged && !idleDisconnectChanged && !keepaliveChanged) return;
-  settingsStore.updateEditorSettings({
-    globalConnectTimeoutSecs: nextConnect,
-    globalQueryTimeoutSecs: nextQuery,
-    globalWriteTimeoutSecs: nextWrite,
-    globalIdleDisconnectSecs: nextIdleDisconnect,
-    globalKeepaliveIntervalSecs: nextKeepalive,
-  });
-  await settingsStore.persistEditorSettings();
+  const patch: Partial<Record<GlobalTimeoutKey, number>> = {};
+  for (const [key, value] of globalTimeoutEdits) {
+    const next = globalTimeoutNormalizers[key](value);
+    if (next === settingsStore.editorSettings[key]) globalTimeoutEdits.delete(key);
+    else patch[key] = next;
+  }
+  if (!Object.keys(patch).length) return;
+  await settingsStore.updateEditorSettingsAndPersist(patch);
+  for (const [key, value] of globalTimeoutEdits) {
+    if (globalTimeoutNormalizers[key](value) === patch[key]) globalTimeoutEdits.delete(key);
+  }
   await store.applyGlobalTimeouts({
-    connectTimeoutSecs: connectChanged ? nextConnect : undefined,
-    queryTimeoutSecs: queryChanged ? nextQuery : undefined,
-    writeTimeoutSecs: writeChanged ? nextWrite : undefined,
-    idleDisconnectSecs: idleDisconnectChanged ? nextIdleDisconnect : undefined,
-    keepaliveIntervalSecs: keepaliveChanged ? nextKeepalive : undefined,
+    connectTimeoutSecs: patch.globalConnectTimeoutSecs,
+    queryTimeoutSecs: patch.globalQueryTimeoutSecs,
+    writeTimeoutSecs: patch.globalWriteTimeoutSecs,
+    idleDisconnectSecs: patch.globalIdleDisconnectSecs,
+    keepaliveIntervalSecs: patch.globalKeepaliveIntervalSecs,
   });
 }
 

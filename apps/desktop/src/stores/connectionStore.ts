@@ -4235,7 +4235,7 @@ export const useConnectionStore = defineStore("connection", () => {
       keepalive: normalized.keepalive_interval_inherit === true,
     });
     const existing = connections.value.findIndex((c) => c.id === normalized.id);
-    const nextConnections = [...connections.value];
+    const nextConnections = connectionsWithGlobalTimeouts();
     if (existing >= 0) {
       nextConnections[existing] = normalized;
     } else {
@@ -4496,7 +4496,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const previousDatabase = previousConfig.database ?? "";
     const runtimeConfigChanged = connectionConfigFingerprint(previousConfig) !== connectionConfigFingerprint(config);
     const shouldReconnectPlugin = runtimeConfigChanged && previousConfig.db_type === "plugin" && config.db_type === "plugin" && connectedIds.value.has(config.id);
-    const nextConnections = [...connections.value];
+    const nextConnections = connectionsWithGlobalTimeouts();
     nextConnections[idx] = config;
     await persistTimeoutInheritance(config.id, {
       connect: config.connect_timeout_inherit === true,
@@ -8495,13 +8495,18 @@ export const useConnectionStore = defineStore("connection", () => {
     return appliedLayout;
   }
 
-  async function applyGlobalTimeouts({ connectTimeoutSecs, queryTimeoutSecs, writeTimeoutSecs, idleDisconnectSecs, keepaliveIntervalSecs }: { connectTimeoutSecs?: number; queryTimeoutSecs?: number; writeTimeoutSecs?: number; idleDisconnectSecs?: number; keepaliveIntervalSecs?: number }) {
-    const nextConnections = connections.value.map((connection) => {
-      const nextConnectTimeout = connectTimeoutSecs !== undefined && connection.connect_timeout_inherit === true ? connectTimeoutSecs : connection.connect_timeout_secs;
-      const nextQueryTimeout = queryTimeoutSecs !== undefined && connection.query_timeout_inherit === true ? queryTimeoutSecs : connection.query_timeout_secs;
-      const nextWriteTimeout = writeTimeoutSecs !== undefined && connection.write_timeout_inherit === true ? writeTimeoutSecs : connection.write_timeout_secs;
-      const nextIdleDisconnect = idleDisconnectSecs !== undefined && connection.idle_disconnect_inherit === true ? idleDisconnectSecs : connection.idle_disconnect_secs;
-      const nextKeepalive = keepaliveIntervalSecs !== undefined && connection.keepalive_interval_inherit === true ? keepaliveIntervalSecs : connection.keepalive_interval_secs;
+  type GlobalTimeouts = { connectTimeoutSecs?: number; queryTimeoutSecs?: number; writeTimeoutSecs?: number; idleDisconnectSecs?: number; keepaliveIntervalSecs?: number };
+
+  // The whole list is saved, but settings events do not reload connection rows.
+  // Materialize inherited fields for siblings too, including the backup snapshot.
+  function connectionsWithGlobalTimeouts(overrides: GlobalTimeouts = {}) {
+    const settings = settingsStore.editorSettings;
+    return connections.value.map((connection) => {
+      const nextConnectTimeout = connection.connect_timeout_inherit === true ? (overrides.connectTimeoutSecs ?? settings.globalConnectTimeoutSecs) : connection.connect_timeout_secs;
+      const nextQueryTimeout = connection.query_timeout_inherit === true ? (overrides.queryTimeoutSecs ?? settings.globalQueryTimeoutSecs) : connection.query_timeout_secs;
+      const nextWriteTimeout = connection.write_timeout_inherit === true ? (overrides.writeTimeoutSecs ?? settings.globalWriteTimeoutSecs) : connection.write_timeout_secs;
+      const nextIdleDisconnect = connection.idle_disconnect_inherit === true ? (overrides.idleDisconnectSecs ?? settings.globalIdleDisconnectSecs) : connection.idle_disconnect_secs;
+      const nextKeepalive = connection.keepalive_interval_inherit === true ? (overrides.keepaliveIntervalSecs ?? settings.globalKeepaliveIntervalSecs) : connection.keepalive_interval_secs;
       if (nextConnectTimeout === connection.connect_timeout_secs && nextQueryTimeout === connection.query_timeout_secs && nextWriteTimeout === connection.write_timeout_secs && nextIdleDisconnect === connection.idle_disconnect_secs && nextKeepalive === connection.keepalive_interval_secs) {
         return connection;
       }
@@ -8514,6 +8519,10 @@ export const useConnectionStore = defineStore("connection", () => {
         keepalive_interval_secs: nextKeepalive,
       };
     });
+  }
+
+  async function applyGlobalTimeouts(overrides: GlobalTimeouts) {
+    const nextConnections = connectionsWithGlobalTimeouts(overrides);
     if (nextConnections.some((connection, index) => connection !== connections.value[index])) {
       await persistConnections(nextConnections);
       connections.value = nextConnections;

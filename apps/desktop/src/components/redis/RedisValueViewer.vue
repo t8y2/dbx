@@ -233,6 +233,7 @@ const stringValueView = ref<RedisValueFormat>(readStoredRedisValueFormat() ?? "u
 const memberValueView = ref<RedisValueFormat>(readStoredRedisValueFormat() ?? "utf8");
 const stringValueCodec = ref<RedisValueCodec>(readStoredRedisValueCodec() ?? "none");
 const memberValueCodec = ref<RedisValueCodec>(readStoredRedisValueCodec() ?? "none");
+const pluginPayloadAvailable = ref(false);
 const stringPluginCodecView = ref(false);
 const memberPluginCodecView = ref(false);
 const pluginCodecContext = computed(() => ({ db: props.db, keyRaw: props.keyRaw, redisType: data.value?.data.kind ?? "string" }));
@@ -1944,6 +1945,7 @@ async function load(options: { background?: boolean; notifyParent?: boolean; pre
     searchLoading.value = false;
     resetValueSearch();
     data.value = loadedValue;
+    pluginPayloadAvailable.value = true;
     loadedPreviewLimitBytes = loadScope.previewLimitBytes;
     syncCountdownTtl(loadedValue.ttl);
     if (notifyParent) emit("loaded", loadedValue);
@@ -3198,6 +3200,10 @@ watch(
   () => [props.connectionId, props.db, props.keyRaw],
   () => {
     loadRequestId++;
+    // 同名键切换连接或库时，旧值不能交给新连接的插件。
+    pluginPayloadAvailable.value = false;
+    stringPluginCodecView.value = false;
+    memberPluginCodecView.value = false;
     collectionBrowseSnapshot = undefined;
     collectionSearchController.reset();
     collectionSearchQuery.value = "";
@@ -3446,7 +3452,9 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
             >
               {{ redisCodecLabel(codec) }}
             </Button>
-            <Button variant="ghost" size="sm" class="h-6 shrink-0 rounded-[5px] px-2 text-xs" :class="{ 'bg-background shadow-sm': stringPluginCodecView }" :disabled="isStringValueTruncated || hasUnsavedRedisDraft" @click="stringPluginCodecView = true">{{ t("redis.pluginCodecLabel") }}</Button>
+            <Button variant="ghost" size="sm" class="h-6 shrink-0 rounded-[5px] px-2 text-xs" :class="{ 'bg-background shadow-sm': stringPluginCodecView }" :disabled="!pluginPayloadAvailable || isStringValueTruncated || hasUnsavedRedisDraft" @click="stringPluginCodecView = true">{{
+              t("redis.pluginCodecLabel")
+            }}</Button>
           </RedisHorizontalScrollbar>
           <Badge v-if="stringValueDetectionLabel" variant="outline" class="shrink-0 text-xs text-muted-foreground" :title="t('redis.detectedBadgeTitle')" :aria-label="t('redis.detectedBadgeTitle')">{{ stringValueDetectionLabel }}</Badge>
           <FileArchive v-if="!isStringValueTruncated && stringGzipBadge && stringValueCodec === 'none'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :title="t('redis.gzipBadgeTitle')" :aria-label="t('redis.gzipBadgeTitle')" />
@@ -3482,7 +3490,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
             <Button variant="ghost" size="sm" class="h-6 shrink-0 rounded-[5px] px-2 text-xs" :class="{ 'bg-background shadow-sm': redisJsonDecoded }" @click="setRedisJsonUnicodeMode('decoded')">{{ t("redis.jsonViewDecoded") }}</Button>
           </div>
         </div>
-        <RedisPluginCodecView v-if="stringPluginCodecView && !isStringValueTruncated" :raw-base64="stringValueDetail.base64Text" :context="pluginCodecContext" />
+        <RedisPluginCodecView v-if="stringPluginCodecView && !isStringValueTruncated" :connection-id="connectionId" :raw-base64="stringValueDetail.base64Text" :context="pluginCodecContext" />
         <RedisJsonEditor
           v-else-if="stringValueView === 'json' && stringValueDetail.json && stringValueCodec === 'none'"
           ref="stringJsonEditorRef"
@@ -4380,7 +4388,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
               <Button v-for="codec in REDIS_VALUE_CODEC_ORDER" :key="codec" variant="ghost" size="sm" class="h-6 shrink-0 rounded-[5px] px-2 text-xs" :class="{ 'bg-background shadow-sm': !memberPluginCodecView && memberValueCodec === codec }" @click="setMemberValueCodec(codec)">
                 {{ redisCodecLabel(codec) }}
               </Button>
-              <Button variant="ghost" size="sm" class="h-6 shrink-0 rounded-[5px] px-2 text-xs" :class="{ 'bg-background shadow-sm': memberPluginCodecView }" :disabled="hasUnsavedRedisDraft" @click="memberPluginCodecView = true">{{ t("redis.pluginCodecLabel") }}</Button>
+              <Button variant="ghost" size="sm" class="h-6 shrink-0 rounded-[5px] px-2 text-xs" :class="{ 'bg-background shadow-sm': memberPluginCodecView }" :disabled="!pluginPayloadAvailable || hasUnsavedRedisDraft" @click="memberPluginCodecView = true">{{ t("redis.pluginCodecLabel") }}</Button>
             </RedisHorizontalScrollbar>
             <span class="flex-1" />
             <!-- Issue #14653: the member dialog narrows with the viewport, same one-line contract. -->
@@ -4412,7 +4420,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
               <Button variant="ghost" size="sm" class="h-6 shrink-0 rounded-[5px] px-2 text-xs" :class="{ 'bg-background shadow-sm': redisJsonDecoded }" @click="setRedisJsonUnicodeMode('decoded')">{{ t("redis.jsonViewDecoded") }}</Button>
             </div>
           </div>
-          <RedisPluginCodecView v-if="memberPluginCodecView" :raw-base64="selectedMemberDetail.base64Text" :context="pluginCodecContext" />
+          <RedisPluginCodecView v-if="memberPluginCodecView" :connection-id="connectionId" :raw-base64="selectedMemberDetail.base64Text" :context="pluginCodecContext" />
           <RedisJsonEditor
             :search-highlights="memberSearchHighlights"
             v-else-if="isEditingHashJson"

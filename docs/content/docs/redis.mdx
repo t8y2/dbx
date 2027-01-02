@@ -49,6 +49,12 @@ For application-specific binary values, install a native plugin declaring the
 **Plugin** in the Decode row, then select a decoder. Its JSON tree or text
 appears in the existing value viewer.
 
+Click **Remember for this connection** to preselect this decoder next time you
+open the plugin panel on the same connection. Click **Decode** to send the
+current value. Changing keys or collection members never sends the new value
+automatically. Only the plugin and decoder IDs are stored locally for each
+connection. Click **Clear connection default** to forget the selection.
+
 Only the explicitly selected decoder receives the current bytes; it gets no
 database credentials or connection configuration. Input and serialized output
 are each limited to 2 MiB, calls time out after 10 seconds, and truncated

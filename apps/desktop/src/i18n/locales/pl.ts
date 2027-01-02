@@ -7350,6 +7350,10 @@ export default withEnglishFallback({
     summarySize: "Rozmiar",
   },
   redis: {
+    pluginCodecRemember: "Zapamiętaj dla tego połączenia",
+    pluginCodecForget: "Usuń wybór domyślny",
+    pluginCodecManual: "Kliknij przycisk dekodowania, aby wysłać bieżącą wartość do wybranej wtyczki.",
+    pluginCodecSaveFailed: "Nie udało się zapisać dekodera dla tego połączenia.",
     runCollectionInNewQuery: "Wykonaj w nowym zapytaniu",
     monitorStop: "Zatrzymaj nasłuchiwanie",
     monitorListening: "MONITOR nasłuchuje · ostatnie 1000 wpisów · długie wpisy obcięte",

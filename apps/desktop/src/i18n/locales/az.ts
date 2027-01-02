@@ -6660,6 +6660,10 @@ export default withEnglishFallback({
     summarySize: "ölçü",
   },
   redis: {
+    pluginCodecRemember: "Bu bağlantı üçün yadda saxla",
+    pluginCodecForget: "Bağlantının standart seçimini sil",
+    pluginCodecManual: "Cari dəyəri seçilmiş plaginə göndərmək üçün deşifrə düyməsini basın.",
+    pluginCodecSaveFailed: "Bu bağlantı üçün dekoder seçimini saxlamaq mümkün olmadı.",
     runCollectionInNewQuery: "Yeni sorğuda icra et",
     setDatabaseAlias: "Verilənlər bazasının ləqəbini təyin et",
     databaseAliasTitle: "db{db} üçün ləqəb",

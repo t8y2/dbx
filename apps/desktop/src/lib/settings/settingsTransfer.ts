@@ -1,3 +1,4 @@
+import { validOracleParameterRules } from "@/lib/sql/oracleParameterRules";
 import { HOVER_TOOLTIP_DELAY_MAX, HOVER_TOOLTIP_DELAY_MIN, SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
@@ -243,6 +244,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showTableDdlHoverPreview",
     "tableHoverLookupMode",
     "sqlVariableSubstitutionEnabled",
+    "oracleParameterRules",
     "sqlVariableSyntaxOverrides",
   ],
   formatter: ["sqlFormatter"],
@@ -758,6 +760,7 @@ const NESTED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: un
   snippets: (value) => isArrayOfShape(value, isSqlSnippetItem),
   modelGenerationTemplates: isModelGenerationTemplatesShape,
   sqlShortcuts: (value) => isArrayOfShape(value, isSqlShortcutActionItem),
+  oracleParameterRules: validOracleParameterRules,
   sqlVariableSyntaxOverrides: (value) => isSqlVariableSyntaxOverridesShape(value, (toggle) => typeof toggle === "boolean"),
 };
 
@@ -786,6 +789,7 @@ const RAW_STRUCTURED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (v
   snippets: (value) => isArrayOfShape(value, isSqlSnippetItem),
   modelGenerationTemplates: isModelGenerationTemplatesShape,
   sqlShortcuts: (value) => isArrayOfShape(value, isSqlShortcutActionItem),
+  oracleParameterRules: validOracleParameterRules,
   sqlVariableSyntaxOverrides: (value) => isSqlVariableSyntaxOverridesShape(value, (toggle) => typeof toggle === "boolean"),
 };
 

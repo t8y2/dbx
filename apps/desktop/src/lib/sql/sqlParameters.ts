@@ -1,3 +1,4 @@
+import { validOracleParameterRule, type OracleParameterRule } from "@/lib/sql/oracleParameterRules";
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
 import { isSqlKeyword } from "@/lib/sql/sqlNavigation";
@@ -5,7 +6,7 @@ import { readSqlBracedParameterAt as readSqlBracedParameterCore } from "@/lib/sq
 import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
-export type SqlParameterValueKind = "string" | "number" | "boolean" | "null" | "raw";
+export type SqlParameterValueKind = "string" | "number" | "boolean" | "null" | "raw" | "date" | "timestamp" | `oracle:${string}`;
 
 export interface SqlParameterInput {
   kind: SqlParameterValueKind;
@@ -61,6 +62,7 @@ type TriggerPseudoRecordName = "new" | "old" | "parent" | "eventinfo";
 export type SqlStatementSyntaxDialect = "mysql" | "postgres" | "sqlserver" | "oracle" | "clickhouse" | "soql";
 
 export interface SqlParameterOptions {
+  oracleParameterRules?: readonly OracleParameterRule[];
   databaseType?: DatabaseType;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
@@ -297,7 +299,7 @@ export function substituteSqlParameters(sql: string, values: Record<string, SqlP
     }
     // Embedded placeholders stay inside the surrounding SQL string, so their value
     // must be escaped as text instead of being wrapped in a second SQL literal.
-    const literal = occurrence.replacement === "string-fragment" ? sqlParameterStringFragment(input) : occurrence.replacement === "quoted-string" ? sqlParameterQuotedString(input) : sqlParameterLiteral(input);
+    const literal = occurrence.replacement === "string-fragment" ? sqlParameterStringFragment(input) : occurrence.replacement === "quoted-string" ? sqlParameterQuotedString(input) : sqlParameterLiteral(input, options);
     if (needsAtComparisonSeparator(sql, occurrence, literal, input.kind)) result += " ";
     result += literal;
     cursor = occurrence.end;
@@ -456,12 +458,35 @@ function decodeMyBatisXmlComparisonEntities(sql: string, databaseType?: Database
   return result + sql.slice(cursor);
 }
 
-export function sqlParameterLiteral(input: SqlParameterInput): string {
+function temporalParameterLiteral(type: string, value: string, databaseType?: DatabaseType) {
+  const text = value.trim();
+  if (!text) return "NULL";
+  const quoted = quoteSqlString(text);
+  if (databaseType !== "oceanbase-oracle") return type.toUpperCase() + " " + quoted;
+  // OceanBase parses ANSI literals with the session's NLS formats (#12841).
+  if (type.toUpperCase() === "DATE") return "TO_DATE(" + quoted + ", 'YYYY-MM-DD')";
+  const mask = text.includes(".") ? "YYYY-MM-DD HH24:MI:SS.FF" : "YYYY-MM-DD HH24:MI:SS";
+  return "TO_TIMESTAMP(" + quoted + ", '" + mask + "')";
+}
+
+export function sqlParameterLiteral(input: SqlParameterInput, options?: SqlParameterOptions): string {
   if (input.kind === "null") return "NULL";
   const raw = input.value;
   if (input.kind === "raw") return raw.trim() || "NULL";
   if (input.kind === "number") return raw.trim() || "NULL";
   if (input.kind === "boolean") return normalizeBooleanLiteral(raw);
+  if (isOracleSubstitutionDatabase(options?.databaseType, options?.compatibilityMode)) {
+    if (input.kind === "timestamp" || input.kind === "date") return temporalParameterLiteral(input.kind, raw, options?.databaseType);
+    if (input.kind.startsWith("oracle:")) {
+      const rule = options?.oracleParameterRules?.find((entry) => `oracle:${entry.name}` === input.kind);
+      if (validOracleParameterRule(rule)) {
+        const literal = /^(DATE|TIMESTAMP) +\{value\}$/i.exec(rule.template);
+        if (literal && options?.databaseType === "oceanbase-oracle") return temporalParameterLiteral(literal[1]!, raw, options.databaseType);
+        // A function replacement keeps $&, $`, and $' in user text literal.
+        return raw.trim() ? rule.template.replace("{value}", () => quoteSqlString(raw)) : "NULL";
+      }
+    }
+  }
   return quoteSqlString(raw);
 }
 

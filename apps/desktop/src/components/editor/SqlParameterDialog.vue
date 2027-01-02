@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useSettingsStore } from "@/stores/settingsStore";
+import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
+import { normalizeOracleParameterRules } from "@/lib/sql/oracleParameterRules";
 import { computed, nextTick, ref, watch } from "vue";
 import { Braces, Copy } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -27,6 +30,7 @@ const props = defineProps<{
   sql: string;
   parameters: SqlParameterDescriptor[];
   databaseType?: DatabaseType;
+  compatibilityMode?: string;
   enabledSyntaxes?: SqlParameterSyntax[];
 }>();
 
@@ -42,7 +46,22 @@ let closeHistoryTimer: ReturnType<typeof setTimeout> | undefined;
 
 const { onCloseAutoFocus: onSqlParameterDialogCloseAutoFocus } = useDialogEditorFocusRestore(open);
 
-const parameterKinds: SqlParameterValueKind[] = ["string", "number", "boolean", "null", "raw"];
+const settingsStore = useSettingsStore();
+// Snapshot rules for each modeless prompt. A settings edit must not change
+// the SQL under review or turn a selected conversion into an ordinary string.
+const oracleParameterRules = ref(normalizeOracleParameterRules([]));
+const parameterKinds = computed(() => {
+  const kinds: SqlParameterValueKind[] = ["string", "number", "boolean", "null", "raw"];
+  if (isOracleSubstitutionDatabase(props.databaseType, props.compatibilityMode)) {
+    kinds.push("date", "timestamp");
+    for (const rule of oracleParameterRules.value) kinds.push(`oracle:${rule.name}`);
+  }
+  return kinds;
+});
+function kindLabel(kind: SqlParameterValueKind) {
+  if (kind === "date" || kind === "timestamp") return kind.toUpperCase();
+  return kind.startsWith("oracle:") ? kind.slice("oracle:".length) : t(`sqlParameters.kind.${kind}`);
+}
 
 const syntaxLabels: Record<SqlParameterSyntax, string> = {
   positional: "?",
@@ -58,7 +77,7 @@ function syntaxLabel(parameter: SqlParameterDescriptor): string {
   return parameter.collection ? "<foreach>" : syntaxLabels[parameter.syntax];
 }
 
-const baseParameterOptions = computed(() => ({ databaseType: props.databaseType, enabledSyntaxes: props.enabledSyntaxes }));
+const baseParameterOptions = computed(() => ({ databaseType: props.databaseType, compatibilityMode: props.compatibilityMode, enabledSyntaxes: props.enabledSyntaxes, oracleParameterRules: oracleParameterRules.value }));
 const showPreserveQuotedParameters = computed(() => hasQuotedBracedSqlParameters(props.sql, baseParameterOptions.value));
 const parameterOptions = computed(() => ({ ...baseParameterOptions.value, preserveQuotedBracedParameters: preserveQuotedBracedParameters.value }));
 const activeParameters = computed(() => (preserveQuotedBracedParameters.value ? extractSqlParameterDescriptors(props.sql, parameterOptions.value) : props.parameters));
@@ -69,12 +88,14 @@ watch(
   () => [open.value, props.parameters] as const,
   ([isOpen]) => {
     if (!isOpen) return;
+    oracleParameterRules.value = normalizeOracleParameterRules(settingsStore.editorSettings.oracleParameterRules);
     const next: Record<string, SqlParameterInput> = {};
     const nextHistories: Record<string, SqlParameterInput[]> = {};
     for (const parameter of props.parameters) {
-      const history = loadSqlParameterHistory(parameter.key);
+      const history = loadSqlParameterHistory(parameter.key).filter((entry) => parameterKinds.value.includes(entry.kind));
       nextHistories[parameter.key] = history;
-      next[parameter.key] = values.value[parameter.key] ?? history[0] ?? { kind: "string", value: "" };
+      const previous = values.value[parameter.key];
+      next[parameter.key] = previous && parameterKinds.value.includes(previous.kind) ? previous : (history[0] ?? { kind: "string", value: "" });
     }
     values.value = next;
     histories.value = nextHistories;
@@ -120,8 +141,11 @@ function ignoreParameters() {
 }
 
 function updateValue(name: string, value: string) {
-  const matchedHistory = histories.value[name]?.find((entry) => entry.value === value);
-  values.value[name] = { ...(values.value[name] ?? { kind: "string" }), ...(matchedHistory ? { kind: matchedHistory.kind } : {}), value };
+  const kind = values.value[name]?.kind ?? "string";
+  // Preserve legacy history matching without silently switching into or out of a temporal conversion.
+  const temporal = (type: SqlParameterValueKind) => type === "date" || type === "timestamp" || type.startsWith("oracle:");
+  const match = temporal(kind) ? undefined : histories.value[name]?.find((entry) => entry.value === value && !temporal(entry.kind));
+  values.value[name] = { kind: match?.kind ?? kind, value };
 }
 
 function filteredSqlParameterHistory(name: string): SqlParameterInput[] {
@@ -230,7 +254,7 @@ async function copyResolvedSql() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem v-for="kind in parameterKinds" :key="kind" :value="kind">
-                      {{ t(`sqlParameters.kind.${kind}`) }}
+                      {{ kindLabel(kind) }}
                     </SelectItem>
                   </SelectContent>
                 </Select>
@@ -270,7 +294,7 @@ async function copyResolvedSql() {
                         @mousedown.prevent="selectHistoryEntry(parameter.key, entry)"
                       >
                         <TruncatedTextTooltip :text="entry.value" class="min-w-0 flex-1 font-mono" side="top" :delay="150" />
-                        <span class="shrink-0 text-[10px] uppercase text-muted-foreground">{{ t(`sqlParameters.kind.${entry.kind}`) }}</span>
+                        <span class="shrink-0 text-[10px] uppercase text-muted-foreground">{{ kindLabel(entry.kind) }}</span>
                       </button>
                     </PopoverContent>
                   </Popover>

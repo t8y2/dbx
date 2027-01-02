@@ -783,6 +783,14 @@ describe("settingsTransfer", () => {
     expect(invalidResult.ok).toBe(false);
   });
 
+  it("round-trips named temporal conversions but rejects invalid templates", () => {
+    const oracleParameterRules = [{ name: "Year", template: "TO_DATE({value}, 'YYYY')" }];
+    const result = parseSettingsTransferFile(fileWith({ oracleParameterRules }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.oracleParameterRules).toEqual(oracleParameterRules);
+    expect(parseSettingsTransferFile(fileWith({ oracleParameterRules: [{ name: "Year", template: "SELECT {value}" }] })).ok).toBe(false);
+  });
+
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {
     const overrides = { postgres: { substitution: true }, oracle: { substitution: false } };
     const result = parseSettingsTransferFile(fileWith({ sqlVariableSyntaxOverrides: overrides }));

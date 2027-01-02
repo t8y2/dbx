@@ -1256,8 +1256,9 @@ function formatSchemaSyncPlan(plan: Awaited<ReturnType<typeof api.generateSchema
   let forwardSql = plan.syncSql || "-- No objects selected";
   let nextRollbackSql = plan.rollbackSyncSql ?? "";
   if (options.detectRenames && options.renameThreshold) {
-    forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold);
-    if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true);
+    const originalDiffs = lastDiffResult.value?.diffs ?? input.diffs;
+    forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold, false, originalDiffs);
+    if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true, originalDiffs);
   }
   return {
     forwardSql,

@@ -243,6 +243,44 @@ mod tests {
     }
 
     #[test]
+    fn counter_follows_the_selected_column_plan_and_its_inverse() {
+        for (old_type, rename) in [("text", false), ("int", true)] {
+            let mut input = options("sync");
+            input.detect_renames = true;
+            input.rename_threshold = 0.75;
+            input.source_details[0].columns.push(crate::types::ColumnInfo {
+                name: "order_key".into(),
+                data_type: "int".into(),
+                ..Default::default()
+            });
+            input.target_details[0].columns.push(crate::types::ColumnInfo {
+                name: "order_keys".into(),
+                data_type: old_type.into(),
+                ..Default::default()
+            });
+            let mut selected = prepare_schema_diff(input).diffs;
+            selected[0].sync_sql = None;
+            let generated = plan(&selected);
+            for (sql, old, new, counter) in [
+                (generated.sync_sql.as_str(), "order_keys", "order_key", "18446744073709551615"),
+                (generated.rollback_sync_sql.as_deref().unwrap(), "order_key", "order_keys", "42"),
+            ] {
+                let suffix = format!("ALTER TABLE `db`.`t``2` AUTO_INCREMENT = {counter};");
+                assert!(sql.ends_with(&suffix), "{sql}");
+                assert_eq!(sql.matches("AUTO_INCREMENT = ").count(), 1, "{sql}");
+                if rename {
+                    assert!(sql.contains(&format!("CHANGE COLUMN `{old}` `{new}`")), "{sql}");
+                    assert!(!sql.contains("DROP COLUMN"), "{sql}");
+                } else {
+                    assert!(sql.contains(&format!("ADD COLUMN `{new}`")), "{sql}");
+                    assert!(sql.contains(&format!("DROP COLUMN `{old}`")), "{sql}");
+                    assert!(!sql.contains("CHANGE COLUMN"), "{sql}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn keep_equal_non_mysql_and_missing_source_counters_are_noops() {
         let mut same = options("sync");
         let counters = same.auto_increment.as_mut().unwrap();

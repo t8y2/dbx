@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSchemaCounters, recordSchemaCounter } from "../schemaDiffAutoIncrement";
-import { convertToSchemaDiffObjects, selectSchemaDiffInput, type SchemaDiffPreparation } from "../schemaDiff";
+import { convertToSchemaDiffObjects, injectColumnRenameSql, selectSchemaDiffInput, type SchemaDiffPreparation, type TableDiff } from "../schemaDiff";
 import { loadSchemaDetails } from "../schemaDiffMetadataLoad";
 import type { SchemaDiffSessionConfig } from "@/composables/useSchemaDiffSession";
 import { normalizeSchemaDiffCompareOptions } from "@/types/schemaDiff";
@@ -97,5 +97,66 @@ describe("MySQL and MariaDB counter policy", () => {
     const objects = convertToSchemaDiffObjects(result.diffs);
     expect(objects[0].children || []).toHaveLength(0);
     expect(selectSchemaDiffInput(result, objects).diffs[0].autoIncrementChange).toBeUndefined();
+  });
+});
+
+describe("AUTO_INCREMENT with column rename detection enabled", () => {
+  const table: TableDiff = {
+    name: "source",
+    targetName: "orders",
+    type: "modified",
+    columns: [
+      { type: "removed", name: "order_keys" },
+      { type: "added", name: "order_key" },
+    ],
+    autoIncrementChange: { next: "18446744073709551615", previous: "42" },
+  };
+
+  it.each([false, true])("preserves the server's column decisions and following statements (rollback=%s)", (reverse) => {
+    const clauses = reverse ? "  ADD COLUMN `order_keys` text,\n  DROP COLUMN `order_key`;" : "  DROP COLUMN `order_keys`,\n  ADD COLUMN `order_key` int AFTER `id`;";
+    const counter = reverse ? "42" : "18446744073709551615";
+    const sql = ["-- Alter table: source", "ALTER TABLE `db`.`orders`", clauses, "", "ALTER TABLE `db`.`orders` COMMENT = 'literal; AUTO_INCREMENT = 9';", "ALTER TABLE `db`.`orders` AUTO_INCREMENT = " + counter + ";", "ALTER TABLE `db`.`other` ADD COLUMN `quantity` int;"].join("\n");
+    expect(injectColumnRenameSql(sql, [table], 0.75, reverse)).toBe(sql);
+    expect(injectColumnRenameSql(sql, [table], 0, reverse)).toBe(sql);
+  });
+
+  it("keeps a selected primary key and its counter together and never invents a rollback counter", () => {
+    const install = { ...table, autoIncrementChange: { next: "100", requiresColumn: "order_key" } };
+    const original = { diffs: [install], syncSql: "" };
+    const objects = convertToSchemaDiffObjects(original.diffs);
+    const children = objects[0].children!;
+    children.forEach((child) => (child.selected = true));
+    const selected = () => selectSchemaDiffInput(original, objects).diffs;
+    const ddl = "ALTER TABLE `orders`\n  DROP COLUMN `order_keys`,\n  ADD COLUMN `order_key` bigint AUTO_INCREMENT,\n  ADD PRIMARY KEY (`order_key`);";
+    const sql = ddl + "\nALTER TABLE `orders` AUTO_INCREMENT = 100;";
+    const rollback = "ALTER TABLE `orders`\n  ADD COLUMN `order_keys` text,\n  DROP COLUMN `order_key`;";
+    expect(injectColumnRenameSql(sql, selected(), 0.75)).toBe(sql);
+    expect(injectColumnRenameSql(rollback, selected(), 0.75, true)).toBe(rollback);
+    children[2].selected = false;
+    expect(selected()[0].autoIncrementChange).toBeUndefined();
+    expect(injectColumnRenameSql(ddl, selected(), 0.75, false, original.diffs)).toBe(ddl);
+    children[2].selected = true;
+    children[1].selected = false;
+    expect(selected()[0].autoIncrementChange).toBeUndefined();
+    const drop = "ALTER TABLE `orders`\n  DROP COLUMN `order_keys`;";
+    expect(injectColumnRenameSql(drop, selected(), 0.75, false, original.diffs)).toBe(drop);
+  });
+
+  it("protects the mapped table even when another table still has rename candidates", () => {
+    const other: TableDiff = { ...table, targetName: "other", autoIncrementChange: undefined };
+    const sql = ["ALTER TABLE `db`.`orders`", "  CHANGE COLUMN `old` `new` int,", "  DROP COLUMN `order_keys`,", "  ADD COLUMN `order_key` int;", "ALTER TABLE `db`.`orders` AUTO_INCREMENT = 101;", "ALTER TABLE `db`.`other` COMMENT = 'unchanged';", ""].join("\r\n");
+    expect(injectColumnRenameSql(sql, [other, table], 0.75)).toBe(sql);
+  });
+
+  it("does not consume inline ALTER statements or another table sharing a name prefix", () => {
+    const unrelated: TableDiff = { ...table, autoIncrementChange: undefined };
+    for (const sql of [
+      "ALTER TABLE `db`.`orders` AUTO_INCREMENT = 42;\nALTER TABLE `orders` COMMENT = 'ok';",
+      "ALTER TABLE `db`.`orders``old`\n  ADD COLUMN `order_key` int;\nALTER TABLE `db`.`orders``old` AUTO_INCREMENT = 42;",
+      'ALTER TABLE "public"."orders"\n  DROP COLUMN "order_keys",\n  ADD COLUMN "order_key" int;',
+      "ALTER TABLE [dbo].[orders] DROP COLUMN [order_keys];\nALTER TABLE [dbo].[orders] ADD [order_key] int;",
+    ]) {
+      expect(injectColumnRenameSql(sql, [unrelated], 0.75)).toBe(sql);
+    }
   });
 });

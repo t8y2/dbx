@@ -1073,13 +1073,19 @@ function generateDropSql(obj: SchemaDiffObject): string {
 }
 
 /** Detect column renames in raw SQL and replace DROP+ADD with RENAME COLUMN. */
-export function injectColumnRenameSql(sql: string, diffs: TableDiff[], threshold: number, reverse = false): string {
+export function injectColumnRenameSql(sql: string, diffs: TableDiff[], threshold: number, reverse = false, originalDiffs = diffs): string {
   if (!sql || !threshold) return sql;
+
+  // The server already detects type-compatible renames before it plans an
+  // AUTO_INCREMENT change. Re-pairing the remaining ADD/DROP by spelling can
+  // discard the column or key the counter requires. Keep that decision even
+  // when only part of this table is selected for preview or deployment.
+  const counterTables = new Set(originalDiffs.filter((diff) => diff.autoIncrementChange).map((diff) => diff.targetName ?? diff.name));
 
   // Build rename pairs: for each table, match removed columns with added columns by similarity
   const replacements: { table: string; oldName: string; newName: string }[] = [];
   for (const diff of diffs) {
-    if (!diff.columns || diff.type !== "modified") continue;
+    if (!diff.columns || diff.type !== "modified" || diff.autoIncrementChange || counterTables.has(diff.targetName ?? diff.name)) continue;
     const removedCols = diff.columns.filter((c) => c.type === "removed");
     const addedCols = diff.columns.filter((c) => c.type === "added");
     if (removedCols.length === 0 || addedCols.length === 0) continue;
@@ -1126,10 +1132,11 @@ export function injectColumnRenameSql(sql: string, diffs: TableDiff[], threshold
     const line = lines[i];
     const trimmed = line.trim();
 
-    // Detect ALTER TABLE <table>
-    const alterMatch = trimmed.match(/^ALTER\s+TABLE\s+(?:`[^`]+`\.)?`?(\w+)`?/i);
+    // Only a standalone header starts a multi-line column block. A complete
+    // ALTER (counter, comment, index, etc.) belongs to the server verbatim.
+    const alterMatch = trimmed.match(/^ALTER\s+TABLE\s+(?:`[^`]+`\.)?(?:`(\w+)`|(\w+))$/i);
     if (alterMatch && !inAlter) {
-      currentTable = alterMatch[1];
+      currentTable = alterMatch[1] ?? alterMatch[2];
       const renames = tableRenames.get(currentTable);
       if (renames) {
         inAlter = true;
@@ -1196,7 +1203,7 @@ export function injectColumnRenameSql(sql: string, diffs: TableDiff[], threshold
     }
   }
 
-  return out.join("\n").trim();
+  return out.join("\n");
 }
 
 export interface ObjectTypeGroup {

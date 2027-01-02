@@ -54,9 +54,9 @@ pub struct ConsulSessionCreateRequest {
     pub lock_delay: Option<String>,
     pub behavior: String,
     pub ttl: Option<String>,
-    #[serde(default, alias = "checks")]
+    #[serde(default, alias = "checks", deserialize_with = "super::health::null_as_default")]
     pub node_checks: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub service_checks: Vec<ConsulSessionServiceCheck>,
 }
 
@@ -138,16 +138,8 @@ impl ConsulClient {
         let lock_delay = validate_lock_delay(request.lock_delay.as_deref())?;
         let mut url = self.api_url("/v1/session/create")?;
         self.append_scope(&mut url, false);
-        let body = serde_json::to_vec(&serde_json::json!({
-            "Name": request.name,
-            "Node": request.node,
-            "LockDelay": lock_delay,
-            "Behavior": behavior,
-            "TTL": ttl,
-            "NodeChecks": request.node_checks,
-            "ServiceChecks": request.service_checks,
-        }))
-        .map_err(|error| format!("Failed to encode Consul session: {error}"))?;
+        let body = serde_json::to_vec(&session_body(&request, &behavior, ttl, lock_delay))
+            .map_err(|error| format!("Failed to encode Consul session: {error}"))?;
         let response =
             ensure_success(self.send(Method::PUT, url, Some(body)).await?, "create Consul session", self.token())
                 .await?;
@@ -217,6 +209,28 @@ fn required<'a>(value: &'a str, field: &str) -> Result<&'a str, String> {
     } else {
         Ok(value)
     }
+}
+
+/// What Consul is asked to create. A node that is named, even with no letter, takes the place of the
+/// agent that is asked, so a blank one is left out.
+fn session_body(
+    request: &ConsulSessionCreateRequest,
+    behavior: &str,
+    ttl: Option<String>,
+    lock_delay: Option<String>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "Name": request.name,
+        "Behavior": behavior,
+        "NodeChecks": request.node_checks,
+        "ServiceChecks": request.service_checks,
+    });
+    for (name, value) in [("Node", Some(request.node.trim().to_string())), ("TTL", ttl), ("LockDelay", lock_delay)] {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            body[name] = value.into();
+        }
+    }
+    body
 }
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -383,6 +397,17 @@ fn validate_destroy_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_without_a_node_is_of_the_agent() {
+        let mut request = ConsulSessionCreateRequest { name: "a".to_string(), ..Default::default() };
+        let body = session_body(&request, "release", None, Some("15s".to_string()));
+        assert!(body.get("Node").is_none() && body.get("TTL").is_none());
+        assert_eq!(body["LockDelay"], "15s");
+        request.node = "one".to_string();
+        assert_eq!(session_body(&request, "release", None, None)["Node"], "one");
+    }
+
     use crate::consul::test_support::{serve_once, test_client};
 
     #[test]

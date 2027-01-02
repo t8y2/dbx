@@ -344,14 +344,14 @@ function unwrapMatchingQuotes(text: string): string {
 
 export function isNumericType(dataType: string): boolean {
   const tokens = dataType.toLowerCase().split(/[^a-z0-9]+/);
-  return tokens.some((token) => /^(?:u?int|b?float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
+  return tokens.some((token) => /^(?:u?int|b?float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money", "smallmoney"].includes(token));
 }
 
 export function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {
   return dataType.split(/[^a-z0-9]+/).some((part) => part === "bool" || part === "boolean" || (part === "bit" && databaseType !== "postgres"));
 }
 
-function isNumericLiteral(text: string): boolean {
+export function isNumericLiteral(text: string): boolean {
   if (!text || text.trim() !== text) return false;
   return Number.isFinite(Number(text)) && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(text);
 }

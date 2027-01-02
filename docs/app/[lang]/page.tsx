@@ -13,7 +13,6 @@ import { DatabasePillMarquee } from "@/components/landing/DatabasePillMarquee";
 import contributorSnapshot from "@/data/contributors.json";
 import { databaseSupport } from "@/data/databaseSupport";
 import type { ContributorActivityData } from "@/lib/contributorActivity";
-import { contributorsFromActivity } from "@/lib/contributors";
 import { getAppVersion } from "@/lib/appVersion";
 import { fetchLatestReleaseInfo } from "@/lib/latestRelease";
 import { buildMetadata, getHtmlLang } from "@/lib/metadata";
@@ -447,7 +446,7 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
   const metricItems = metrics(starLabel)[l];
   const appVersion = getAppVersion();
   const initialLatestRelease = await fetchLatestReleaseInfo();
-  const contributors = contributorsFromActivity(contributorData.contributors);
+  const { contributors } = contributorData;
   const initialDownloadVersion = initialLatestRelease?.version ?? appVersion;
   const testimonialItems = localizedTestimonials[l];
   const softwareStructuredData = buildSoftwareApplicationStructuredData(l, initialDownloadVersion);

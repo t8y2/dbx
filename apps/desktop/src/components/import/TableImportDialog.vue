@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { compactLocalTimestamp, saveTextFile } from "@/lib/export/saveTextFile";
 import { useI18n } from "vue-i18n";
 import { FocusScope } from "reka-ui";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -42,12 +43,15 @@ import {
 import { applyImportMappingTemplate, readImportMappingTemplates, withImportMappingTemplate, withoutImportMappingTemplate, writeImportMappingTemplates, type ImportMappingTemplate } from "@/lib/table/importMappingTemplates";
 import { importPreviewInput, importSourceDisplayName, uploadedImportSourceFromPreview } from "@/lib/import/importSource";
 import { getDataTypeOptions, isDataTypeLengthDisabled, splitDataType, combineDataTypeForDatabase } from "@/lib/table/tableStructureEditorState";
-import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
+import { isComputedOrGeneratedColumnInfo, uniqueKeyModelColumns } from "@/lib/table/tableEditing";
 import { connectionObjectTreeNodeSchema, metadataSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 import * as api from "@/lib/backend/api";
+import { isSqlServerInsertableColumn } from "@/lib/sql/insertValueHintColumns";
+import { loadSqlServerGenerateColumns } from "@/lib/dataGrid/sqlServerGenerateColumns";
+import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 const { t } = useI18n();
 const store = useConnectionStore();
@@ -185,6 +189,7 @@ const titleRow = ref(1);
 const dataStartRow = ref(2);
 const lastDataRow = ref(0);
 const trimValues = ref(false);
+const decodeFormulaGuard = ref(false);
 const conflictPolicy = ref<api.TableImportConflictPolicy>("error");
 // Off by default: a failed statement must still stop the import unless the
 // user explicitly asks to skip failed rows (issue #13683).
@@ -202,7 +207,7 @@ let existingTablesRequestId = 0;
 let targetColumnsRequestId = 0;
 let previewRequestId = 0;
 let batchPreviewRequestId = 0;
-const pendingBatchChanges = ref(new Set<"text" | "rows">());
+const pendingBatchChanges = ref(new Set<"text" | "rows" | "delimited">());
 // Triggers can ask for the same preview while the previous parse is still running (assigning a
 // source, editing an option, re-entering the options step). Request ids only discard the stale
 // result afterwards, so every duplicate used to start another full parse of the file on the
@@ -328,7 +333,8 @@ const updateExistingMappingError = computed(() => {
 const conflictPolicyError = computed(() => (conflictPolicy.value === "updateExisting" ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
 const requiredUnmappedColumns = computed(() =>
   requiredImportTargetColumns(
-    targetColumns.value,
+    // SQL Server fills identity, computed and rowversion columns itself.
+    structureDatabaseType.value === "sqlserver" ? targetColumns.value.filter(isSqlServerInsertableColumn) : targetColumns.value,
     mappedColumns.value.map((mapping) => mapping.targetColumn),
   ),
 );
@@ -544,6 +550,24 @@ function importSummaryMessage(imported: number, failed: number): string {
   return failed > 0 ? t("tableImport.successWithFailures", { count: imported, failed }) : t("tableImport.success", { count: imported });
 }
 
+async function exportFailedRows() {
+  const current = progress.value;
+  if (!terminalStatus.value || !current?.failures?.length) return;
+  // 仅导出失败明细，保留总数和截断标记，避免将部分记录当作完整列表。
+  const report = {
+    status: current.status,
+    rowsImported: current.rowsImported,
+    rowsFailed: current.rowsFailed,
+    failuresTruncated: current.failuresTruncated === true,
+    failures: current.failures.map(({ table, row, error }) => ({ table, row, error })),
+  };
+  try {
+    await saveTextFile(JSON.stringify(report, null, 2), `import-failures-${compactLocalTimestamp()}.json`, "JSON", "json");
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 async function copyFailedRows() {
   if (!failedRowListText.value) return;
   await copyToClipboard(failedRowListText.value);
@@ -677,6 +701,7 @@ function resetState() {
   dataStartRow.value = 2;
   lastDataRow.value = 0;
   trimValues.value = false;
+  decodeFormulaGuard.value = false;
   conflictPolicy.value = "error";
   continueOnError.value = false;
   emptyStringAsNull.value = defaultTableImportEmptyStringAsNull(sourceFormat.value);
@@ -758,6 +783,7 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
     dataStartRow: dataStartRow.value,
     lastDataRow: lastDataRow.value,
     trimValues: trimValues.value,
+    decodeFormulaGuard: decodeFormulaGuard.value,
     emptyStringAsNull: emptyStringAsNull.value,
     sheetName,
     jsonShape: jsonShape.value,
@@ -1031,7 +1057,12 @@ async function loadTargetColumns() {
   errorMessage.value = "";
   try {
     await store.ensureConnected(props.prefillConnectionId);
-    const columnsPromise = withTimeout(api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName), TARGET_COLUMNS_TIMEOUT_MS);
+    const connection = selectedConnection.value;
+    const isSqlServerJdbc = connection?.db_type === "jdbc" || connection?.driver_profile?.trim().toLowerCase() === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
+    const columnsPromise = withTimeout(
+      structureDatabaseType.value === "sqlserver" ? loadSqlServerGenerateColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value || "dbo", tableName, isSqlServerJdbc) : api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName),
+      TARGET_COLUMNS_TIMEOUT_MS,
+    );
     const indexesPromise =
       isUniqueKeyModelDatabase.value && typeof api.listIndexes === "function"
         ? withTimeout(
@@ -1047,7 +1078,8 @@ async function loadTargetColumns() {
     // readers treat the column as a literal PRIMARY KEY.
     const keyColumns = uniqueKeyModelColumns(structureDatabaseType.value, indexes);
     const columns = keyColumns.size > 0 ? loadedColumns.map((column) => (keyColumns.has(column.name.toLowerCase()) ? { ...column, is_unique: true } : column)) : loadedColumns;
-    targetColumns.value = columns;
+    // The database computes generated columns: a file cannot be mapped onto them.
+    targetColumns.value = columns.filter((column) => !isComputedOrGeneratedColumnInfo(column));
     loadedTargetTableName.value = tableName;
     if (isBatchImport.value) resetBatchMappings();
     else applyAutoMapping();
@@ -2155,9 +2187,9 @@ function schedulePreviewReload() {
   }, 250);
 }
 
-function schedulePreviewReloadForTextOptions() {
+function schedulePreviewReloadForTextOptions(change: "text" | "delimited" = "text") {
   if (isBatchImport.value) {
-    void reloadBatchPreviews("text");
+    void reloadBatchPreviews(change);
     return;
   }
   if (!selectedSource.value || running.value) return;
@@ -2168,7 +2200,7 @@ function schedulePreviewReloadForTextOptions() {
   }, 250);
 }
 
-async function reloadBatchPreviews(change: "text" | "rows") {
+async function reloadBatchPreviews(change: "text" | "rows" | "delimited") {
   if (!isBatchImport.value || running.value) return;
   pendingBatchChanges.value.add(change);
   const requestId = ++batchPreviewRequestId;
@@ -2262,7 +2294,11 @@ watch([titleRow, dataStartRow, lastDataRow], () => {
   void reloadBatchPreviews("rows");
 });
 watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
-watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
+watch([textEncoding, decimalSeparator, decodeFormulaGuard], ([encoding, decimal], [previousEncoding, previousDecimal]) => {
+  // Formula guarding changes delimited headers. SQL is affected only by text options.
+  const guardOnly = encoding === previousEncoding && decimal === previousDecimal;
+  schedulePreviewReloadForTextOptions(guardOnly ? "delimited" : "text");
+});
 watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
 watch(wizardStep, (step) => {
   if (step !== "mapping") {
@@ -2599,6 +2635,13 @@ watch(rawProgressPercent, (percent) => {
               <input v-model="trimValues" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
               {{ t("tableImport.trimValues") }}
             </label>
+            <div class="space-y-1">
+              <label class="flex items-center gap-2 text-xs">
+                <input v-model="decodeFormulaGuard" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
+                {{ t("tableImport.decodeFormulaGuard") }}
+              </label>
+              <p class="text-[11px] text-muted-foreground">{{ t("tableImport.decodeFormulaGuardHint") }}</p>
+            </div>
             <div class="space-y-1">
               <label class="flex items-center gap-2 text-xs">
                 <input v-model="emptyStringAsNull" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
@@ -3146,6 +3189,9 @@ watch(rawProgressPercent, (percent) => {
             <div class="flex items-center gap-2 border-b border-amber-200 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-800 dark:text-amber-200">
               <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
               <span class="flex-1">{{ t("tableImport.failedRowsTitle") }}</span>
+              <Button variant="outline" size="sm" class="h-6 px-2 text-xs" @click="exportFailedRows">
+                {{ t("grid.exportJson") }}
+              </Button>
               <Button variant="outline" size="sm" class="h-6 px-2 text-xs" data-testid="table-import-copy-failures" @click="copyFailedRows">
                 {{ t("tableImport.copyFailedRows") }}
               </Button>

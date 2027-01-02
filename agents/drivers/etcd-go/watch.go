@@ -230,7 +230,10 @@ func (s *etcdSession) watchStart(params map[string]json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	requestedRevision := longOrNull(params, "startRevision")
+	requestedRevision, err := longOrNull(params, "startRevision")
+	if err != nil {
+		return nil, err
+	}
 	var startedRevision int64
 	if requestedRevision != nil && *requestedRevision > 0 {
 		startedRevision = *requestedRevision

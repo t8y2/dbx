@@ -88,7 +88,15 @@ describe("joined save options", () => {
       quoteIdentifiers: false,
       columns: ["id", "name", "id", "title"],
       rows: [[1, "user", 20, "paper"]],
-      dirtyRows: new Map([[0, new Map([[1, "renamed"], [3, "retitled"]])]]),
+      dirtyRows: new Map([
+        [
+          0,
+          new Map([
+            [1, "renamed"],
+            [3, "retitled"],
+          ]),
+        ],
+      ]),
       newRows: [],
       deletedRows: new Set(),
     });

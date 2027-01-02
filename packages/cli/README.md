@@ -69,6 +69,7 @@ dbx query local "select count(*) as total from users" --json
 dbx query local "select id, name from users" --format csv
 dbx query local "select * from users" --limit 50 --timeout 10s --json
 dbx query local --file ./query.sql --json
+dbx redis cache --db 1 --json SCAN 0 MATCH 'cart:*' COUNT 20
 dbx context local --tables users,orders
 dbx dbml local --out schema.dbml
 dbx docs local --out schema.html
@@ -86,6 +87,7 @@ dbx open local users
 | `dbx connections list`                      | List DBX connections without printing secrets         |
 | `dbx schema list <connection>`              | List tables and views                                 |
 | `dbx schema describe <connection> <table>`  | Show table columns                                    |
+| `dbx redis <connection> [options] <command> [args...]` | Run a bounded Redis command preview (see `dbx redis --help`) |
 | `dbx query <connection> <sql>`              | Execute one SQL statement                             |
 | `dbx query <connection> --file ./query.sql` | Execute SQL from a file                               |
 | `dbx context <connection>`                  | Print compact schema context for prompts              |
@@ -100,6 +102,8 @@ Use `--json` or `--format json` for stable machine-readable output. Use `--forma
 Errors are written to stderr and return a non-zero exit code.
 
 ## Query Controls
+
+`dbx redis` is read-only by default. Put `--db`, `--format json|text` and any explicit `--allow-writes` **before** the command. Only the writes listed in `dbx redis --help` can opt in, subject to DBX permissions and connection and production protections. Check `truncated` before relying on a JSON preview; prefer `SCAN` with `MATCH` and `COUNT`, then `TYPE`, `TTL` and small reads.
 
 `dbx query` is read-only by default.
 
@@ -133,7 +137,7 @@ Some CLI commands can run without DBX Desktop:
 - `query`
 - `context`
 
-The CLI binary currently lists PostgreSQL, Redshift, MySQL, Doris, StarRocks, Manticore Search, SQLite, rqlite, KWDB, and QuestDB as direct-query types; `dbx capabilities` is authoritative for the installed version. Other database types use the DBX Desktop bridge or DBX Agent/JDBC infrastructure.
+The CLI binary currently lists PostgreSQL, Redshift, MySQL, Doris, StarRocks, Manticore Search, SQLite, rqlite, KWDB, QuestDB, and Redis (via `dbx redis`) as direct-query types; `dbx capabilities` is authoritative for the installed version. Other database types use the DBX Desktop bridge or DBX Agent/JDBC infrastructure.
 
 Use `dbx doctor` to check whether the DBX connection database, connection table, native SQLite loader, and desktop bridge are available. Use `dbx capabilities` to list direct-query and bridge-required database types.
 

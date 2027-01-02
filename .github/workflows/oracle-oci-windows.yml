@@ -1,0 +1,104 @@
+name: Oracle OCI on Windows
+
+on:
+  workflow_call:
+    inputs:
+      upload_artifact:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          # godror 需要 Go >= 1.25；thin 的 Windows 7 兼容线使用 go.mod（Go 1.20），OCI 变体使用独立的 go.oci.mod。
+          go-version: "1.27.5"
+          cache-dependency-path: agents/drivers/oracle-go/go.oci.sum
+      - name: Prepare MinGW-w64 and the Oracle Instant Client
+        shell: bash
+        run: |
+          mingw_version=15.2.0
+          cc="$(command -v gcc || true)"
+          if [[ -z "$cc" || "$("$cc" -dumpfullversion)" != "$mingw_version" ]]; then
+            choco install mingw --version "$mingw_version" --allow-downgrade --force -y --no-progress
+            cc="$(cygpath -u "$ChocolateyInstall")/lib/mingw/tools/install/mingw64/bin/gcc.exe"
+          fi
+          if [[ "$("$cc" -dumpfullversion)" != "$mingw_version" ]]; then
+            echo "::error::Oracle OCI requires MinGW-w64 GCC $mingw_version"
+            exit 1
+          fi
+          mkdir -p instantclient
+          # Oracle's CDN intermittently answers runner IPs with an HTML page
+          # (HTTP 200) instead of the archive; validate the zip magic and retry
+          # with diagnostics so a bad response fails loudly instead of
+          # surfacing later as "tar: This does not look like a tar archive".
+          fetch_ic() {
+            local name="$1" url="$2"
+            for attempt in 1 2 3; do
+              rm -f "$name"
+              if curl -fSL --retry 2 --retry-delay 5 --retry-all-errors -o "$name" "$url" &&
+                  [[ "$(head -c 2 "$name")" == "PK" ]]; then
+                echo "$name: $(wc -c < "$name") bytes, zip magic OK (attempt $attempt)"
+                return 0
+              fi
+              echo "::warning::$name attempt $attempt was not a zip; first 200 bytes:"
+              head -c 200 "$name" 2>/dev/null || echo "(no file written)"
+              if [[ "$attempt" != 3 ]]; then sleep 10; fi
+            done
+            echo "::error::$name could not be downloaded as a valid zip after 3 attempts"
+            return 1
+          }
+          fetch_ic ic-basic.zip "https://download.oracle.com/otn_software/nt/instantclient/2326300/instantclient-basic-windows.x64-23.26.3.0.0.zip"
+          fetch_ic ic-sdk.zip "https://download.oracle.com/otn_software/nt/instantclient/2326300/instantclient-sdk-windows.x64-23.26.3.0.0.zip"
+          # Git-bash ships GNU tar, which cannot extract zip archives (bsdtar on
+          # macOS can, which is why this looked fine locally). Use 7-Zip from the
+          # runner image, falling back to PowerShell Expand-Archive.
+          extract_ic() {
+            if command -v 7z >/dev/null 2>&1; then
+              7z x -y -oinstantclient "$1" >/dev/null
+            else
+              powershell.exe -NoProfile -Command "Expand-Archive -Path '$1' -DestinationPath 'instantclient' -Force"
+            fi
+          }
+          extract_ic ic-basic.zip
+          extract_ic ic-sdk.zip
+          ic_dir="$(ls -d "${GITHUB_WORKSPACE}/instantclient"/instantclient_* | head -1)"
+          echo "MinGW gcc: $cc / Instant Client: $ic_dir"
+          "$cc" --version
+          {
+            echo "CGO_ENABLED=1"
+            echo "GOOS=windows"
+            echo "GOARCH=amd64"
+            echo "CC=${cc}"
+            echo "CGO_CFLAGS=-I${ic_dir}/sdk/include"
+            echo "CGO_LDFLAGS=-L${ic_dir}/sdk/lib/msvc"
+          } >> "$GITHUB_ENV"
+      - name: Test Oracle agent with the OCI build tag
+        shell: bash
+        working-directory: agents/drivers/oracle-go
+        run: go test -mod=readonly -modfile=go.oci.mod -tags oci ./...
+      - name: Build Oracle OCI agent (Windows x64)
+        shell: bash
+        working-directory: agents/drivers/oracle-go
+        run: |
+          mkdir -p ../../../release-native
+          output="../../../release-native/dbx-agent-oracle-oci-windows-x64.exe"
+          # OCI 变体使用独立的 go.oci.mod / go.oci.sum，避免将高版本 godror 引入 Go 1.20 的 thin 依赖图。
+          go build -mod=readonly -modfile=go.oci.mod -tags oci -trimpath -ldflags="-s -w" -o "$output" .
+          ls -lh ../../../release-native
+      - uses: actions/upload-artifact@v4
+        if: inputs.upload_artifact
+        with:
+          if-no-files-found: error
+          name: oracle-oci-native
+          path: "release-native/dbx-agent-oracle-oci-*"

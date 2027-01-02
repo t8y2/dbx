@@ -77,8 +77,21 @@ impl client::Handler for SshClient {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh::keys::ssh_key::PublicKey,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        let server_public_key = match server_public_key {
+            russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => key,
+            russh::keys::PublicKeyOrCertificate::Certificate(_) => {
+                // HostKeyVerifier only validates raw host keys (not CA signatures),
+                // and Preferred::DEFAULT.host_key_certificates is empty; fail closed.
+                log::warn!(
+                    "Rejecting SSH host certificate for {}:{}: certificate verification is not supported",
+                    self.host,
+                    self.port
+                );
+                return Ok(false);
+            }
+        };
         // Runs *before any credential authentication*. We first check the
         // known-hosts stores (system + dbx-managed). A trusted key is accepted
         // immediately; an unknown key triggers explicit TOFU; a changed key in
@@ -191,6 +204,14 @@ impl SshClient {
 fn ssh_client_config() -> Config {
     let mut preferred = Preferred::default();
     let mut kex = preferred.kex.into_owned();
+    // russh 0.67 dropped group15..group18-sha512 from Preferred::DEFAULT.kex;
+    // restore them in russh 0.60's order (right ahead of group14-sha256) so
+    // servers that allow them do not regress or downgrade to group14-sha256.
+    let dh_sha512_groups = [kex::DH_G18_SHA512, kex::DH_G17_SHA512, kex::DH_G16_SHA512, kex::DH_G15_SHA512];
+    kex.retain(|algorithm| !dh_sha512_groups.contains(algorithm));
+    let insert_at = kex.iter().position(|algorithm| *algorithm == kex::DH_G14_SHA256).unwrap_or(kex.len());
+    kex.splice(insert_at..insert_at, dh_sha512_groups);
+
     // Appended after russh's safe defaults, so a modern server still negotiates
     // a modern algorithm. The SHA-1 group exchange and fixed-group entries are
     // the last resort for legacy OpenSSH (< 6.7) and appliance/bastion SSH
@@ -255,13 +276,12 @@ fn ssh_client_config() -> Config {
     kex.extend(extension_markers);
     preferred.kex = Cow::Owned(kex);
 
-    Config {
-        nodelay: true,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        preferred,
-        gex: legacy_gex_params(),
-        ..Default::default()
-    }
+    let mut config = Config::default();
+    config.nodelay = true;
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    config.preferred = preferred;
+    config.gex = legacy_gex_params();
+    config
 }
 
 /// Group-exchange bounds for the SHA-1 group exchange fallback above.
@@ -2916,6 +2936,72 @@ mod tests {
     }
 
     #[test]
+    fn ssh_client_config_offers_sntrup_kex_and_preserves_legacy_fallbacks() {
+        let config = ssh_client_config();
+        let kex = &config.preferred.kex;
+        let mac = &config.preferred.mac;
+        let ciphers = &config.preferred.cipher;
+
+        let sntrup_index = kex
+            .iter()
+            .position(|algorithm| algorithm.as_ref() == "sntrup761x25519-sha512")
+            .expect("missing sntrup761x25519-sha512");
+        let sntrup_openssh_index = kex
+            .iter()
+            .position(|algorithm| algorithm.as_ref() == "sntrup761x25519-sha512@openssh.com")
+            .expect("missing sntrup761x25519-sha512@openssh.com");
+        let gex_sha256_index = kex.iter().position(|algorithm| *algorithm == russh::kex::DH_GEX_SHA256).unwrap();
+        let g18_index = kex
+            .iter()
+            .position(|algorithm| *algorithm == russh::kex::DH_G18_SHA512)
+            .expect("missing diffie-hellman-group18-sha512");
+        let g14_sha256_index = kex.iter().position(|algorithm| *algorithm == russh::kex::DH_G14_SHA256).unwrap();
+        let ecdh_index = kex.iter().position(|algorithm| *algorithm == russh::kex::ECDH_SHA2_NISTP256).unwrap();
+        let ext_info_index =
+            kex.iter().position(|algorithm| *algorithm == russh::kex::EXTENSION_SUPPORT_AS_CLIENT).unwrap();
+
+        assert!(sntrup_index < ecdh_index);
+        assert!(sntrup_openssh_index < ecdh_index);
+        assert!(sntrup_openssh_index < ext_info_index);
+
+        // Matches russh 0.60's order: group-exchange-sha256 -> group18..15-sha512 -> group14-sha256.
+        assert!(gex_sha256_index < g18_index);
+        assert_eq!(
+            &kex[g18_index..=g14_sha256_index],
+            &[
+                russh::kex::DH_G18_SHA512,
+                russh::kex::DH_G17_SHA512,
+                russh::kex::DH_G16_SHA512,
+                russh::kex::DH_G15_SHA512,
+                russh::kex::DH_G14_SHA256,
+            ]
+        );
+        for dh_sha512 in
+            [russh::kex::DH_G18_SHA512, russh::kex::DH_G17_SHA512, russh::kex::DH_G16_SHA512, russh::kex::DH_G15_SHA512]
+        {
+            assert_eq!(kex.iter().filter(|algorithm| **algorithm == dh_sha512).count(), 1);
+        }
+        assert!(g14_sha256_index < ecdh_index);
+
+        for legacy in [
+            russh::kex::ECDH_SHA2_NISTP256,
+            russh::kex::ECDH_SHA2_NISTP384,
+            russh::kex::ECDH_SHA2_NISTP521,
+            russh::kex::DH_G14_SHA1,
+            russh::kex::DH_GEX_SHA1,
+            russh::kex::DH_G1_SHA1,
+        ] {
+            assert!(kex.contains(&legacy), "missing legacy kex: {legacy:?}");
+        }
+        for legacy in [russh::mac::HMAC_SHA1_ETM, russh::mac::HMAC_SHA1] {
+            assert!(mac.contains(&legacy), "missing legacy mac: {legacy:?}");
+        }
+        for legacy in [russh::cipher::AES_256_CBC, russh::cipher::AES_192_CBC, russh::cipher::AES_128_CBC] {
+            assert!(ciphers.contains(&legacy), "missing legacy cipher: {legacy:?}");
+        }
+    }
+
+    #[test]
     fn sanitizes_invalid_openssh_private_key_comment() {
         let mut key = openssh_container(&padded_private_blob(&[0xff, 0xfe, b'a']));
 
@@ -3240,7 +3326,8 @@ mod tests {
             prompt_started_tx: None,
         };
 
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         assert!(trusted, "accepted host key should be trusted");
         // The accepted key must be persisted when remember=true.
         let contents = std::fs::read_to_string(&path).unwrap();
@@ -3264,7 +3351,8 @@ mod tests {
             prompt_started_tx: None,
         };
 
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         assert!(trusted, "accepted host key should be trusted for the session");
         // remember=false -> key is NOT persisted.
         assert!(
@@ -3290,7 +3378,8 @@ mod tests {
             prompt_started_tx: None,
         };
 
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         assert!(!trusted, "rejected host key must not be trusted");
         // Rejected -> never persisted.
         assert!(
@@ -3316,7 +3405,8 @@ mod tests {
             port: 22,
             prompt_started_tx: None,
         };
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         // No UI to confirm -> fail-closed, host is not trusted.
         assert!(!trusted, "without a gateway, an unknown host must be rejected (fail-closed)");
     }
@@ -3339,7 +3429,8 @@ mod tests {
             port: 22,
             prompt_started_tx: None,
         };
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         assert!(trusted, "a known-trusted host must be accepted without a prompt");
     }
 
@@ -3368,7 +3459,8 @@ mod tests {
             prompt_started_tx: None,
         };
 
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         assert!(trusted, "updating a changed host key should continue the handshake");
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(
@@ -3397,7 +3489,8 @@ mod tests {
             prompt_started_tx: None,
         };
 
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         assert!(trusted, "continuing without update should trust this session");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -3425,7 +3518,8 @@ mod tests {
             prompt_started_tx: None,
         };
 
-        let trusted = client.check_server_key(&key).await.unwrap();
+        let server_key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let trusted = client.check_server_key(&server_key).await.unwrap();
         assert!(!trusted, "rejected changed host key must not be trusted");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original, "rejected change must not rewrite known_hosts");
         ssh_prompt::clear_ssh_prompt_gateway();
@@ -3505,7 +3599,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         async fn auth_publickey(
             &mut self,
             _user: &str,
-            _public_key: &russh::keys::ssh_key::PublicKey,
+            _public_key: server::VerifiedPublicKey<'_>,
         ) -> Result<Auth, Self::Error> {
             Ok(Auth::Reject {
                 proceed_with_methods: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
@@ -3537,15 +3631,12 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
 
     async fn start_password_then_totp_server() -> (u16, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let server_config = server::Config {
-            keys: vec![server_key],
-            methods: MethodSet::from(
-                &[MethodKind::Password, MethodKind::PublicKey, MethodKind::KeyboardInteractive][..],
-            ),
-            auth_rejection_time: std::time::Duration::ZERO,
-            auth_rejection_time_initial: Some(std::time::Duration::ZERO),
-            ..Default::default()
-        };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
+        server_config.methods =
+            MethodSet::from(&[MethodKind::Password, MethodKind::PublicKey, MethodKind::KeyboardInteractive][..]);
+        server_config.auth_rejection_time = std::time::Duration::ZERO;
+        server_config.auth_rejection_time_initial = Some(std::time::Duration::ZERO);
         let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = PasswordThenTotpServer;
         let task = tokio::spawn(async move {
@@ -3668,7 +3759,8 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
 
     async fn start_accept_none_server() -> (u16, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let server_config = server::Config { keys: vec![server_key], ..Default::default() };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
         let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = AcceptNoneServer;
         let task = tokio::spawn(async move {
@@ -3876,10 +3968,12 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             port_to_connect: u32,
             _originator_address: &str,
             _originator_port: u32,
+            reply: server::ChannelOpenHandle,
             _session: &mut server::Session,
-        ) -> Result<bool, Self::Error> {
+        ) -> Result<(), Self::Error> {
             *self.target.lock().unwrap() = Some((host_to_connect.to_string(), port_to_connect));
-            Ok(true)
+            reply.accept().await;
+            Ok(())
         }
 
         async fn data(
@@ -3898,7 +3992,8 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         let _guard = prompt_test_lock().lock().await;
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let server_config = server::Config { keys: vec![server_key], ..Default::default() };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
         let (listener, ssh_port) = bind_tunnel_listener(false, None).await.unwrap();
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
@@ -3987,7 +4082,8 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         data_dir: &std::path::Path,
     ) -> (u16, Arc<std::sync::Mutex<Option<(String, u32)>>>, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let server_config = server::Config { keys: vec![server_key], ..Default::default() };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
         let (listener, ssh_port) = bind_tunnel_listener(false, None).await.unwrap();
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
@@ -4165,17 +4261,21 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             _port_to_connect: u32,
             _originator_address: &str,
             _originator_port: u32,
+            reply: server::ChannelOpenHandle,
             _session: &mut server::Session,
-        ) -> Result<bool, Self::Error> {
-            Ok(false)
+        ) -> Result<(), Self::Error> {
+            reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+            Ok(())
         }
 
         async fn channel_open_session(
             &mut self,
             _channel: Channel<server::Msg>,
+            reply: server::ChannelOpenHandle,
             _session: &mut server::Session,
-        ) -> Result<bool, Self::Error> {
-            Ok(true)
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
         }
 
         async fn exec_request(
@@ -4205,7 +4305,8 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         let _guard = prompt_test_lock().lock().await;
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let server_config = server::Config { keys: vec![server_key], ..Default::default() };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
         let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
@@ -4262,7 +4363,8 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         let _guard = prompt_test_lock().lock().await;
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let server_config = server::Config { keys: vec![server_key], ..Default::default() };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
         let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
@@ -4517,7 +4619,9 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         // Advertise password auth so it *would* be attempted if the handshake
         // ever reached the authentication phase.
-        let server_config = server::Config { keys: vec![server_key], methods: MethodSet::all(), ..Default::default() };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
+        server_config.methods = MethodSet::server_supported();
 
         let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = MitmServer { password_attempted: password_attempted.clone() };
@@ -4592,7 +4696,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         async fn auth_publickey(
             &mut self,
             _user: &str,
-            _public_key: &russh::keys::ssh_key::PublicKey,
+            _public_key: server::VerifiedPublicKey<'_>,
         ) -> Result<Auth, Self::Error> {
             if self.publickey_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(Auth::Accept)
@@ -4611,11 +4715,13 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             _port_to_connect: u32,
             _originator_address: &str,
             _originator_port: u32,
+            reply: server::ChannelOpenHandle,
             session: &mut server::Session,
-        ) -> Result<bool, Self::Error> {
+        ) -> Result<(), Self::Error> {
             // Simulate the SSH session dying while the tunnel is in use.
+            reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
             let _ = session.disconnect(russh::Disconnect::ByApplication, "simulated session drop", "");
-            Ok(false)
+            Ok(())
         }
     }
 
@@ -4623,13 +4729,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         publickey_attempts: Arc<AtomicUsize>,
     ) -> (u16, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let server_config = server::Config {
-            keys: vec![server_key],
-            methods: MethodSet::from(&[MethodKind::PublicKey][..]),
-            auth_rejection_time: std::time::Duration::ZERO,
-            auth_rejection_time_initial: Some(std::time::Duration::ZERO),
-            ..Default::default()
-        };
+        let mut server_config = server::Config::default();
+        server_config.keys = vec![server_key];
+        server_config.methods = MethodSet::from(&[MethodKind::PublicKey][..]);
+        server_config.auth_rejection_time = std::time::Duration::ZERO;
+        server_config.auth_rejection_time_initial = Some(std::time::Duration::ZERO);
         let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = KeyOnceThenRejectServer { publickey_attempts };
         let task = tokio::spawn(async move {
@@ -5053,9 +5157,9 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         async fn auth_publickey(
             &mut self,
             _user: &str,
-            public_key: &russh::keys::ssh_key::PublicKey,
+            public_key: server::VerifiedPublicKey<'_>,
         ) -> Result<Auth, Self::Error> {
-            if public_key == &self.expected_key {
+            if public_key.public_key == &self.expected_key {
                 Ok(Auth::Accept)
             } else {
                 Ok(Auth::Reject {
@@ -5081,7 +5185,9 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         .unwrap();
 
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
-        let config = Arc::new(server::Config { keys: vec![server_key], ..Default::default() });
+        let mut config = server::Config::default();
+        config.keys = vec![server_key];
+        let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind test ssh listener");
         let port = listener.local_addr().unwrap().port();
         let mut srv = AcceptExpectedPublicKeyServer { expected_key: expected_client_pub };

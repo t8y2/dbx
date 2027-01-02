@@ -1,3 +1,4 @@
+use super::database_export_sqlite::{self, FullTextTable, SqliteExportSchema};
 use super::iotdb_export;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -580,6 +581,31 @@ fn mysql_view_dependencies_from_rows(rows: &[Vec<Value>]) -> Vec<(String, String
                 .then(|| (view_name.to_string(), referenced_name.to_string()))
         })
         .collect()
+}
+
+async fn read_sqlite_export_schema(
+    state: &crate::connection::AppState,
+    request: &DatabaseExportRequest,
+    client_session_id: &str,
+) -> Result<SqliteExportSchema, String> {
+    let options =
+        database_export_query_options(state, &request.connection_id, client_session_id, Some(usize::MAX)).await;
+    let query = async |sql: &str| {
+        crate::query::execute_sql_statement_with_options(
+            state,
+            &request.connection_id,
+            &request.database,
+            sql,
+            None,
+            None,
+            options.clone(),
+        )
+        .await
+        .map(|result| result.rows)
+    };
+    let table_list = query(database_export_sqlite::TABLE_LIST_SQL).await?;
+    let statements = query(&database_export_sqlite::statements_sql(&request.schema)).await?;
+    Ok(SqliteExportSchema::new(&request.schema, &table_list, &statements))
 }
 
 async fn list_mysql_export_view_dependencies(
@@ -6187,9 +6213,15 @@ async fn export_database_sql_core_inner_with_phases(
     } else {
         Vec::new()
     };
+    let sqlite_schema = if database_export_sqlite::applies_to(db_type) {
+        read_sqlite_export_schema(state, request, &client_session_id).await?
+    } else {
+        SqliteExportSchema::default()
+    };
     let all_tables = filter_export_table_infos(all_tables, &[], &request.excluded_tables)
         .into_iter()
         .filter(|table| !postgres_extension_members.relation_names.contains(&table.name))
+        .filter(|table| !sqlite_schema.is_shadow_table(&table.name))
         .collect::<Vec<_>>();
     let selection = DatabaseExportSelection::from_request(request);
     let mut tables: Vec<_> = all_tables
@@ -6887,6 +6919,10 @@ async fn export_database_sql_core_inner_with_phases(
                         .filter(|_| matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss));
                     let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, pg_quote);
                     writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
+                    // Before the rows: a foreign key that refers to a unique index needs it to insert.
+                    for index in sqlite_schema.indexes_of(table_name) {
+                        writeln!(file, "{index}").map_err(|e| format!("Failed to write file: {e}"))?;
+                    }
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
                             phases.table_structures.push(PostgresExportRelation {
@@ -6952,6 +6988,26 @@ async fn export_database_sql_core_inner_with_phases(
                     continue;
                 }
             };
+            let mut columns = columns;
+            match sqlite_schema.full_text_table(table_name) {
+                // The rowid is what other tables and the index's own queries know a row by.
+                Some(FullTextTable::Stored) => columns.insert(
+                    0,
+                    crate::types::ColumnInfo {
+                        name: "rowid".to_string(),
+                        data_type: "INTEGER".to_string(),
+                        is_primary_key: true,
+                        ..Default::default()
+                    },
+                ),
+                Some(FullTextTable::Contentless) => {
+                    writeln!(file, "-- {table_name} is a contentless full-text index: it keeps no text to export.")
+                        .map_err(|e| format!("Failed to write file: {e}"))?;
+                    object_index += 1;
+                    continue;
+                }
+                None => {}
+            }
             // TDengine keeps tags on the child table and restores them from the
             // `CREATE TABLE ... USING ... TAGS` DDL, so a tag column must not be part
             // of the INSERT column list (#14976).
@@ -7825,6 +7881,14 @@ async fn export_database_sql_core_inner_with_phases(
     for trigger in deferred_postgres_triggers {
         writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&trigger, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
+    }
+    // SQLite triggers come after every row, which would otherwise run them again.
+    let trigger_tables = tables.iter().filter(|_| request.include_structure && exports_database_tables(request));
+    let trigger_views = views.iter().filter(|_| request.include_objects);
+    for relation in trigger_tables.chain(trigger_views) {
+        for trigger in sqlite_schema.triggers_of(&relation.name) {
+            writeln!(file, "{trigger}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+        }
     }
 
     // Deferred foreign keys (PostgreSQL & Dameng) come after every table and

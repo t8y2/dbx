@@ -96,6 +96,7 @@ import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
 import DataGridCellDetailPanel from "@/components/grid/DataGridCellDetailPanel.vue";
+import LoadedViewPager from "@/components/grid/LoadedViewPager.vue";
 import DataGridPagination from "@/components/grid/DataGridPagination.vue";
 import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
 import DataGridToolbar from "@/components/grid/DataGridToolbar.vue";
@@ -171,6 +172,7 @@ import {
   isClickHouseExistingRowReadonlyColumn,
   isComputedOrGeneratedColumnInfo,
   isHiddenGridColumn,
+  isKnownBaseTableType,
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
   isTdengineExistingRowReadonlyColumn,
@@ -219,6 +221,8 @@ import {
   BINARY_CELL_DOWNLOAD_MODES,
   BINARY_COLUMN_FORMATS,
   BinaryCellImportTooLargeError,
+  mysqlInlineBinaryText,
+  encodeMysqlBinaryText,
   MAX_BINARY_CELL_IMPORT_BYTES,
   binaryCellBytesToHexValue,
   binaryCellDisplayText,
@@ -258,7 +262,18 @@ import {
 } from "@/lib/dataGrid/dataGridDetail";
 import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
 import { adjacentDataGridDetailIndex, type DataGridDetailNavigationDelta } from "@/lib/dataGrid/dataGridDetailNavigation";
-import { applyColumnFormatter, DataGridDateTimePatterns, displayTimeZoneOption, formatIoTDBTimestampEditorValue, iotdbTimestampFractionDigits, iotdbTimestampPrecision, parseIoTDBTimestampEditorValue, resolveColumnFormatter, type ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
+import {
+  applyColumnFormatter,
+  DataGridDateTimePatterns,
+  displayTimeZoneOption,
+  formatIoTDBTimestampEditorValue,
+  iotdbTimestampFractionDigits,
+  iotdbTimestampPrecision,
+  parseIoTDBTimestampEditorValue,
+  resolveColumnFormatter,
+  withNumberGrouping,
+  type ColumnFormatterConfig,
+} from "@/lib/dataGrid/columnFormatter";
 import { temporalCellEditorConfig, type TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
 import {
   BOOLEAN_CELL_EDITOR_VALUES,
@@ -3578,12 +3593,9 @@ function measureColumnHeaderMetadata(column: string, actualColIdx: number | unde
 }
 
 let columnFormatterForWidth: ((columnIndex: number) => ColumnFormatterConfig | undefined) | undefined;
-const groupedNumberDisplay: ColumnFormatterConfig = { kind: "number", useGrouping: true };
 
 function displayColumnFormatter(columnIndex: number, configured: ColumnFormatterConfig | undefined): ColumnFormatterConfig | undefined {
-  if (configured || !settingsStore.editorSettings.globalNumberGrouping) return configured;
-  const kind = allColumnTypeVisualKinds.value[columnIndex];
-  return kind === "integer" || kind === "numeric" ? groupedNumberDisplay : undefined;
+  return withNumberGrouping(configured, allColumnTypeVisualKinds.value[columnIndex], settingsStore.editorSettings.globalNumberGrouping);
 }
 const gridViewportWidth = ref(0);
 
@@ -4522,6 +4534,34 @@ let loadAllRowsLoopActive = false;
 let loadAllRowsReloadPending = false;
 let loadAllRowsReloadLimit: number | undefined;
 const loadAllRowsActive = ref(false);
+// Keep the original stride when a discrete-page reload replaces pageLimit
+// with the entire result size. No second copy of the view's rows is retained.
+const loadedViewStride = ref(0);
+const loadedViewRow = ref(0);
+let loadedViewNavigationScrollTop: number | undefined;
+watch(loadAllRowsActive, (active) => {
+  if (!active) {
+    loadedViewStride.value = 0;
+    loadedViewRow.value = 0;
+    loadedViewNavigationScrollTop = undefined;
+  }
+});
+const loadedViewPager = ref<InstanceType<typeof LoadedViewPager>>();
+const browsingLoadedView = computed(() => loadAllRowsActive.value && props.context === "table-data" && isDataGridViewTable(props.tableMeta?.tableType) && (props.pageOffset ?? 0) === 0);
+function revealLoadedViewRow(index: number) {
+  if (!browsingLoadedView.value || props.loading || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
+  loadedViewRow.value = index;
+  selectRow(index);
+  nextTick(() => {
+    if (!browsingLoadedView.value || loadedViewRow.value !== index) return;
+    const scroller = gridScrollerElement();
+    if (!scroller) return;
+    const canvas = useCanvasGridRows.value;
+    if (canvas) scrollCanvasRowIntoView(index, "start");
+    else scrollDomRowIntoView(index, "start");
+    loadedViewNavigationScrollTop = canvas ? canvasVirtualScrollTop(scroller.scrollTop, scroller.clientHeight) : scroller.scrollTop;
+  });
+}
 // Tracks whether the current loading cycle was triggered by a refresh/rollback
 // (as opposed to a normal paginate). Used to decide whether to auto-redirect
 // when the current page no longer exists after data was deleted.
@@ -4685,17 +4725,19 @@ const hasKnownPaginationTotalRowCount = computed(() => typeof paginationTotalRow
 const allRowsLoaded = computed(() => isResultsContext.value && props.pageLimit === undefined);
 // Skip re-executing a query when the first page already contains every row.
 // This also covers paginated queries whose first page is shorter than the limit.
-const hasCompleteLocalResult = computed(() =>
-  hasCompleteLocalDataGridResult({
-    isResultsContext: isResultsContext.value,
-    rowCount: props.result.rows.length,
-    pageLimit: props.pageLimit,
-    pageOffset: props.pageOffset,
-    totalRowCount: serverKnownTotalRowCount.value,
-    truncated: props.result.truncated,
-    hasMore: props.result.has_more,
-    pageHasMore: props.result.page_has_more,
-  }),
+const hasCompleteLocalResult = computed(
+  () =>
+    props.result.changes_data === true ||
+    hasCompleteLocalDataGridResult({
+      isResultsContext: isResultsContext.value,
+      rowCount: props.result.rows.length,
+      pageLimit: props.pageLimit,
+      pageOffset: props.pageOffset,
+      totalRowCount: serverKnownTotalRowCount.value,
+      truncated: props.result.truncated,
+      hasMore: props.result.has_more,
+      pageHasMore: props.result.page_has_more,
+    }),
 );
 const canGoNextPage = computed(() => {
   return canGoNextDataGridPage({
@@ -5046,6 +5088,8 @@ function selectAndRevealLastLoadedRow() {
     let rowIndex = displayRowCount.value - 1;
     while (rowIndex >= 0 && !("sourceIndex" in displayRowModel.value.at(rowIndex)!)) rowIndex--;
     if (rowIndex < 0 || !transposeIncludesRow(displayRowModel.value.idAt(rowIndex)!)) return;
+    const revealingLoadedView = browsingLoadedView.value;
+    if (revealingLoadedView) loadedViewRow.value = rowIndex;
     selectRow(rowIndex);
     if (showTranspose.value) {
       transposeRowIndex.value = rowIndex;
@@ -5057,6 +5101,7 @@ function selectAndRevealLastLoadedRow() {
     const expectedRowBottom = (rowIndex + 1) * rowHeight;
     let remainingFrames = 12;
     const revealWhenReady = () => {
+      if (revealingLoadedView && (!browsingLoadedView.value || loadedViewRow.value !== rowIndex)) return;
       const scroller = gridScrollerElement();
       if (scroller) {
         if (useCanvasGridRows.value) scrollCanvasRowIntoView(rowIndex, "end");
@@ -5144,6 +5189,7 @@ function loadAllRowsAndGoToLast() {
   }
   const segment = nextLoadAllSegment();
   if (!segment) {
+    if (!loadAllRowsActive.value && !sqlLoadAllCapped.value) loadedViewStride.value = effectivePageSize.value;
     loadAllRowsActive.value = !sqlLoadAllCapped.value;
     infiniteScrollAllLoaded = !sqlLoadAllCapped.value;
     selectAndRevealLastLoadedRow();
@@ -5162,6 +5208,7 @@ function loadAllRowsAndGoToLast() {
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
   if (paginationBlocked.value || (reloadFromFirstRow && loadAllWouldDiscardEdits.value)) return;
+  if (!loadAllRowsActive.value) loadedViewStride.value = effectivePageSize.value;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -5391,8 +5438,16 @@ async function lastPage() {
 }
 
 function handleGridPaginationShortcut(event: KeyboardEvent): boolean {
-  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
+  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value) return false;
   const shortcuts = settingsStore.editorSettings.shortcuts;
+  if (browsingLoadedView.value) {
+    const direction = isGoToFirstPageShortcut(event, shortcuts) ? "first" : isGoToPreviousPageShortcut(event, shortcuts) ? "previous" : isGoToNextPageShortcut(event, shortcuts) ? "next" : isGoToLastPageShortcut(event, shortcuts) ? "last" : undefined;
+    if (!direction || props.loading || infiniteScrollLoading.value || showTranspose.value || editingCell.value || !loadedViewPager.value?.navigate(direction)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  if (infiniteScrollEnabled.value) return false;
   let navigate: (() => void) | undefined;
   if (currentPage.value > 1 && isGoToFirstPageShortcut(event, shortcuts)) navigate = firstPage;
   else if (currentPage.value > 1 && isGoToPreviousPageShortcut(event, shortcuts)) navigate = prevPage;
@@ -6037,6 +6092,8 @@ function canEditCellItem(item: RowItem | undefined, columnIndex: number): boolea
 }
 
 function cellUsesExpandedEditor(rowId: number | undefined, columnIndex: number): boolean {
+  const active = editingCell.value;
+  if (active?.binaryText?.expanded && active.rowId === rowId && active.col === columnIndex) return true;
   return !!expandedCellEditor.value && expandedCellEditor.value.rowId === rowId && expandedCellEditor.value.col === columnIndex;
 }
 
@@ -6050,6 +6107,10 @@ async function startCellEdit(rowId: number, columnIndex: number, expanded: boole
   if (!started) return false;
   cellEditUsesSelectionStyle.value = initialValue !== undefined;
   editValue.value = initialValue ?? (item ? inlineCellEditorText(item.data[columnIndex] ?? null, columnIndex) : editValue.value);
+  if (item && editingCell.value && initialValue === undefined && !inlineBulkEditActive.value && resolvedDatabaseType.value === "mysql" && binaryDisplayColumns.value[columnIndex]) {
+    const mode = mysqlInlineBinaryText(editValue.value, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex), expanded);
+    if (mode) editingCell.value.binaryText = mode;
+  }
   return true;
 }
 
@@ -6077,7 +6138,8 @@ async function startReadonlyCellTextSelection(rowId: number, columnIndex: number
   if (!(await hydrateLargeValueCell(rowId, columnIndex))) return;
   const item = getRowItem(rowId);
   if (!item) return;
-  const value = cellEditorTextForValue(item.data[columnIndex], columnIndex);
+  const rawText = cellEditorTextForValue(item.data[columnIndex], columnIndex);
+  const value = mysqlInlineBinaryText(rawText, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex))?.text ?? rawText;
   readonlyTextCell.value = {
     rowId,
     col: columnIndex,
@@ -6198,6 +6260,23 @@ function isIoTDBTimestampColumn(columnIndex: number): boolean {
   return !!iotdbTimestampPrecision(resolvedDatabaseType.value, columnType);
 }
 
+// Only the text control is decoded. All commit paths (including blur and
+// Ctrl+S) still see the canonical bytes and typed 0x prefixes are literal.
+// The grid saves the active cell with its pending edit snapshot on tab switches.
+// Keep the display mode and text on that same cell, including empty drafts.
+const binaryTextDraft = computed(() => editingCell.value?.binaryText);
+const textControlValue = computed({
+  get: () => binaryTextDraft.value?.input ?? editValue.value,
+  set: (value: string) => {
+    const draft = binaryTextDraft.value;
+    if (!draft) {
+      editValue.value = value;
+      return;
+    }
+    if (editingCell.value) editingCell.value.binaryText = { ...draft, input: value };
+    editValue.value = encodeMysqlBinaryText(draft, value);
+  },
+});
 function inlineCellEditorText(value: CellValue, columnIndex: number): string {
   if (usesMongoDocumentGridValues.value) {
     const documentGridText = mongoDocumentGridEditorText(value);
@@ -6346,13 +6425,16 @@ function prepareFullReload() {
   beginDataGridNativeSelectionBlock(dataGridNativeSelectionBlockOwner);
 }
 
-async function onToolbarRefresh() {
-  if (props.databaseActionsDisabled) return;
+const showCachedRefresh = computed(() => props.context === "table-data" && isKnownBaseTableType(props.tableMeta?.tableType) && !props.customSaveHandler);
+const canRefreshWithCachedMetadata = computed(() => showCachedRefresh.value && canReloadWithoutDiscardingEdits.value && !transactionActive.value);
+
+async function onToolbarRefresh(intent: "refresh" | "cached-refresh" = "refresh") {
+  if (props.databaseActionsDisabled || (intent === "cached-refresh" && !canRefreshWithCachedMetadata.value)) return;
   if (typedWhereDraft.value) {
     beginStructuredFilterApply();
     commitTypedWhereDraft();
   }
-  await reloadTableData("refresh");
+  await reloadTableData(intent);
 }
 
 async function reloadTableData(intent: DataGridReloadIntent) {
@@ -9531,14 +9613,42 @@ async function openContextCustomFilter() {
     mode: "equals",
     rawValue: target.requiresHydration ? "" : formatFilterRawValue(target.sourceValue),
   });
+  await showFilterRule(rule.id);
+  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+}
+
+async function showFilterRule(ruleId: string) {
   // The quick and text views only expose a raw WHERE string, so a hand-tuned
   // condition needs the rule builder; select it and open its panel.
   settingsStore.updateEditorSettings({ dataGridFilterEditorView: "conditions" });
   await nextTick();
   filterBuilderOpen.value = true;
   await nextTick();
-  filterWorkbenchRef.value?.focusRuleValue(rule.id);
-  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+  filterWorkbenchRef.value?.focusRuleValue(ruleId);
+}
+
+function headerFilterRuleItem(columnName: string): CellMenuItem | undefined {
+  if (props.context !== "table-data" || !canUseServerColumnFilter.value || !filterBuilderColumnOptions.value.includes(columnName)) return;
+  const source = props.result;
+  const scope = structuredFilterScopeKey.value;
+  const disabled = () => !canReloadWithoutDiscardingEdits.value || isApplyingWhere.value || applyingOnlyStructuredFilter.value || !!(typedWhereDraft.value && !rulesRepresentCurrentWhere());
+  return {
+    label: t("grid.filterBuilderAddRule"),
+    icon: Filter,
+    disabled,
+    action: () => {
+      if (disabled() || source !== props.result || scope !== structuredFilterScopeKey.value) return;
+      // 与打开条件面板时一致，先尝试导入手写 WHERE，避免空白占位行覆盖已有条件。
+      if (!appliedStructuredWhereInput.value) filterBuilder.importTypedWhere();
+      const empty = filterRulesPristine.value && structuredFilterRules.value[0];
+      startStructuredWhereDraft();
+      if (empty) {
+        filterBuilder.updateRule(empty.id, { columnName });
+        return showFilterRule(empty.id);
+      }
+      return showFilterRule(filterBuilder.addRule({ columnName }).id);
+    },
+  };
 }
 
 async function clearContextFilter() {
@@ -11218,6 +11328,7 @@ const {
   exportXlsxWithSql,
   exportCurrentPageXlsx,
   exportCurrentPageXlsxWithSql,
+  exportAllResultsSql,
   exportAllResultsXlsx,
   exportAllResultsXlsxWithSql,
   exportAllResultsMergedXlsx,
@@ -11546,6 +11657,7 @@ const unrestrictedExportMenuItems = computed(() => {
   const allResultItems =
     (props.allExportResults?.length ?? 0) > 1
       ? [
+          ...(props.context === "results" && canInsertTableRows(resolvedDatabaseType.value) && resolvedDatabaseType.value !== "mongodb" ? [{ value: "all-results-sql", label: t("grid.exportAllResultsSql"), separatorBefore: true }] : []),
           {
             value: "all-results-xlsx",
             label: t("grid.exportAllResultsXlsx"),
@@ -11760,6 +11872,7 @@ function selectExportMenuItem(value: string) {
     csv: exportCsv,
     xlsx: exportXlsx,
     "xlsx-with-sql": exportXlsxWithSql,
+    "all-results-sql": exportAllResultsSql,
     "all-results-xlsx": exportAllResultsXlsx,
     "all-results-xlsx-with-sql": exportAllResultsXlsxWithSql,
     "all-results-xlsx-single-sheet": exportAllResultsMergedXlsx,
@@ -13379,6 +13492,49 @@ function scrollGridRowIntoView(rowIndex: number) {
     });
   });
 }
+
+// Replacing the DOM scroller (for example after clearing a no-match filter)
+// starts a new viewport without necessarily dispatching a scroll event.
+watch(
+  scrollerRef,
+  () => {
+    if (browsingLoadedView.value && !useCanvasGridRows.value) domGridScrollTop.value = gridScrollerElement()?.scrollTop ?? 0;
+  },
+  { flush: "post" },
+);
+
+// Both renderers scroll in virtual row coordinates. The bottom may expose
+// only the tail of a short last page, with most of the prior page still visible.
+watch(
+  () => (browsingLoadedView.value ? (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value) : null),
+  (top, previous) => {
+    // The scroller may clamp a page jump to the bottom even when the target
+    // is on an earlier page. Preserve that choice until the viewport moves.
+    const navigationTop = loadedViewNavigationScrollTop;
+    loadedViewNavigationScrollTop = undefined;
+    if (top == null || top === navigationTop || previous == null || showTranspose.value || !displayRowCount.value) return;
+    const height = gridRowHeight.value;
+    const bottom = top + (gridScrollerElement()?.clientHeight ?? 0);
+    loadedViewRow.value = top > 0 && bottom >= displayRowCount.value * height - 1 ? displayRowCount.value - 1 : Math.max(0, Math.floor(top / height));
+  },
+);
+watch(
+  () => (browsingLoadedView.value ? ([selectionFocus.value, selection.lastClickedRowIndex.value, selectedRowIds.value, selection.rowSelectionFocusIndex.value] as const) : null),
+  (position) => {
+    if (!position) return;
+    const [focus, row, ids, dragRow] = position;
+    const target = focus?.rowIndex ?? (dragRow >= 0 ? dragRow : ids.size ? row : null);
+    if (target != null && target >= 0 && target < displayRowCount.value) loadedViewRow.value = target;
+  },
+);
+// Any display filter can empty the view. A remounted scroller may stay at
+// scrollTop 0 without emitting a scroll event, so invalidate the old row here.
+watch(displayRowCount, (count) => {
+  if (browsingLoadedView.value && loadedViewRow.value >= count) loadedViewRow.value = Math.max(0, count - 1);
+});
+watch(localColumnFilters, () => {
+  if (browsingLoadedView.value) loadedViewRow.value = 0;
+});
 
 function selectedTransposeRowIndex(): number | null {
   const position = currentSelectedCellPosition();
@@ -17651,6 +17807,8 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
 
   const headerColumn = contextHeaderColumn.value;
   const headerTools: CellMenuItem[] = [];
+  const filterRule = headerColumn && headerFilterRuleItem(headerColumn);
+  if (filterRule) headerTools.push(filterRule);
   if (hideColumnHeaderActions.value && headerColumnIndex !== null && headerColumn) {
     if (headerColumnSortable(headerColumnIndex)) {
       const sortItems = sortMenuItems(headerColumn, headerColumnIndex).flatMap(({ label, value, icon, checked, disabled, separatorBefore }) => [
@@ -17950,6 +18108,17 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         shortcut: "Mod+R",
         disabled: () => isSaving.value || !!props.databaseActionsDisabled,
       },
+      ...(showCachedRefresh.value
+        ? [
+            {
+              cellMenuActionId: "cachedRefresh" as const,
+              label: t("grid.cachedRefresh"),
+              action: () => void onToolbarRefresh("cached-refresh"),
+              icon: RefreshCw,
+              disabled: () => !canRefreshWithCachedMetadata.value,
+            },
+          ]
+        : []),
     ],
   );
 });
@@ -18744,7 +18913,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           />
                           <textarea
                             v-else-if="cellUsesExpandedEditor(activeTransposeItems.get(cell.recordIndex)?.id, cell.valueIndex)"
-                            v-model="editValue"
+                            v-model="textControlValue"
+                            :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                             data-expanded-cell-editor="true"
                             rows="1"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
@@ -18764,7 +18934,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           />
                           <input
                             v-else
-                            v-model="editValue"
+                            v-model="textControlValue"
+                            :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
                             autocapitalize="off"
                             autocorrect="off"
@@ -19493,7 +19664,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         />
                         <textarea
                           v-else-if="cellUsesExpandedEditor(canvasEditingCell.rowId, canvasEditingCell.actualColIdx)"
-                          v-model="editValue"
+                          v-model="textControlValue"
+                          :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                           data-expanded-cell-editor="true"
                           rows="1"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
@@ -19513,7 +19685,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         />
                         <input
                           v-else
-                          v-model="editValue"
+                          v-model="textControlValue"
+                          :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
                           autocapitalize="off"
                           autocorrect="off"
@@ -19724,7 +19897,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             />
                             <textarea
                               v-else-if="cellUsesExpandedEditor(item.id, col.actualColIdx)"
-                              v-model="editValue"
+                              v-model="textControlValue"
+                              :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                               data-expanded-cell-editor="true"
                               rows="1"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
@@ -19744,7 +19918,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             />
                             <input
                               v-else
-                              v-model="editValue"
+                              v-model="textControlValue"
+                              :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
                               autocapitalize="off"
                               autocorrect="off"
@@ -20323,6 +20498,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           <Button v-if="context === 'table-data'" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :aria-label="t('grid.copyQuerySql')" :title="t('grid.copyQuerySql')" @click="copyUserFacingSql"><Copy class="h-3 w-3" /></Button>
         </div>
       </div>
+      <LoadedViewPager
+        v-if="browsingLoadedView && paginationEnabled && !paginationBlocked && !showTranspose && !infiniteScrollLoading && !loading"
+        ref="loadedViewPager"
+        :rows="displayRowCount"
+        :stride="loadedViewStride"
+        :active-row="loadedViewRow"
+        :disabled="gridPaginationBusy || !!editingCell"
+        @reveal="revealLoadedViewRow"
+      />
       <DataGridPagination
         v-model:custom-page-size-input="customPageSizeInput"
         class="ml-auto max-w-full shrink-0 flex-wrap"

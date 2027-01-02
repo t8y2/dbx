@@ -1,18 +1,27 @@
+<script lang="ts">
+// 查找内容可能包含SQL片段，只在当前窗口内复用。
+let editorHistory: string[] = [];
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
 import { History, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { useElementBounding } from "@vueuse/core";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { useSettingsStore } from "@/stores/settingsStore";
 
-const props = defineProps<{ scope: "sidebar" | "sidebar-regex" | "objects"; disabled?: boolean }>();
+const props = defineProps<{ scope: "sidebar" | "sidebar-regex" | "objects" | "editor"; disabled?: boolean }>();
 const emit = defineEmits<{ select: [query: string] }>();
 const { t } = useI18n();
+const settingsStore = useSettingsStore();
 const limit = 12;
 const storageKey = computed(() => `dbx-object-search-history:${props.scope}`);
+const historyDisabled = computed(() => props.disabled || !settingsStore.editorSettings.searchHistoryEnabled);
 const recent = ref<string[]>([]);
 
 function readHistory(): string[] {
+  if (props.scope === "editor") return editorHistory;
   try {
     const stored: unknown = JSON.parse(safeLocalStorageGet(storageKey.value) ?? "[]");
     return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0).slice(0, limit) : [];
@@ -21,13 +30,19 @@ function readHistory(): string[] {
   }
 }
 
+function saveHistory(terms: string[]) {
+  recent.value = terms;
+  if (props.scope === "editor") editorHistory = terms;
+  else safeLocalStorageSet(storageKey.value, JSON.stringify(terms));
+}
+
 function record(query: string) {
-  const term = query.trim();
-  if (!term || term.length > 500) return;
+  if (historyDisabled.value) return;
+  const term = props.scope === "editor" ? query : query.trim();
+  if (term.length > 500 || !term.trim()) return;
   const previous = readHistory();
   if (previous[0] === term) return;
-  recent.value = [term, ...previous.filter((entry) => entry !== term)].slice(0, limit);
-  safeLocalStorageSet(storageKey.value, JSON.stringify(recent.value));
+  saveHistory([term, ...previous.filter((entry) => entry !== term)].slice(0, limit));
 }
 
 const listId = useId();
@@ -42,10 +57,10 @@ function close() {
   active.value = -1;
 }
 
-watch([storageKey, () => props.disabled], close);
+watch([storageKey, historyDisabled], close);
 
 function show(input: HTMLInputElement) {
-  if (open.value) return;
+  if (historyDisabled.value || open.value) return;
   recent.value = readHistory();
   if (recent.value.length) anchor.value = input;
 }
@@ -61,8 +76,7 @@ function select(query: string) {
     record(query);
     emit("select", query);
   } else {
-    recent.value = [];
-    safeLocalStorageSet(storageKey.value, "[]");
+    saveHistory([]);
   }
 }
 
@@ -87,7 +101,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 const inputProps = computed(() =>
-  props.disabled
+  historyDisabled.value
     ? { autocomplete: "off" }
     : {
         role: "combobox",
@@ -95,7 +109,7 @@ const inputProps = computed(() =>
         "aria-expanded": open.value,
         "aria-controls": open.value ? listId : undefined,
         "aria-activedescendant": active.value >= 0 ? listId + "-" + active.value : undefined,
-        onFocus: showIfEmpty,
+        onFocus: props.scope === "editor" ? undefined : showIfEmpty,
         onClick: showIfEmpty,
         onBlur: close,
         onInput: close,
@@ -109,7 +123,7 @@ defineExpose({ record });
 
 <template>
   <slot :input-props="inputProps" />
-  <Teleport to="body">
+  <Teleport :to="(scope === 'editor' && anchor?.closest('[data-slot=dialog-content]')) || 'body'">
     <div
       v-if="open"
       :id="listId"

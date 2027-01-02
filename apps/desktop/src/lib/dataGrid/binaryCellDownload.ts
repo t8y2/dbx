@@ -564,3 +564,19 @@ export async function downloadBinaryCellPayload(payload: BinaryCellDownloadPaylo
   URL.revokeObjectURL(url);
   return { kind: "browser-download", fileName };
 }
+
+// Inline text editing is safe only when the exact bytes can be recovered.
+// This excludes GBK fallback, stripped BOM, padded BINARY and custom hex views.
+export function mysqlInlineBinaryText(raw: string, columnType: string | undefined, databaseType: DatabaseType | undefined, display: string, expanded = false) {
+  if (databaseType !== "mysql" || !(VARBINARY_TYPE_RE.test(columnType?.trim() ?? "") || FIXED_BINARY_TYPE_RE.test(columnType?.trim() ?? ""))) return null;
+  const text = binaryCellUtf8Text(raw, columnType, databaseType);
+  if (text === null || text !== display || text.includes("\r")) return null;
+  if (binaryCellBytesToHexValue(new TextEncoder().encode(text)) !== raw.toLowerCase()) return null;
+  return { raw, text, input: text, expanded: expanded || text.includes("\n") };
+}
+
+export type MysqlBinaryTextDraft = NonNullable<ReturnType<typeof mysqlInlineBinaryText>>;
+
+export function encodeMysqlBinaryText(draft: MysqlBinaryTextDraft, value: string): string {
+  return value === draft.text ? draft.raw : binaryCellBytesToHexValue(new TextEncoder().encode(value));
+}

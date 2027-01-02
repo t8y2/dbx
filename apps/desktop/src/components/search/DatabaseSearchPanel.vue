@@ -426,6 +426,23 @@ async function runStructureSearch(currentRun: number, selectedTasks?: DatabaseSe
   }
 }
 
+async function loadSearchColumns(databaseType: DatabaseType, schema?: string, tableName?: string) {
+  const executionId = makeExecutionId();
+  currentExecutionId.value = executionId;
+  try {
+    return await fetchDatabaseSearchColumns({
+      databaseType,
+      database: props.database,
+      schema,
+      tableName,
+      executeQuery: (sql, runExecutionId) => api.executeQuery(props.connectionId, props.database, sql, undefined, runExecutionId),
+      executionId,
+    });
+  } finally {
+    if (currentExecutionId.value === executionId) currentExecutionId.value = "";
+  }
+}
+
 /** 批量取列:按任务表涉及的 schema 各发一条目录查询,失败静默(空 Map → 逐表回退)。 */
 async function loadBulkColumns(currentRun: number) {
   const databaseType = connection.value?.db_type;
@@ -434,16 +451,7 @@ async function loadBulkColumns(currentRun: number) {
   const merged: SearchColumnsByTable = new Map();
   for (const schema of schemas) {
     if (currentRun !== runId || cancelled.value) return;
-    const executionId = makeExecutionId();
-    currentExecutionId.value = executionId;
-    const partial = await fetchDatabaseSearchColumns({
-      databaseType,
-      database: props.database,
-      schema,
-      executeQuery: (sql, runExecutionId) => api.executeQuery(props.connectionId, props.database, sql, undefined, runExecutionId),
-      executionId,
-    });
-    if (currentExecutionId.value === executionId) currentExecutionId.value = "";
+    const partial = await loadSearchColumns(databaseType, schema);
     if (currentRun !== runId || cancelled.value) return;
     partial.forEach((columns, key) => merged.set(key, columns));
   }
@@ -534,9 +542,14 @@ async function searchTable(task: DatabaseSearchTableTask, databaseType: Database
   const tableLabel = task.schema ? `${task.schema}.${task.table.name}` : task.table.name;
   try {
     const schema = task.schema || props.database;
-    // 批量取列命中时跳过逐表 getColumns;数据搜索单表查询只消费这三个字段
-    const columns: ColumnInfo[] = prefetchedColumns?.length
-      ? prefetchedColumns.map((column) => ({
+    let searchColumns = prefetchedColumns;
+    if (!searchColumns?.length && databaseType === "postgres") {
+      const perTable = await loadSearchColumns(databaseType, task.schema, task.table.name);
+      if (currentRun !== runId || cancelled.value) return;
+      searchColumns = findSearchColumns(perTable, task.schema, props.database, task.table.name);
+    }
+    const columns: ColumnInfo[] = searchColumns?.length
+      ? searchColumns.map((column) => ({
           name: column.name,
           data_type: column.data_type,
           is_primary_key: column.is_primary_key,
@@ -564,7 +577,7 @@ async function searchTable(task: DatabaseSearchTableTask, databaseType: Database
 
     const tableResults: DatabaseSearchResultItem[] = [];
     for (const [rowIndex, row] of result.rows.entries()) {
-      const matchedColumns = findMatchedSearchColumns(result.columns, row, columns, activeKeyword.value);
+      const matchedColumns = findMatchedSearchColumns(result.columns, row, columns, activeKeyword.value, databaseType);
       const whereInput = await buildSearchResultWhere({
         databaseType,
         columns,

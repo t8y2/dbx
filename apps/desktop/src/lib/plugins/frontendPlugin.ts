@@ -21,6 +21,7 @@ import type {
 import { DEFAULT_MANUAL_TRANSACTION_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 import { uuid } from "@/lib/common/utils";
 import { clonePluginData } from "./pluginData";
+import { pluginFieldIsVisible } from "./pluginFieldConditions";
 
 const PLUGIN_CONNECTION_PROVIDER_OPTION_PREFIX = "plugin-provider:";
 
@@ -267,6 +268,12 @@ export function pluginConnectionFormValues(contribution: PluginConnectionProvide
   return values;
 }
 
+/** The port saved for a binding, including its default unless explicitly cleared. */
+export function pluginConnectionPortValue(field: PluginFormField, raw: PluginFormFieldValue | null): number {
+  const value = raw === undefined ? field.default : raw;
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(65535, Math.trunc(value))) : 0;
+}
+
 export function buildPluginConnectionConfig(pluginId: string, contribution: PluginConnectionProviderContribution, values: Record<string, PluginFormFieldValue>, existing?: ConnectionConfig): ConnectionConfig {
   const externalConfig: Record<string, unknown> = isRecord(existing?.external_config) ? clonePluginData(existing.external_config) : {};
   const connectionSecrets = { ...existing?.connection_secrets };
@@ -300,6 +307,9 @@ export function buildPluginConnectionConfig(pluginId: string, contribution: Plug
     is_production: existing?.is_production || false,
     production_databases: existing?.production_databases || [],
   };
+  const resolve = (key: string) => contribution.fields.find((field) => field.key === key);
+  const read = (key: string) => values[key] ?? resolve(key)?.default ?? undefined;
+  const visibleEndpoints = new Set<string>();
   for (const field of contribution.fields) {
     // A `null` coming from the form (or from a host that hydrated absent
     // defaults as `null`) means "unset": fall back to the declared default and
@@ -307,6 +317,13 @@ export function buildPluginConnectionConfig(pluginId: string, contribution: Plug
     const raw = values[field.key];
     const value = raw === null ? undefined : (raw ?? field.default ?? undefined);
     const binding = effectiveFieldBinding(field);
+    // Mutually exclusive fields can share a host or port. A hidden default
+    // must not replace a visible value. If all are hidden, keep the existing
+    // last-field behavior so editing unrelated settings preserves the endpoint.
+    if (binding === "host" || binding === "port") {
+      if (pluginFieldIsVisible(field, read, resolve)) visibleEndpoints.add(binding);
+      else if (visibleEndpoints.has(binding)) continue;
+    }
     if (binding === "config") {
       if (value === undefined) delete externalConfig[field.key];
       else externalConfig[field.key] = value;
@@ -321,7 +338,7 @@ export function buildPluginConnectionConfig(pluginId: string, contribution: Plug
     } else if (binding === "host") {
       config.host = String(value || "");
     } else if (binding === "port") {
-      config.port = typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(65535, Math.trunc(value))) : 0;
+      config.port = pluginConnectionPortValue(field, raw);
     } else if (binding === "username") {
       config.username = String(value || "");
     } else if (binding === "password") {

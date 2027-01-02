@@ -104,6 +104,8 @@ export interface DataCompareFromTablesPreparation extends DataComparePreparation
   /** Rows per side this compare was allowed to inspect; fewer than the full table when truncated or sampled. */
   rowBudget: number;
   syncEligible: boolean;
+  syncBlockedByRowversion?: boolean;
+  targetColumnInfo?: ColumnInfo[];
 }
 
 export interface DataCompareSyncPlanTableOptions {

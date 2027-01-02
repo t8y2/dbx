@@ -2942,6 +2942,7 @@ const selectedNamespace = computed(() => (boundConnection.value ? resolveAiNames
 /** Scope a selection belongs to; see `resolveComposerDatabaseReset`. */
 const composerDatabaseScope = computed<AiComposerScope>(() => ({
   conversationId: conversationId.value,
+  saved: conversations.value.some((conversation) => conversation.id === conversationId.value),
   connectionId: boundConnectionId.value,
   namespace: selectedNamespace.value,
 }));

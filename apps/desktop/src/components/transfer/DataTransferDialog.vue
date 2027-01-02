@@ -3,7 +3,7 @@ import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch }
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
-import { transferColumnDraft, normalizeTransferColumnMappings, type TransferColumnMappings } from "./transferColumnMapping";
+import { mappingColumns, mappingTargetName, supportsColumnMapping, normalizeTransferColumnMappings, type TransferColumnMappings } from "./transferColumnMapping";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { buildTransferObjectSelectionField, countTransferObjects } from "./transferSelections";
@@ -311,7 +311,7 @@ const duplicateMapping = computed(() => {
   const names = mappingRows.value.map((row) => row.target).filter(Boolean);
   return new Set(names).size !== names.length;
 });
-const mappingSupported = computed(() => transferContent.value === "dataOnly" && targetTableStrategy.value !== "overwrite" && targetTableStrategy.value !== "rebuild" && targetTransferType.value !== "xugu" && targetTransferType.value !== "h2" && !pendingDatabase.value);
+const mappingSupported = computed(() => transferContent.value === "dataOnly" && targetTableStrategy.value !== "overwrite" && targetTableStrategy.value !== "rebuild" && supportsColumnMapping(sourceTransferType.value, targetTransferType.value) && !pendingDatabase.value);
 const activeMappings = computed(() => Object.fromEntries(Object.entries(targetColumnNames.value).filter(([name]) => selectedTables.value.has(name))));
 const incompatibleMapping = computed(() => !mappingSupported.value && Object.keys(activeMappings.value).length > 0);
 function mappedColumns(table: string) {
@@ -324,6 +324,9 @@ function clearColumnMapping(table: string) {
 }
 let mappingLoad = 0;
 async function openColumnMapping(table: string) {
+  const sourceType = sourceTransferType.value;
+  const targetType = targetTransferType.value;
+  if (!mappingSupported.value || !sourceType || !targetType) return;
   const load = ++mappingLoad;
   mappingTable.value = table;
   mappingRows.value = [];
@@ -331,20 +334,17 @@ async function openColumnMapping(table: string) {
   mappingError.value = "";
   mappingLoading.value = true;
   mappingOpen.value = true;
-  const target = Object.prototype.hasOwnProperty.call(targetTableNames.value, table) ? targetTableNames.value[table] : targetTableNameCase.value === "upper" ? table.toUpperCase() : targetTableNameCase.value === "lower" ? table.toLowerCase() : table;
+  const target = mappingTargetName(table, targetTableNames.value, targetTableNameCase.value);
   try {
     const [sources, targets] = await Promise.all([
       api.getColumns(sourceConnectionId.value, sourceDatabaseName.value, sourceSchema.value || sourceDatabaseName.value, table, normalizeTransferCatalog(sourceCatalog.value, sourceCatalogs.value) || undefined),
       api.getColumns(targetConnectionId.value, targetDatabaseName.value, targetSchema.value || targetDatabaseName.value, target, normalizeTransferCatalog(targetCatalog.value, targetCatalogs.value) || undefined),
     ]);
     if (load !== mappingLoad) return;
-    mappingChoices.value = targets.map((c) => c.name);
-    mappingRows.value = transferColumnDraft(
-      sources.map((c) => c.name),
-      mappingChoices.value,
-      mappedColumns(table),
-    );
-    if (!sources.length || !targets.length) mappingError.value = t("transfer.contentDataOnlyHint");
+    const { choices, rows } = mappingColumns(sources, targets, sourceType, targetType, mappedColumns(table));
+    mappingChoices.value = choices;
+    mappingRows.value = rows;
+    if (!rows.length || !choices.length) mappingError.value = t("transfer.contentDataOnlyHint");
   } catch (e) {
     if (load === mappingLoad) mappingError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -353,7 +353,7 @@ async function openColumnMapping(table: string) {
 }
 function saveColumnMapping() {
   const rows = mappingRows.value;
-  if (!rows.length || rows.some((row) => !row.target) || duplicateMapping.value) return;
+  if (!mappingSupported.value || !rows.length || rows.some((row) => !row.target || !mappingChoices.value.includes(row.target)) || duplicateMapping.value) return;
   targetColumnNames.value = { ...targetColumnNames.value, [mappingTable.value]: Object.fromEntries(rows.map((row) => [row.source, row.target])) };
   mappingOpen.value = false;
 }
@@ -487,15 +487,15 @@ function saveTableFilter() {
 
 function openTableRename(table: string) {
   renameEditingTable.value = table;
-  renameDraft.value = targetTableNames.value[table] ?? table;
+  renameDraft.value = Object.prototype.hasOwnProperty.call(targetTableNames.value, table) ? targetTableNames.value[table] : table;
   renameDialogOpen.value = true;
 }
 
 function clearTableRename(table: string) {
-  clearColumnMapping(table);
-  if (!(table in targetTableNames.value)) return;
+  if (!Object.prototype.hasOwnProperty.call(targetTableNames.value, table)) return;
   const next = { ...targetTableNames.value };
   delete next[table];
+  if (mappingTargetName(table, next, targetTableNameCase.value) !== targetTableNames.value[table]) clearColumnMapping(table);
   targetTableNames.value = next;
 }
 
@@ -512,7 +512,7 @@ function saveTableRename() {
   if (!table || !value || renameDraftCollision.value) return;
   if (value === table) clearTableRename(table);
   else {
-    if (value !== targetTableNames.value[table]) clearColumnMapping(table);
+    if (value !== mappingTargetName(table, targetTableNames.value, targetTableNameCase.value)) clearColumnMapping(table);
     targetTableNames.value = { ...targetTableNames.value, [table]: value };
   }
   renameDialogOpen.value = false;

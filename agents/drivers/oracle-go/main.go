@@ -5147,6 +5147,9 @@ func (s *server) executeTransaction(params map[string]json.RawMessage) (queryRes
 		return err
 	})
 	result.Messages = append(result.Messages, messages...)
+	if err != nil && len(result.Messages) > 0 {
+		return result, withQueryMessages(err, result.Messages)
+	}
 	return result, err
 }
 
@@ -5202,6 +5205,9 @@ func (s *server) executeQueryPage(opts queryOptions, pageSize int) (queryPageRes
 		} else {
 			_ = conn.Close()
 		}
+	}
+	if err != nil && len(result.Messages) > 0 {
+		return result, withQueryMessages(err, result.Messages)
 	}
 	return result, err
 }
@@ -5535,6 +5541,9 @@ func (s *server) executeQuery(opts queryOptions) (queryResult, error) {
 		return err
 	})
 	result.Messages = append(result.Messages, messages...)
+	if err != nil && len(result.Messages) > 0 {
+		return result, withQueryMessages(err, result.Messages)
+	}
 	return result, err
 }
 

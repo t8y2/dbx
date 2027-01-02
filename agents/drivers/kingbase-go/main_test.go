@@ -5997,7 +5997,7 @@ func TestExecuteProcedureSurfacesErrorAfterFirstResultSet(t *testing.T) {
 }
 
 func TestIsGokbProtocolDesync(t *testing.T) {
-	if !isGokbProtocolDesync(errors.New("kb: unexpected message 'C' in simple query execution")) {
+	if !isGokbProtocolDesync(gokb.UnexpectedSimpleQueryMessage('C')) {
 		t.Fatal("expected a gokb protocol desync error")
 	}
 	if !isGokbProtocolDesync(driver.ErrBadConn) {
@@ -6029,25 +6029,23 @@ func TestRpcErrorMessageLeavesNonNumericPositionUntouched(t *testing.T) {
 	}
 }
 
-func TestExecuteQueryRetriesOnceAfterGokbProtocolDesync(t *testing.T) {
+func TestExecuteQueryReturnsGokbProtocolDesyncWithoutReplay(t *testing.T) {
 	db, state := openFakeDB(t, 1)
+	desync := gokb.UnexpectedSimpleQueryMessage('C')
 	state.mu.Lock()
-	state.queryErrors = []error{errors.New("kb: unexpected message 'C' in simple query execution")}
+	state.queryErrors = []error{desync}
 	state.mu.Unlock()
 	srv := newServer()
 	srv.db = db
-	result, err := srv.executeQuery(queryOptions{SQL: "SELECT 1", MaxRows: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Rows) != 1 {
-		t.Fatalf("expected one row, got %d", len(result.Rows))
+	_, err := srv.executeQuery(queryOptions{SQL: "SELECT 1", MaxRows: 10})
+	if err != desync {
+		t.Fatalf("expected the original driver error, got %v", err)
 	}
 	state.mu.Lock()
 	count := state.queryCount
 	state.mu.Unlock()
-	if count != 2 {
-		t.Fatalf("expected one retry (2 queries), got %d", count)
+	if count != 1 {
+		t.Fatalf("expected a single query, got %d", count)
 	}
 }
 

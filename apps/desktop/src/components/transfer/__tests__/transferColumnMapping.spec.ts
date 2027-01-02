@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeTransferColumnMappings, transferColumnDraft } from "../transferColumnMapping";
+import { mappingColumns, mappingTargetName, supportsColumnMapping, normalizeTransferColumnMappings, transferColumnDraft } from "../transferColumnMapping";
 describe("existing table field mappings", () => {
   it("uses exact spelling first and rejects ambiguous case folding", () => {
     expect(transferColumnDraft(["k", "a", "ID", "ab"], ["K", "A", "a", "Ab", "AB", "id"]).map((row) => row.target)).toEqual(["K", "a", "id", ""]);
@@ -14,5 +14,29 @@ describe("existing table field mappings", () => {
     for (const raw of [{ t: { a: "x", b: "x" } }, { t: { a: "" } }, { t: [] }, { t: { a: 1 } }]) expect(() => normalizeTransferColumnMappings(raw)).toThrow();
     expect(normalizeTransferColumnMappings(undefined)).toBeUndefined();
     expect(normalizeTransferColumnMappings({})).toBeUndefined();
+  });
+  it("rejects the document path on either side", () => {
+    expect(supportsColumnMapping("mongodb", "mysql")).toBe(false);
+    expect(supportsColumnMapping("postgres", "mongodb")).toBe(false);
+    expect(supportsColumnMapping("mysql", "mysql")).toBe(true);
+  });
+  it("keeps the same effective name when a rename is saved unchanged", () => {
+    expect(mappingTargetName("orders", {}, "preserve")).toBe(mappingTargetName("orders", { orders: "orders" }, "preserve"));
+    expect(mappingTargetName("orders", {}, "upper")).toBe(mappingTargetName("orders", { orders: "ORDERS" }, "upper"));
+    expect(mappingTargetName("orders", { orders: "invoices" }, "upper")).not.toBe("ORDERS");
+    expect(mappingTargetName("constructor", {}, "preserve")).toBe("constructor");
+  });
+  it("filters computed destinations and nonwritable source metadata but keeps identities", () => {
+    const column = (name: string, extra: string | null = null, data_type = "int") => ({ name, extra, data_type });
+    const values = [column("id", "GENERATED ALWAYS AS IDENTITY"), column("total", "generated always AS(price * quantity) STORED")];
+    const source = [column("id"), column("total")];
+    expect(mappingColumns(source, values, "postgres", "kingbase")).toEqual({ choices: ["id"], rows: [{ source: "id", target: "id" }] });
+    expect(mappingColumns(values, source, "postgres", "postgres").rows).toHaveLength(2);
+    expect(mappingColumns(source, values, "postgres", "postgres", { total: "total" }).rows[1].target).toBe("");
+    const mysql = [column("id", "DEFAULT_GENERATED"), column("total", "VIRTUAL GENERATED")];
+    expect(mappingColumns(mysql, mysql, "mysql", "mysql")).toEqual({ choices: ["id"], rows: [{ source: "id", target: "id" }] });
+    const mssql = [column("id"), column("rv", null, "RowVersion (8)")];
+    expect(mappingColumns(mssql, mssql, "sqlserver", "sqlserver").rows).toEqual([{ source: "id", target: "id" }]);
+    expect(mappingColumns(source, [column("id"), column("total", "generated always as stored")], "sqlite", "sqlite").choices).toEqual(["id"]);
   });
 });

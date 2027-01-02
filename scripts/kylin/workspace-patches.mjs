@@ -157,8 +157,8 @@ if (isEmbeddedShell) {
   patch(app, "shell-task-count", ':count="activeBackgroundTaskCount" @cancel="cancelPendingAppClose"',
     ':count="isEmbeddedShell ? trackedUpdateTaskCount : activeBackgroundTaskCount" @cancel="cancelPendingAppClose"'),
   patch(editor, "shell-quit-setting",
-    'v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">\n                <div class="space-y-1">\n                  <Label for="quit-on-close"',
-    'v-if="!isWeb || isEmbeddedShell" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">\n                <div class="space-y-1">\n                  <Label for="quit-on-close"'),
+    'v-if="!isWeb" data-settings-search-id="general-quit"',
+    'v-if="!isWeb || isEmbeddedShell" data-settings-search-id="general-quit"'),
   patch("apps/desktop/src/lib/backend/http.ts", "shell-finish-close",
     '  if (shellBridge && action === "quit") {\n    shellBridge.close();\n  }',
     `  if (shellBridge) {

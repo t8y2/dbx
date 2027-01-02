@@ -10482,6 +10482,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "無効なエディターショートカット: {shortcut}。",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "重複するエディターショートカット: {shortcut}。",
     sqlFormatterConfigErrorInvalidConfig: "無効なフォーマッター設定です。",
+    generalTab: "一般",
     appearanceTab: "外観",
     navigationTab: "ナビゲーション",
     dataTab: "データ",

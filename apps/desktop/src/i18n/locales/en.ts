@@ -11541,6 +11541,7 @@ export default {
     sqlFormatterConfigErrorInvalidEditorShortcut: "Invalid editor shortcut: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Duplicate editor shortcut: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Invalid formatter config.",
+    generalTab: "General",
     appearanceTab: "Appearance",
     navigationTab: "Navigation",
     dataTab: "Data",

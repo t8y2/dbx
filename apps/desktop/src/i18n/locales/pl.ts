@@ -9909,6 +9909,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Nieprawidłowy skrót edytora: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Zduplikowany skrót edytora: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Nieprawidłowa konfiguracja formatera.",
+    generalTab: "Ogólne",
     appearanceTab: "Wygląd",
     navigationTab: "Nawigacja",
     dataTab: "Dane",

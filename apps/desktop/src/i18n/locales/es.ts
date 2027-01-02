@@ -10338,6 +10338,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Atajo de editor no válido: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Atajo de editor duplicado: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Configuración del formateador no válida.",
+    generalTab: "General",
     appearanceTab: "Apariencia",
     navigationTab: "Navegación",
     dataTab: "Datos",

@@ -5,9 +5,9 @@ import { APP_CUSTOM_UI_COLOR_DEFS } from "@/lib/app/appTheme";
 import { MCP_TOOL_OPTIONS, MCP_EXECUTION_MODE_COLUMNS } from "@/lib/mcp/mcpPolicySelection";
 import type { McpCapabilityNavigationTarget } from "@/lib/mcp/mcpCapabilitySearch";
 
-export type SettingsCategory = "editor" | "formatter" | "appearance" | "navigation" | "data" | "backups" | "tunnels" | "shortcuts" | "snippets" | "sync" | "ai" | "mcp" | "updates" | "security" | "about";
+export type SettingsCategory = "general" | "editor" | "formatter" | "appearance" | "navigation" | "data" | "backups" | "tunnels" | "shortcuts" | "snippets" | "sync" | "ai" | "mcp" | "updates" | "security" | "about";
 
-const SETTINGS_CATEGORIES: readonly SettingsCategory[] = ["editor", "formatter", "appearance", "navigation", "data", "backups", "tunnels", "shortcuts", "snippets", "sync", "ai", "mcp", "updates", "security", "about"];
+const SETTINGS_CATEGORIES: readonly SettingsCategory[] = ["general", "editor", "formatter", "appearance", "navigation", "data", "backups", "tunnels", "shortcuts", "snippets", "sync", "ai", "mcp", "updates", "security", "about"];
 
 /**
  * Maps retired settings tabs to their current home so saved links and external
@@ -444,11 +444,11 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.windowControlsStyleNative", "settings.windowControlsStyleTrafficLights"],
   },
   { id: "appearance-linux-floating-frame", category: "appearance", titleKey: "settings.linuxFloatingFrame", descriptionKey: "settings.linuxFloatingFrameDescription", targetId: "appearance", visible: (context) => !context.isWeb && getPlatform() === "linux" },
-  { id: "appearance-tray", category: "appearance", titleKey: "settings.showTrayIcon", descriptionKey: "settings.showTrayIconDescription", targetId: "appearance", visible: desktopOnly },
-  { id: "appearance-start-minimized", category: "appearance", titleKey: "settings.minimizeToTrayOnStart", descriptionKey: "settings.minimizeToTrayOnStartDescription", targetId: "appearance", visible: desktopOnly },
-  { id: "appearance-quit", category: "appearance", titleKey: "settings.quitOnClose", descriptionKey: "settings.quitOnCloseDescription", targetId: "appearance", visible: desktopOnly },
+  { id: "general-tray", category: "general", titleKey: "settings.showTrayIcon", descriptionKey: "settings.showTrayIconDescription", targetId: "general-tray", visible: desktopOnly },
+  { id: "general-start-minimized", category: "general", titleKey: "settings.minimizeToTrayOnStart", descriptionKey: "settings.minimizeToTrayOnStartDescription", targetId: "general-start-minimized", visible: desktopOnly },
+  { id: "general-quit", category: "general", titleKey: "settings.quitOnClose", descriptionKey: "settings.quitOnCloseDescription", targetId: "general-quit", visible: desktopOnly },
   { id: "appearance-disconnect-on-exit", category: "appearance", titleKey: "settings.disconnectConnectionsOnExit", descriptionKey: "settings.disconnectConnectionsOnExitDescription", targetId: "appearance-disconnect-on-exit", visible: desktopOnly },
-  { id: "about-debug-logs", category: "about", titleKey: "settings.debugLoggingEnabled", descriptionKey: "settings.debugLoggingEnabledDescription", targetId: "about", visible: desktopOnly },
+  { id: "general-debug-logs", category: "general", titleKey: "settings.debugLoggingEnabled", descriptionKey: "settings.debugLoggingEnabledDescription", targetId: "general-debug-logs", visible: desktopOnly },
   { id: "navigation", category: "navigation", titleKey: "settings.navigationTab", targetId: "navigation" },
   { id: "navigation-column-double-click", category: "navigation", titleKey: "settings.sidebarColumnDoubleClickAction", descriptionKey: "settings.sidebarColumnDoubleClickDescription", targetId: "navigation" },
   { id: "navigation-sidebar", category: "navigation", titleKey: "settings.sidebarActivation", targetId: "navigation" },
@@ -920,7 +920,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.webCaptchaAlways", "settings.webCaptchaAuto", "settings.webCaptchaOff"],
   },
   { id: "about-support", category: "about", titleKey: "settings.supportInfoTitle", descriptionKey: "settings.supportInfoDescription", targetId: "about" },
-  { id: "about-transfer", category: "about", titleKey: "settings.settingsTransferTitle", descriptionKey: "settings.settingsTransferDescription", targetId: "about" },
+  { id: "general-transfer", category: "general", titleKey: "settings.settingsTransferTitle", descriptionKey: "settings.settingsTransferDescription", targetId: "general-transfer" },
   { id: "updates-app", category: "updates", titleKey: "settings.autoUpdateApp", descriptionKey: "settings.autoUpdateAppDescription", targetId: "updates", keywordKeys: ["settings.autoUpdate"] },
   { id: "updates-driver-reminders", category: "updates", titleKey: "settings.driverUpdateNotifications", descriptionKey: "settings.driverUpdateNotificationsDescription", targetId: "updates-driver-reminders" },
   { id: "updates-drivers", category: "updates", titleKey: "settings.autoUpdateDrivers", descriptionKey: "settings.autoUpdateDriversDescription", targetId: "updates" },

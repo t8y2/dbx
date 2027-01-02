@@ -18,6 +18,9 @@ function saveFunction(source: string) {
 test("Kylin patches apply to the current desktop sources and can be reapplied safely", () => {
   const patched = planSourcePatches(read);
   expect(planSourcePatches((file: string) => patched.get(file) ?? read(file)).size).toBe(0);
+  const settings = patched.get("apps/desktop/src/components/editor/EditorSettingsDialog.vue");
+  expect(settings).toContain('v-if="!isWeb || isEmbeddedShell" data-settings-search-id="general-quit"');
+  for (const id of ["general-tray", "general-start-minimized", "general-debug-logs"]) expect(settings).toContain(`v-if="!isWeb" data-settings-search-id="${id}"`);
   expect(patched.get(app)).toMatch(/v-if="isDesktop \|\| isEmbeddedShell \|\| saveSqlObjectSourcePayload"[^>]*data-test="save-sql-dialog-save-local"/);
   expect(patched.get(app)).toContain('v-if="isDesktop && !saveSqlObjectSourcePayload && defaultSqlSaveDirectory"');
 });

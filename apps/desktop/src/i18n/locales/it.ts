@@ -10084,6 +10084,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Scorciatoia editor non valida: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Scorciatoia editor duplicata: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Configurazione del formattatore non valida.",
+    generalTab: "Generale",
     appearanceTab: "Aspetto",
     navigationTab: "Navigazione",
     dataTab: "Dati",

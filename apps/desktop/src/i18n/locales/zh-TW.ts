@@ -9185,6 +9185,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "編輯器快速鍵無效：{shortcut}。",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "編輯器快速鍵重複：{shortcut}。",
     sqlFormatterConfigErrorInvalidConfig: "格式化設定無效。",
+    generalTab: "一般",
     appearanceTab: "外觀",
     navigationTab: "導覽",
     redisTab: "Redis",

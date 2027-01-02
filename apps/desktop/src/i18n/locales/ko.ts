@@ -10228,6 +10228,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "잘못된 편집기 단축키: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "중복된 편집기 단축키: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "잘못된 포매터 설정입니다.",
+    generalTab: "일반",
     appearanceTab: "모양",
     navigationTab: "탐색",
     dataTab: "데이터",

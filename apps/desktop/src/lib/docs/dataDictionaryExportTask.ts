@@ -131,7 +131,7 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
         bytes = await renderDataDictionaryPdf(ordered, request.labels, request.layout, tabularOptions.warnings);
       } else {
         const { renderDataDictionaryTabular } = await import("./renderDataDictionaryTabular");
-        if (format === "html") {
+        if (format === "html" || format === "chm") {
           if (!request.html) throw new Error("HTML dictionary labels are missing");
           const { catalogLabels } = request.html;
           const scopes = dictionaryCatalogScopes(dictionaryCatalogDatabaseType(request.connection), request.databases, request.schemas);
@@ -141,6 +141,11 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
             warnings.push(`${scope} · ${section} — ${error instanceof Error ? error.message : String(error)}`);
           });
           bytes = renderDataDictionaryTabular("html", ordered, request.labels, { ...tabularOptions, html: { ...request.html, ...catalog } });
+          if (format === "chm") {
+            const { invoke } = await import("@tauri-apps/api/core");
+            const archive = await invoke<ArrayBuffer>("compile_dictionary_chm", { html: new TextDecoder().decode(bytes), title: tabularOptions.title });
+            bytes = new Uint8Array(archive);
+          }
         } else {
           bytes = renderDataDictionaryTabular(format, ordered, request.labels, tabularOptions);
         }

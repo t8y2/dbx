@@ -3801,6 +3801,7 @@ pub fn run() {
             commands::query_result_export::create_query_result_temp_file,
             commands::query_result_export::open_query_result_temp_file,
             commands::query_result_export::cancel_query_result_export,
+            commands::dictionary_chm::compile_dictionary_chm,
             commands::csv_export::export_query_result_csv,
             commands::csv_export::export_table_data_csv,
             commands::xlsx_export::export_query_result_xlsx,

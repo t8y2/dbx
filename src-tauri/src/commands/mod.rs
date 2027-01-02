@@ -17,6 +17,7 @@ pub mod database_export;
 pub mod deep_link;
 pub mod diagnostics;
 pub mod dialect_cmd;
+pub mod dictionary_chm;
 pub mod docs;
 pub mod document_cmd;
 pub mod etcd_cmd;

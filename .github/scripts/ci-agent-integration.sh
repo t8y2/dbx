@@ -180,6 +180,7 @@ EOF
       docker logs "$name"
       exit 1
     fi
+    docker exec "$name" rabbitmq-plugins enable rabbitmq_shovel rabbitmq_shovel_management
     RABBITMQ_INTEGRATION=1 \
       RABBITMQ_USERNAME=dbx \
       RABBITMQ_PASSWORD=dbx-password \

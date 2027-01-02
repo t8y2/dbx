@@ -2,8 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
+
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 func TestConsumersFromQueueInfo(t *testing.T) {
@@ -33,18 +37,49 @@ func TestExchangeAndBindingMappings(t *testing.T) {
 	}
 	binding := bindingInfoFromJSON(mustObject(t, `{
       "source":"events","destination":"orders","destination_type":"queue","routing_key":"orders.*",
-      "arguments":{"x-priority":5,"alternate":true,"ignored":null}
+      "arguments":{"x-priority":5,"alternate":true}
     }`))
 	if binding["destinationType"] != "queue" || binding["routingKey"] != "orders.*" {
 		t.Fatalf("unexpected binding %#v", binding)
 	}
 	arguments := binding["arguments"].(jsonObject)
-	if arguments["x-priority"] != int64(5) || arguments["alternate"] != true {
+	if arguments["x-priority"] != json.Number("5") || arguments["alternate"] != true {
 		t.Fatalf("unexpected arguments %#v", arguments)
 	}
 	withoutArguments := bindingInfoFromJSON(mustObject(t, `{"source":"e","destination":"q","destination_type":"queue","routing_key":"","arguments":{}}`))
 	if _, exists := withoutArguments["arguments"]; exists {
 		t.Fatalf("unexpected arguments %#v", withoutArguments)
+	}
+}
+
+func TestBindingArgumentsKeepTheirTypes(t *testing.T) {
+	binding := bindingInfoFromJSON(mustObject(t, `{"source":"e","destination":"q","destination_type":"queue",
+      "arguments":{"any":null,"whole":1.0,"float":1.5,"array":[1,"x"],"table":{"a":0.5},"huge":18446744073709551615}}`))
+	encoded, _ := json.Marshal(binding["arguments"])
+	if string(encoded) != `{"any":null,"array":[1,"x"],"float":1.5,"huge":18446744073709551615,"table":{"a":0.5},"whole":1.0}` {
+		t.Fatalf("unexpected arguments %s", encoded)
+	}
+}
+
+func TestAmqpTableKeepsOrRejectsEveryValue(t *testing.T) {
+	table, err := amqpTable(mustObject(t, `{"s":"1","b":false,"i":-9223372036854775808,"f":1.0,"e":1e3,"a":[1,[2.5]],"t":{"n":{"x":true}},"v":null}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := amqp.Table{
+		"s": "1", "b": false, "i": int64(math.MinInt64), "f": 1.0, "e": 1000.0,
+		"a": []any{int64(1), []any{2.5}}, "t": amqp.Table{"n": amqp.Table{"x": true}}, "v": nil,
+	}
+	if !reflect.DeepEqual(table, expected) || table.Validate() != nil {
+		t.Fatalf("unexpected table %#v", table)
+	}
+	for _, value := range []string{`9223372036854775808`, `-1e400`, `[1,1e400]`, `{"a":[{"b":9223372036854775808}]}`} {
+		if table, err := amqpTable(mustObject(t, `{"key":`+value+`}`)); err == nil {
+			t.Fatalf("%s became %#v", value, table)
+		}
+	}
+	if _, err := amqpTable(jsonObject{strings.Repeat("k", 256): true}); err == nil {
+		t.Fatal("an oversized key was accepted")
 	}
 }
 

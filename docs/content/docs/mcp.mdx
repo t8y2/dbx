@@ -206,9 +206,9 @@ DBX MCP provides the following tools (availability depends on build features and
 | `dbx_execute_and_show` | Execute a query and display the result in DBX |
 
 
-### Nacos and Consul tool levels
+### Nacos, Consul and RabbitMQ tool levels
 
-Nacos and Consul expose product-specific toolsets. The client tool list is filtered by connection-type coverage, enabled tools, and permissions. Each call still rechecks visibility and effective permissions for the target connection and sub-scope; a listed tool is not authorized for every target.
+Nacos, Consul, and RabbitMQ expose product-specific toolsets. The client tool list is filtered by connection-type coverage, enabled tools, and permissions. Each call still rechecks visibility and effective permissions for the target connection and sub-scope; a listed tool is not authorized for every target.
 
 | Tool | Level | Description |
 | --- | --- | --- |
@@ -234,12 +234,54 @@ Nacos and Consul expose product-specific toolsets. The client tool list is filte
 | `dbx_consul_list_nodes` | Read | List catalog nodes |
 | `dbx_consul_service_health` | Read | Read service instances and health checks |
 | `dbx_consul_set_maintenance` | Write | Put a Consul Agent service into or out of maintenance mode |
+| `dbx_rabbitmq_list_vhosts` | Read | (`rabbitmq.topology`) List RabbitMQ virtual hosts visible to MCP |
+| `dbx_rabbitmq_list_queues` | Read | (`rabbitmq.topology`) List queues in a vhost (or `*` across all vhosts), filtered by queue permission rules |
+| `dbx_rabbitmq_get_queue` | Read | (`rabbitmq.topology`) Read details for one RabbitMQ queue |
+| `dbx_rabbitmq_list_exchanges` | Read | (`rabbitmq.topology`) List exchanges in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_list_bindings` | Read | (`rabbitmq.topology`) List bindings in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_list_policies` | Read | (`rabbitmq.topology`) List policies in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_create_queue` | Write | (`rabbitmq.topology`) Create a RabbitMQ queue |
+| `dbx_rabbitmq_create_exchange` | Write | (`rabbitmq.topology`) Create a RabbitMQ exchange |
+| `dbx_rabbitmq_bind` | Write | (`rabbitmq.topology`) Bind a queue or exchange to a source exchange |
+| `dbx_rabbitmq_unbind` | Full | (`rabbitmq.topology`) Remove a binding between an exchange and a queue or exchange |
+| `dbx_rabbitmq_purge_queue` | Full | (`rabbitmq.topology`) Purge ready messages from a queue |
+| `dbx_rabbitmq_delete_queue` | Full | (`rabbitmq.topology`) Delete a RabbitMQ queue |
+| `dbx_rabbitmq_delete_exchange` | Full | (`rabbitmq.topology`) Delete a RabbitMQ exchange |
+| `dbx_rabbitmq_set_policy` | Full | (`rabbitmq.topology`) Create or update a RabbitMQ policy |
+| `dbx_rabbitmq_delete_policy` | Full | (`rabbitmq.topology`) Delete a RabbitMQ policy |
+| `dbx_rabbitmq_move_messages` | Full | (`rabbitmq.topology`) Move messages from one queue to another in the same vhost via a temporary background shovel. The number is the source queue length when RabbitMQ starts the shovel, not a fixed set of messages (requires `rabbitmq_shovel` and, on recent RabbitMQ versions, an administrator user; both queues must exist and satisfy queue permission rules) |
+| `dbx_rabbitmq_get_overview` | Read | (`rabbitmq.monitoring`) Read RabbitMQ cluster overview and message rates |
+| `dbx_rabbitmq_list_nodes` | Read | (`rabbitmq.monitoring`) List RabbitMQ cluster nodes |
+| `dbx_rabbitmq_list_consumers` | Read | (`rabbitmq.monitoring`) List the consumers of one queue |
+| `dbx_rabbitmq_list_connections` | Read | (`rabbitmq.monitoring`) List client connections in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_list_channels` | Read | (`rabbitmq.monitoring`) List channels in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_health_check` | Read | (`rabbitmq.monitoring`) Run a broker health check (alarms by default, or local alarms, virtual hosts, quorum criticality, readiness, quorum queues without a leader, or a port listener; returns `healthy=false` with the reason on failure; takes no vhost) |
+| `dbx_rabbitmq_get_quorum_status` | Read | (`rabbitmq.monitoring`) Read Raft status of one quorum queue (`vhost` and `queue`; does not accept `*`) |
+| `dbx_rabbitmq_list_shovels` | Read | (`rabbitmq.monitoring`) List shovels and their state in a vhost (or `*` across all vhosts; requires `rabbitmq_shovel_management`; credentials in URIs are removed) |
+| `dbx_rabbitmq_list_federation_links` | Read | (`rabbitmq.monitoring`) List federation links and their state in a vhost (or `*` across all vhosts; requires `rabbitmq_federation_management`) |
+| `dbx_rabbitmq_close_connection` | Full | (`rabbitmq.monitoring`) Close one client connection, with an optional reason |
 
 Nacos uses **namespace** as its sub-scope. In the access-control tree under **Permission management**, expand a Nacos connection and choose all namespaces, selected namespaces, or no namespaces. `dbx_nacos_list_namespaces` also returns only namespaces that are visible to MCP. A Consul connection is already bound to one datacenter, so the tree does not split datacenters and currently has no KV-prefix sub-scope.
 
 The public Nacos namespace uses `public` in permission rules; an omitted or empty namespace resolves to the same public scope when the connection default is empty.
 
 Nacos user, role, and namespace administration, and Consul ACL and Intentions administration, are not exposed by default. Snapshot restore, Raft or cluster-member changes, License writes, and other cluster operations whose risk cannot be reliably classified are not provided as MCP tools.
+
+For RabbitMQ (`rabbitmq.topology` and `rabbitmq.monitoring`):
+
+- `vhost` defaults to the connection's configured virtual host when omitted.
+- `"*"` lists across all vhosts, on list tools only.
+- The sub-scope is **queue**. In the access-control tree under **Permission management**, expand a RabbitMQ connection and choose all queues, selected queues, or no queues. A rule matches the queue name in every vhost.
+- Queue rules apply to the RabbitMQ queue tools and `dbx_peek_messages`, and filter queue listings. They do not limit `dbx_send_message`, which publishes to an exchange or routing key; use the connection permission to block sending.
+- Names are used exactly as given, including surrounding whitespace. Blank names, queue, exchange, vhost, and routing key values longer than 255 bytes, and names that are only `.` or `..` are rejected because RabbitMQ cannot address them reliably.
+- Queue and binding `arguments` accept strings, booleans, signed 64-bit integers, floating-point numbers, arrays, nested objects, and `null` (AMQP void), and keep their type. Numbers outside those ranges are rejected before anything is written. A nested object in binding arguments can have only one key, because RabbitMQ could not match the binding again to remove it.
+- A headers binding with a `null` argument matches messages that have the header, whatever its value. RabbitMQ lists such an argument as the string `"undefined"`; pass `null` again to remove the binding.
+- `null`, floating-point, array, and object arguments require a RabbitMQ driver version that supports them; with an older driver the call is rejected with a message asking you to update in Driver Manager.
+- `dbx_rabbitmq_purge_queue` removes only ready messages.
+- Approving `dbx_rabbitmq_move_messages` approves moving as many messages as RabbitMQ counts in the source queue when the shovel starts, not the messages present at the time of the call. `readyMessagesBeforeStart` in the result is read just before that and is only an indication. On a queue in use, messages published or consumed in between change the number, and if another consumer takes messages during the move, the shovel keeps running and moves later ones until it reaches the number. Pause publishers and consumers first if you need an exact set.
+- RabbitMQ user, permission, and vhost administration is not exposed.
+- The Web / Docker MCP backend does not serve these RabbitMQ product tools.
+- `dbx_rabbitmq_health_check`, `dbx_rabbitmq_get_quorum_status`, `dbx_rabbitmq_list_shovels`, `dbx_rabbitmq_list_federation_links`, and `dbx_rabbitmq_move_messages` require a RabbitMQ driver version that supports them; older drivers return a message asking you to update in Driver Manager. `dbx_rabbitmq_close_connection` requires the newer driver only when a reason is provided.
 
 `dbx_list_connections` and `dbx://connections` include saved connection notes regardless of the sidebar display setting. Notes are visible to MCP clients that can access the connection; do not store passwords or other secrets in notes.
 

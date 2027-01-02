@@ -1352,7 +1352,15 @@ pub struct MqNodeInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_limit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_alarm: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_free: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_alarm: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub being_drained: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fd_used: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1692,9 +1700,11 @@ mod tests {
     #[test]
     fn node_info_round_trips_agent_camel_case() {
         let node: super::MqNodeInfo = serde_json::from_str(
-            r#"{"name":"rabbit@node1","running":true,"memUsed":1024,"memLimit":2048,"diskFree":4096,"fdUsed":10,"fdTotal":100,"socketsUsed":3,"socketsTotal":50,"uptimeMs":1710000000000}"#,
+            r#"{"name":"rabbit@node1","running":true,"memUsed":1024,"memLimit":2048,"diskFree":4096,"fdUsed":10,"fdTotal":100,"socketsUsed":3,"socketsTotal":50,"uptimeMs":1710000000000,"memAlarm":true,"diskFreeAlarm":false,"beingDrained":false,"diskFreeLimit":50}"#,
         )
         .expect("node info");
+        assert_eq!((node.mem_alarm, node.disk_free_alarm), (Some(true), Some(false)));
+        assert_eq!((node.being_drained, node.disk_free_limit), (Some(false), Some(50)));
         assert_eq!(node.name, "rabbit@node1");
         assert!(node.running);
         assert_eq!(node.mem_used, Some(1024));
@@ -1711,6 +1721,9 @@ mod tests {
         let json = serde_json::to_value(&bare).expect("serialize bare node info");
         assert!(json.get("memUsed").is_none());
         assert!(json.get("uptimeMs").is_none());
+        for key in ["memAlarm", "diskFreeAlarm", "beingDrained", "diskFreeLimit"] {
+            assert!(json.get(key).is_none(), "{key} must be omitted when the agent does not report it");
+        }
     }
 
     #[test]

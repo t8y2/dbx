@@ -176,6 +176,18 @@ pub async fn mq_create_topic_core(
     adapter.create_topic(&topic, partitions).await
 }
 
+pub async fn mq_create_queue_core(
+    state: &AppState,
+    conn_id: &str,
+    topic: TopicRef,
+    durable: bool,
+    arguments: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    ensure_connection_writable(state, conn_id, "Create queue").await?;
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.create_queue(&topic, durable, arguments).await
+}
+
 pub async fn mq_delete_topic_core(state: &AppState, conn_id: &str, topic: TopicRef, force: bool) -> Result<(), String> {
     ensure_connection_writable(state, conn_id, "Delete topic").await?;
     let adapter = get_adapter(state, conn_id).await?;
@@ -326,9 +338,19 @@ pub async fn mq_close_client_connection_core(
     ns: NamespaceRef,
     name: &str,
 ) -> Result<(), String> {
+    mq_close_client_connection_with_reason_core(state, conn_id, ns, name, None).await
+}
+
+pub async fn mq_close_client_connection_with_reason_core(
+    state: &AppState,
+    conn_id: &str,
+    ns: NamespaceRef,
+    name: &str,
+    reason: Option<&str>,
+) -> Result<(), String> {
     ensure_connection_writable(state, conn_id, "Close client connection").await?;
     let adapter = get_adapter(state, conn_id).await?;
-    adapter.close_client_connection(&ns, name).await
+    adapter.close_client_connection(&ns, name, reason).await
 }
 
 // ---- Users & virtual-host permissions (RabbitMQ) ----
@@ -433,6 +455,57 @@ pub async fn mq_get_overview_core(state: &AppState, conn_id: &str) -> Result<MqO
 pub async fn mq_list_nodes_core(state: &AppState, conn_id: &str) -> Result<Vec<MqNodeInfo>, String> {
     let adapter = get_adapter(state, conn_id).await?;
     adapter.list_nodes().await
+}
+
+// ---- Diagnostics (RabbitMQ) ----
+
+pub async fn mq_health_check_core(
+    state: &AppState,
+    conn_id: &str,
+    check: &str,
+    port: Option<u16>,
+) -> Result<serde_json::Value, String> {
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.health_check(check, port).await
+}
+
+pub async fn mq_get_quorum_status_core(
+    state: &AppState,
+    conn_id: &str,
+    topic: TopicRef,
+) -> Result<serde_json::Value, String> {
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.get_quorum_status(&topic).await
+}
+
+pub async fn mq_list_shovels_core(
+    state: &AppState,
+    conn_id: &str,
+    ns: NamespaceRef,
+) -> Result<Vec<serde_json::Value>, String> {
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.list_shovels(&ns).await
+}
+
+pub async fn mq_list_federation_links_core(
+    state: &AppState,
+    conn_id: &str,
+    ns: NamespaceRef,
+) -> Result<Vec<serde_json::Value>, String> {
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.list_federation_links(&ns).await
+}
+
+pub async fn mq_move_messages_core(
+    state: &AppState,
+    conn_id: &str,
+    ns: NamespaceRef,
+    source: &str,
+    destination: &str,
+) -> Result<serde_json::Value, String> {
+    ensure_connection_writable(state, conn_id, "Move messages").await?;
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.move_messages(&ns, source, destination).await
 }
 
 // ---- Subscriptions ----
@@ -1096,6 +1169,28 @@ mod tests {
         .await
         .expect_err("read-only write should fail");
 
+        assert!(err.contains("Read-only mode"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn move_and_close_block_read_only_connections_before_adapter_build() {
+        let (state, dir) = test_state_with(mq_connection(true)).await;
+        let ns = NamespaceRef { tenant: "_rabbitmq".into(), namespace: "/".into() };
+        let moved = mq_move_messages_core(&state, "readonly-mq", ns.clone(), "a", "b").await;
+        assert!(moved.expect_err("read-only move should fail").contains("Read-only mode"));
+        let closed = mq_close_client_connection_with_reason_core(&state, "readonly-mq", ns, "c", Some("r")).await;
+        assert!(closed.expect_err("read-only close should fail").contains("Read-only mode"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn create_queue_blocks_read_only_connections_before_adapter_build() {
+        let (state, dir) = test_state_with(mq_connection(true)).await;
+        let topic = TopicRef { topic: "orders".to_string(), ..TopicRef::default() };
+        let err = mq_create_queue_core(&state, "readonly-mq", topic, true, Default::default())
+            .await
+            .expect_err("read-only queue create should fail");
         assert!(err.contains("Read-only mode"));
         let _ = std::fs::remove_dir_all(dir);
     }

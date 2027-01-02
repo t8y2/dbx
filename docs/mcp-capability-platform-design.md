@@ -305,12 +305,49 @@ argument = "namespace"         # 工具调用里承载范围的参数，由宿�
 - 快照恢复、Raft 操作、License 写入这类集群级危险操作**不暴露给 MCP**。
 - 已有的 `ensure_writable_core`（连接只读保护）继续作为硬保护生效。
 
+#### 示例三：RabbitMQ
+
+实现复用 `crates/dbx-core/src/admin/mq` 中 `RabbitMqAdminAdapter` 实现的 `MessageQueueAdmin` 接口方法。子范围：queue（vhost 是显式参数，不是授权子范围）。
+
+| 工具集 | 工具 | 级别 | 对应现有实现 |
+|---|---|---|---|
+| RabbitMQ 拓扑管理（`rabbitmq.topology`） | `dbx_rabbitmq_list_vhosts` | Read | `list_namespaces` |
+| | `dbx_rabbitmq_list_queues` | Read | `list_topics_page` |
+| | `dbx_rabbitmq_get_queue` | Read | `get_topic_stats` / `get_topic_internal_stats` |
+| | `dbx_rabbitmq_list_exchanges` | Read | `list_exchanges_page` |
+| | `dbx_rabbitmq_list_bindings` | Read | `list_bindings` |
+| | `dbx_rabbitmq_list_policies` | Read | `list_policies` |
+| | `dbx_rabbitmq_create_queue` | Write | `create_queue` |
+| | `dbx_rabbitmq_create_exchange` | Write | `create_exchange` |
+| | `dbx_rabbitmq_bind` | Write | `bind_queue` |
+| | `dbx_rabbitmq_unbind` | Full | `unbind_queue` |
+| | `dbx_rabbitmq_purge_queue` | Full | `clear_backlog`（仅清空就绪消息） |
+| | `dbx_rabbitmq_delete_queue` | Full | `delete_topic` |
+| | `dbx_rabbitmq_delete_exchange` | Full | `delete_exchange` |
+| | `dbx_rabbitmq_set_policy` | Full | `set_policy` |
+| | `dbx_rabbitmq_delete_policy` | Full | `delete_policy` |
+| | `dbx_rabbitmq_move_messages` | Full | RabbitMQ agent 新增方法 |
+| RabbitMQ 集群监控（`rabbitmq.monitoring`） | `dbx_rabbitmq_get_overview` | Read | `get_overview` |
+| | `dbx_rabbitmq_list_nodes` | Read | `list_nodes` |
+| | `dbx_rabbitmq_list_consumers` | Read | `list_consumers` |
+| | `dbx_rabbitmq_list_connections` | Read | `list_client_connections` |
+| | `dbx_rabbitmq_list_channels` | Read | `list_client_channels` |
+| | `dbx_rabbitmq_health_check` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_get_quorum_status` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_list_shovels` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_list_federation_links` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_close_connection` | Full | `close_client_connection` |
+
+- `vhost` 默认取连接配置的虚拟主机；仅列表类工具支持传入 `"*"` 跨所有虚拟主机列举。
+- 队列级权限规则同时约束队列工具与队列列表过滤。
+- 用户、权限、vhost 管理不暴露给 MCP；Web / Docker MCP 后端暂不提供这组 RabbitMQ 产品工具。
+
 ### 5.4 已有产品对齐与后续产品
 
 | 产品 | 现状 | 对齐方式 |
 |---|---|---|
 | Redis | `dbx_execute_redis_command` | 归入 `builtin:redis`；命令分类器给出级别；子范围为 db index |
-| 消息队列 | `dbx_peek_messages` / `dbx_send_message` | 归入 `builtin:mq`；子范围为 topic / queue；补充描述符 |
+| 消息队列 | `dbx_peek_messages` / `dbx_send_message`，以及 26 个 RabbitMQ 拓扑与监控工具（`rabbitmq.topology`、`rabbitmq.monitoring`） | 归入 `mq` 分类（含 `builtin:mq` 与 RabbitMQ 工具集）；子范围为 topic / queue |
 | Salesforce | 3 个专用工具 + `allow_salesforce_dml` 字段 | 归入 `builtin:salesforce`；写入由访问级别控制，专用字段按 §6.2 迁移后移除 |
 | etcd、ZooKeeper、Elasticsearch、MQTT、向量库等 | 未接入 MCP | 按需排期，接入时按 §5.2 清单执行，并在 §5.3 补示例表 |
 

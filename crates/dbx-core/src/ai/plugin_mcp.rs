@@ -382,10 +382,28 @@ pub fn saved_grant<'a>(grants: &'a HashMap<String, PluginMcpGrant>, plugin_id: &
     grants.get(plugin_id)
 }
 
+/// The sub-scope of a built-in product connection. Message queues share one
+/// connection type, but only the RabbitMQ toolsets take a queue sub-scope.
+fn builtin_scope_kind(
+    db_type: crate::models::connection::DatabaseType,
+    external_config: Option<&serde_json::Value>,
+) -> Option<&'static str> {
+    use crate::models::connection::DatabaseType;
+    match db_type {
+        DatabaseType::Nacos => Some("namespace"),
+        DatabaseType::MessageQueue
+            if external_config.and_then(|config| config.get("systemKind")?.as_str()) == Some("rabbitmq") =>
+        {
+            Some("queue")
+        }
+        _ => None,
+    }
+}
+
 /// Resolve a scope kind from the actual provider, not a global list: plugins
 /// may declare custom kinds but cannot write rules for another connection.
 fn validate_scope_kind(
-    db_type: crate::models::connection::DatabaseType,
+    builtin_kind: Option<&str>,
     plugin_id: Option<&str>,
     manifest: Option<&PluginManifest>,
     kind: &str,
@@ -396,10 +414,8 @@ fn validate_scope_kind(
             .and_then(|manifest| manifest.mcp_contribution())
             .and_then(|mcp| mcp.scope.as_ref())
             .map(|scope| scope.kind.as_str())
-    } else if db_type == crate::models::connection::DatabaseType::Nacos {
-        Some("namespace")
     } else {
-        None
+        builtin_kind
     };
     if kind == "database" || expected != Some(kind) {
         return Err("MCP_SCOPE_INVALID: This scope kind is not supported by the connection's provider".to_string());
@@ -431,7 +447,8 @@ pub async fn set_scope_rule(
             .map(|plugin| plugin.manifest),
         None => None,
     };
-    validate_scope_kind(connection.db_type, connection.plugin_id.as_deref(), manifest.as_ref(), kind.trim())?;
+    let builtin_kind = builtin_scope_kind(connection.db_type, connection.external_config.as_ref());
+    validate_scope_kind(builtin_kind, connection.plugin_id.as_deref(), manifest.as_ref(), kind.trim())?;
     if rule.as_ref().is_some_and(|rule| {
         rule.sub_scope.is_some() || rule.sub_scope_kind.is_some() || !rule.toolset_ceilings.is_empty()
     }) {
@@ -696,13 +713,44 @@ mod tests {
     fn scope_kinds_must_match_the_connection_provider_including_custom_plugins() {
         use crate::models::connection::DatabaseType;
         let custom = manifest(json!({"scope": {"kind": "workspace", "title": "Workspace", "argument": "workspace"}}));
-        assert!(validate_scope_kind(DatabaseType::Mysql, None, None, "topic").is_err());
-        assert!(validate_scope_kind(DatabaseType::Nacos, None, None, "namespace").is_ok());
-        assert!(validate_scope_kind(DatabaseType::Nacos, None, None, "topic").is_err());
-        assert!(validate_scope_kind(DatabaseType::Mysql, Some("io.dbx.example"), Some(&custom), "workspace").is_ok());
-        assert!(validate_scope_kind(DatabaseType::Mysql, Some("other"), Some(&custom), "workspace").is_err());
-        assert!(validate_scope_kind(DatabaseType::Mysql, Some("io.dbx.example"), None, "workspace").is_err());
-        assert!(validate_scope_kind(DatabaseType::Mysql, Some("io.dbx.example"), Some(&custom), "database").is_err());
+        assert!(validate_scope_kind(builtin_scope_kind(DatabaseType::Mysql, None), None, None, "topic").is_err());
+        assert!(validate_scope_kind(builtin_scope_kind(DatabaseType::Nacos, None), None, None, "namespace").is_ok());
+        assert!(validate_scope_kind(builtin_scope_kind(DatabaseType::Nacos, None), None, None, "topic").is_err());
+        assert!(validate_scope_kind(
+            builtin_scope_kind(DatabaseType::Mysql, None),
+            Some("io.dbx.example"),
+            Some(&custom),
+            "workspace"
+        )
+        .is_ok());
+        assert!(validate_scope_kind(
+            builtin_scope_kind(DatabaseType::Mysql, None),
+            Some("other"),
+            Some(&custom),
+            "workspace"
+        )
+        .is_err());
+        assert!(validate_scope_kind(
+            builtin_scope_kind(DatabaseType::Mysql, None),
+            Some("io.dbx.example"),
+            None,
+            "workspace"
+        )
+        .is_err());
+        assert!(validate_scope_kind(
+            builtin_scope_kind(DatabaseType::Mysql, None),
+            Some("io.dbx.example"),
+            Some(&custom),
+            "database"
+        )
+        .is_err());
+        for (system_kind, supported) in [("rabbitmq", true), ("kafka", false), ("rocketmq", false), ("pulsar", false)] {
+            let config = json!({ "systemKind": system_kind });
+            let kind = builtin_scope_kind(DatabaseType::MessageQueue, Some(&config));
+            assert_eq!(validate_scope_kind(kind, None, None, "queue").is_ok(), supported, "{system_kind}");
+            assert!(validate_scope_kind(kind, None, None, "namespace").is_err());
+        }
+        assert!(builtin_scope_kind(DatabaseType::MessageQueue, None).is_none());
     }
 
     #[tokio::test]

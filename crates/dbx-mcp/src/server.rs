@@ -27,6 +27,7 @@ use crate::cursor::{CursorLookupError, CursorOwnerContext, CursorPageResult, Que
 use crate::explain::{build_explain_structured_content, format_explain_result_text, summarize_estimated_plan};
 use crate::http_auth::{AuthenticatedGeneration, HttpAuth};
 use crate::mongo::{self, MongoCommand, MongoSafetyError};
+use crate::rabbitmq::*;
 use crate::runtime::McpTransport;
 use crate::session::{McpSession, McpSessionStore};
 use crate::transaction::{TransactionFailure, TransactionResult, TransactionStatus};
@@ -1455,23 +1456,12 @@ impl DbxMcpServer {
         let expected = match product {
             crate::products::Product::Nacos => DatabaseType::Nacos,
             crate::products::Product::Consul => DatabaseType::Consul,
+            crate::products::Product::RabbitMq => {
+                return tool_error("MQ_UNSUPPORTED", "RabbitMQ tools use their own authorization path.")
+            }
         };
         if connection.db_type != expected {
-            let available = dbx_core::mcp_catalog::TOOLS
-                .iter()
-                .filter(|descriptor| descriptor.coverage.database_types().contains(&connection.db_type))
-                .map(|descriptor| descriptor.name)
-                .collect::<Vec<_>>();
-            return tool_error(
-                "WRONG_CONNECTION_TYPE",
-                format!(
-                    "\"{}\" is not a {} connection. Available MCP tools for {} connections: {}.",
-                    connection.name,
-                    product.as_str(),
-                    connection.db_type.as_str(),
-                    if available.is_empty() { "none".to_string() } else { available.join(", ") }
-                ),
-            );
+            return wrong_product_connection(&connection, product);
         }
         let scope_kind = product.scope_kind();
         let access = match self.backend.load_mcp_access_policy().await {
@@ -1656,6 +1646,173 @@ impl DbxMcpServer {
             Ok(value) => product_tool_result(value),
             Err(error) => backend_tool_error("DBX_TOOL_ERROR", error),
         }
+    }
+
+    /// Runs one RabbitMQ management tool: allowlist, argument validation,
+    /// authorization, confirmation of Full operations, then the backend call.
+    async fn run_rabbitmq_tool(&self, tool: &'static str, request: &impl RabbitMqRequest) -> CallToolResult {
+        if let Err(error) = self.ensure_tool_allowed(tool).await {
+            return error;
+        }
+        #[cfg(not(feature = "mq-admin"))]
+        {
+            let _ = request;
+            tool_error("MQ_UNSUPPORTED", "Message queue support is not compiled into this DBX MCP build.")
+        }
+        #[cfg(feature = "mq-admin")]
+        {
+            use crate::products::{Product, ProductCall};
+            let mut call = match request.call() {
+                Ok(call) => call,
+                Err(error) => return tool_error("INVALID_ARGUMENTS", error),
+            };
+            let resolved = match self.resolve_connection(request.selector()).await {
+                Ok(resolved) => resolved,
+                Err(error) => return error,
+            };
+            let config = match rabbitmq_config(&resolved.connection) {
+                Ok(config) => config,
+                Err(error) => return error,
+            };
+            let vhost = match call.vhost.resolve(config.rabbitmq_virtual_host()) {
+                Ok(vhost) => vhost,
+                Err(error) => return tool_error("INVALID_ARGUMENTS", error),
+            };
+            if let Some(vhost) = &vhost {
+                call.args["vhost"] = json!(vhost);
+            }
+            let operation = tool.strip_prefix("dbx_rabbitmq_").unwrap_or(tool);
+            let (access, decision) =
+                match self.authorize_rabbitmq(&resolved, tool, vhost.as_deref(), &call.queues).await {
+                    Ok(authorized) => authorized,
+                    Err(error) => return error,
+                };
+            if decision == McpCallDecision::Confirm {
+                let arguments = crate::approval::arguments_preview(&call.args);
+                let approval = crate::approval::ToolApprovalRequest::new(
+                    crate::approval::ToolApprovalKind::ProductTool,
+                    tool,
+                    match approval_notice(operation) {
+                        Some(notice) => format!("{notice}\n\n{arguments}"),
+                        None => arguments,
+                    },
+                )
+                .with_target(Some(&resolved.connection.id), vhost.as_deref());
+                mark_call_confirmation("requested");
+                if let Err(error) = self.backend.approve_high_risk_tool(&approval).await {
+                    mark_call_confirmation("denied");
+                    return tool_error("TOOL_BLOCKED", error);
+                }
+                mark_call_confirmation("confirmed");
+
+                // Authorization may change while the desktop dialog is open.
+                let refreshed = match self.resolve_connection(request.selector()).await {
+                    Ok(refreshed) => refreshed,
+                    Err(error) => return error,
+                };
+                let decision = match self.authorize_rabbitmq(&refreshed, tool, vhost.as_deref(), &call.queues).await {
+                    Ok((_, decision)) => decision,
+                    Err(error) => return error,
+                };
+                if refreshed.connection != resolved.connection
+                    || !policy_allows_tool(&refreshed.policy, tool)
+                    || refreshed.policy.confirmation_policy() != resolved.policy.confirmation_policy()
+                    || decision != McpCallDecision::Confirm
+                {
+                    return tool_error("TOOL_BLOCKED", "RabbitMQ approval was revoked while the dialog was open.");
+                }
+            }
+
+            let connection = &resolved.connection;
+            let queue_visible = |queue: &str| {
+                let level = rabbitmq_access(&access, &resolved, tool, Some(queue)).level;
+                level > McpAccessLevel::None
+            };
+            let restricted = !access.sub_scope_allows_all(&connection.id, "queue");
+            // Paging on the broker would leave gaps where hidden queues were,
+            // so a restricted listing is fetched whole and paged after filtering.
+            let unfiltered_page = (restricted && operation == "list_queues").then(|| call.args["pagination"].take());
+            let product_call = ProductCall { product: Product::RabbitMq, operation, args: call.args };
+            let shaped = self.backend.product_call(connection, &product_call).await.and_then(|value| {
+                let visible: &dyn Fn(&str) -> bool = &queue_visible;
+                shape_result(operation, value, unfiltered_page, call.limit, restricted.then_some(visible))
+            });
+            match shaped {
+                Ok(value) => product_tool_result(value),
+                Err(error) => backend_tool_error("DBX_TOOL_ERROR", error),
+            }
+        }
+    }
+
+    /// Every policy and protection check for one RabbitMQ call. `queues` are the
+    /// queues the operation targets; a write without any can affect every queue.
+    /// Runs again after a confirmation dialog.
+    #[cfg(feature = "mq-admin")]
+    #[allow(clippy::result_large_err)]
+    async fn authorize_rabbitmq(
+        &self,
+        resolved: &ResolvedConnection,
+        tool: &str,
+        vhost: Option<&str>,
+        queues: &[String],
+    ) -> Result<(dbx_core::mcp_access::McpAccessPolicy, McpCallDecision), CallToolResult> {
+        let connection = &resolved.connection;
+        rabbitmq_config(connection)?;
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let required = dbx_core::mcp_catalog::descriptor(tool)
+            .map_or(McpAccessLevel::Full, |descriptor| catalog_access_level(descriptor.access));
+        let effective = rabbitmq_targets_access(&access, resolved, tool, queues);
+        if !effective.visible {
+            return Err(tool_error(
+                "SCOPE_OUT_OF_POLICY",
+                "The RabbitMQ target is not allowed by DBX MCP settings for this connection.",
+            ));
+        }
+        // Full may still be reached from Write through the legacy confirmation.
+        if effective.level < required.min(McpAccessLevel::Write) {
+            return Err(tool_error(
+                "MCP_READ_ONLY",
+                "The effective MCP permission for this RabbitMQ target is insufficient for this operation.",
+            ));
+        }
+        if required == McpAccessLevel::Read {
+            return Ok((access, McpCallDecision::Allow));
+        }
+        if queues.is_empty()
+            && (access.has_scope_rules(&connection.id)
+                || access.sub_scope_mode(&connection.id) != dbx_core::mcp_access::McpSubScopeMode::All)
+        {
+            return Err(tool_error(
+                "SCOPE_OUT_OF_POLICY",
+                "This operation can affect any queue, so it requires a connection without queue scope rules.",
+            ));
+        }
+        let vhost = vhost.unwrap_or_default();
+        let policy =
+            effective_policy_for_database_with_groups(&resolved.policy, &resolved.group_ids, connection, vhost);
+        if policy.read_only {
+            return Err(tool_error("MCP_READ_ONLY", "The effective MCP execution permission is read-only."));
+        }
+        if connection.read_only {
+            return Err(tool_error(
+                "CONNECTION_READ_ONLY",
+                format!("Connection \"{}\" has read-only protection enabled.", connection.name),
+            ));
+        }
+        if is_production_database(connection, vhost)
+            || is_production_database(connection, connection.database.as_deref().unwrap_or_default())
+        {
+            return Err(tool_error("PRODUCTION_WRITE_BLOCKED", "MCP cannot change a production RabbitMQ target."));
+        }
+        let decision = policy.confirmation_policy().decide(effective.level, required, required == McpAccessLevel::Full);
+        if decision == McpCallDecision::Deny {
+            return Err(tool_error("TOOL_BLOCKED", format!("{tool} exceeds the effective MCP permission.")));
+        }
+        Ok((access, decision))
     }
 
     /// The built-in tool catalog for settings UIs, with each tool's advertised
@@ -1905,6 +2062,9 @@ impl DbxMcpServer {
         {
             tool_router.disable_route("dbx_send_message");
             tool_router.disable_route("dbx_peek_messages");
+            for tool in dbx_core::mcp_catalog::TOOLS.iter().filter(|tool| is_rabbitmq_tool(tool)) {
+                tool_router.disable_route(tool.name);
+            }
         }
         // Explicit flat mode keeps the lazy meta routes out of the router.
         // Auto retains them so saved mode changes can take effect; scoped
@@ -2568,6 +2728,276 @@ impl DbxMcpServer {
             args,
         )
         .await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_vhosts",
+        description = "List RabbitMQ virtual hosts.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_vhosts(&self, Parameters(request): Parameters<RabbitMqBrokerRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_vhosts", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_queues",
+        description = "List RabbitMQ queues with message counts, consumers and rates, one page at a time.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_queues(&self, Parameters(request): Parameters<RabbitMqListQueuesRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_queues", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_get_queue",
+        description = "Get one RabbitMQ queue: runtime stats and declared configuration.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_get_queue(&self, Parameters(request): Parameters<RabbitMqQueueRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_get_queue", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_exchanges",
+        description = "List RabbitMQ exchanges, one page at a time.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_exchanges(
+        &self,
+        Parameters(request): Parameters<RabbitMqListExchangesRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_exchanges", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_bindings",
+        description = "List RabbitMQ bindings, optionally for one source exchange or destination queue.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_bindings(
+        &self,
+        Parameters(request): Parameters<RabbitMqListBindingsRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_bindings", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_policies",
+        description = "List RabbitMQ policies.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_policies(&self, Parameters(request): Parameters<RabbitMqListRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_policies", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_create_queue",
+        description = "Create a RabbitMQ queue. Fails if it already exists with different settings.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_create_queue(
+        &self,
+        Parameters(request): Parameters<RabbitMqCreateQueueRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_create_queue", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_create_exchange",
+        description = "Create a RabbitMQ exchange.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_create_exchange(
+        &self,
+        Parameters(request): Parameters<RabbitMqCreateExchangeRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_create_exchange", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_bind",
+        description = "Bind a RabbitMQ exchange to a queue or to another exchange.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_bind(&self, Parameters(request): Parameters<RabbitMqBindingRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_bind", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_unbind",
+        description = "Remove a RabbitMQ binding. Messages may silently stop being routed. The routing key and arguments must match the binding. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_unbind(&self, Parameters(request): Parameters<RabbitMqBindingRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_unbind", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_purge_queue",
+        description = "Drop the ready messages of a RabbitMQ queue. Unacknowledged messages are not dropped. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn rabbitmq_purge_queue(&self, Parameters(request): Parameters<RabbitMqQueueRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_purge_queue", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_delete_queue",
+        description = "Delete a RabbitMQ queue with all its messages, even if it is in use. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_delete_queue(&self, Parameters(request): Parameters<RabbitMqQueueRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_delete_queue", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_delete_exchange",
+        description = "Delete a RabbitMQ exchange and its bindings. Built-in exchanges are refused. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_delete_exchange(
+        &self,
+        Parameters(request): Parameters<RabbitMqDeleteExchangeRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_delete_exchange", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_set_policy",
+        description = "Create or replace a RabbitMQ policy. It applies at once to every matching queue or exchange. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_set_policy(&self, Parameters(request): Parameters<RabbitMqSetPolicyRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_set_policy", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_delete_policy",
+        description = "Delete a RabbitMQ policy. Matching queues and exchanges lose its settings at once. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_delete_policy(
+        &self,
+        Parameters(request): Parameters<RabbitMqDeletePolicyRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_delete_policy", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_get_overview",
+        description = "Get RabbitMQ cluster totals and message rates.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_get_overview(&self, Parameters(request): Parameters<RabbitMqBrokerRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_get_overview", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_nodes",
+        description = "List RabbitMQ cluster nodes with memory, disk and socket usage, and memory and disk alarms.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_nodes(&self, Parameters(request): Parameters<RabbitMqBrokerRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_nodes", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_consumers",
+        description = "List the consumers of one RabbitMQ queue.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_consumers(&self, Parameters(request): Parameters<RabbitMqQueueRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_consumers", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_connections",
+        description = "List client connections to RabbitMQ.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_connections(&self, Parameters(request): Parameters<RabbitMqListRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_connections", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_channels",
+        description = "List RabbitMQ channels, optionally for one client connection.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_channels(
+        &self,
+        Parameters(request): Parameters<RabbitMqListChannelsRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_channels", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_move_messages",
+        description = "Move messages from one RabbitMQ queue to another existing queue in the same virtual host. RabbitMQ counts the source queue when the move starts and moves that many messages, so on a queue in use the number can differ from readyMessagesBeforeStart in the result, which is read before the start. The move runs in the background as a shovel that removes itself when done; follow it with dbx_rabbitmq_list_shovels or dbx_rabbitmq_get_queue. Recent RabbitMQ versions allow it only for administrator users. Streams are not supported. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn rabbitmq_move_messages(
+        &self,
+        Parameters(request): Parameters<RabbitMqMoveMessagesRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_move_messages", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_health_check",
+        description = "Run one RabbitMQ health check. A failed check is returned as healthy=false with the reason.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_health_check(
+        &self,
+        Parameters(request): Parameters<RabbitMqHealthCheckRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_health_check", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_get_quorum_status",
+        description = "Get the Raft state of every member of a RabbitMQ quorum queue: leader, membership and log indexes.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_get_quorum_status(
+        &self,
+        Parameters(request): Parameters<RabbitMqQueueRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_get_quorum_status", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_shovels",
+        description = "List RabbitMQ shovels with their state, source, destination and progress.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_shovels(&self, Parameters(request): Parameters<RabbitMqListRequest>) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_shovels", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_list_federation_links",
+        description = "List RabbitMQ federation links with their status and upstream.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn rabbitmq_list_federation_links(
+        &self,
+        Parameters(request): Parameters<RabbitMqListRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_list_federation_links", &request).await
+    }
+
+    #[tool(
+        name = "dbx_rabbitmq_close_connection",
+        description = "Close one RabbitMQ client connection with all its channels. Its unacknowledged messages are requeued, and most clients reconnect. High-risk: needs Full access, or desktop confirmation when enabled.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn rabbitmq_close_connection(
+        &self,
+        Parameters(request): Parameters<RabbitMqCloseConnectionRequest>,
+    ) -> CallToolResult {
+        self.run_rabbitmq_tool("dbx_rabbitmq_close_connection", &request).await
     }
 
     #[tool(
@@ -6765,7 +7195,9 @@ impl DbxMcpServer {
             };
             let required = if required == dbx_core::mcp_access::McpAccessLevel::Full
                 && policy.confirmation_policy() == McpConfirmPolicy::Full
-                && (descriptor.toolset.starts_with("nacos.") || descriptor.toolset.starts_with("consul."))
+                && (descriptor.toolset.starts_with("nacos.")
+                    || descriptor.toolset.starts_with("consul.")
+                    || is_rabbitmq_tool(descriptor))
             {
                 dbx_core::mcp_access::McpAccessLevel::Write
             } else {
@@ -6779,18 +7211,16 @@ impl DbxMcpServer {
             let has_match = connections.iter().any(|connection| {
                 let matches_type = types.contains(&connection.db_type)
                     || (descriptor.name == "dbx_explain_query" && supports_estimated_plan_for_connection(connection));
+                let group_ids = group_paths.get(&connection.id).map(|path| path.ids.as_slice()).unwrap_or(&[]);
+                let matches_rabbitmq = !is_rabbitmq_tool(descriptor)
+                    || (is_rabbitmq_connection(connection)
+                        && connection_has_tool_access(&access, group_ids, &connection.id, "mq", scopes, required));
                 matches_type
+                    && matches_rabbitmq
                     && (!self.scope.connection_scope_enabled() || self.scope.matches(connection))
                     && self.scope.matches_group(group_paths.get(&connection.id))
                     && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
-                    && connection_has_tool_access(
-                        &access,
-                        group_paths.get(&connection.id).map(|path| path.ids.as_slice()).unwrap_or(&[]),
-                        &connection.id,
-                        policy_toolset,
-                        scopes,
-                        required,
-                    )
+                    && connection_has_tool_access(&access, group_ids, &connection.id, policy_toolset, scopes, required)
             });
             if has_match {
                 visible.insert(descriptor.name);
@@ -8240,6 +8670,97 @@ fn catalog_access_level(level: dbx_core::mcp_catalog::McpAccessLevel) -> dbx_cor
         dbx_core::mcp_catalog::McpAccessLevel::Write => dbx_core::mcp_access::McpAccessLevel::Write,
         dbx_core::mcp_catalog::McpAccessLevel::Full => dbx_core::mcp_access::McpAccessLevel::Full,
     }
+}
+
+fn is_rabbitmq_tool(descriptor: &dbx_core::mcp_catalog::McpToolDescriptor) -> bool {
+    descriptor.toolset.starts_with("rabbitmq.")
+}
+
+/// `MessageQueue` connections are Kafka, Pulsar, RocketMQ or RabbitMQ.
+fn is_rabbitmq_connection(connection: &ConnectionConfig) -> bool {
+    #[cfg(feature = "mq-admin")]
+    {
+        connection.db_type == DatabaseType::MessageQueue && rabbitmq_config(connection).is_ok()
+    }
+    #[cfg(not(feature = "mq-admin"))]
+    {
+        let _ = connection;
+        false
+    }
+}
+
+/// The MQ configuration of a RabbitMQ connection, or the error for any other.
+#[cfg(feature = "mq-admin")]
+#[allow(clippy::result_large_err)]
+fn rabbitmq_config(connection: &ConnectionConfig) -> Result<dbx_core::mq::config::MqAdminConfig, CallToolResult> {
+    if connection.db_type != DatabaseType::MessageQueue {
+        return Err(wrong_product_connection(connection, crate::products::Product::RabbitMq));
+    }
+    match dbx_core::mq::config::MqAdminConfig::from_connection(connection) {
+        Ok(config) if config.system_kind == dbx_core::mq::MqSystemKind::RabbitMq => Ok(config),
+        Ok(_) => Err(tool_error("MQ_UNSUPPORTED", format!("\"{}\" is not a RabbitMQ connection.", connection.name))),
+        Err(error) => Err(tool_error("MQ_UNSUPPORTED", error)),
+    }
+}
+
+/// Access to one queue, or to the connection when `queue` is `None`. An
+/// existing `mq` ceiling also caps the RabbitMQ toolsets: they reach the same
+/// broker.
+#[cfg(feature = "mq-admin")]
+fn rabbitmq_access(
+    access: &dbx_core::mcp_access::McpAccessPolicy,
+    resolved: &ResolvedConnection,
+    tool: &str,
+    queue: Option<&str>,
+) -> dbx_core::mcp_access::McpResolvedAccess {
+    let id = &resolved.connection.id;
+    let mut result = access.resolve(&resolved.group_ids, id, queue.map(|queue| ("queue", queue)));
+    let toolset = dbx_core::mcp_catalog::descriptor(tool).map(|descriptor| descriptor.toolset);
+    for toolset in toolset.into_iter().chain(["mq"]) {
+        if let Some(ceiling) = access.toolset_ceiling(id, toolset) {
+            result.level = result.level.min(ceiling);
+        }
+    }
+    result
+}
+
+/// Access shared by all target queues: each must be visible, and the lowest
+/// level counts. Without a target queue, access to the connection.
+#[cfg(feature = "mq-admin")]
+fn rabbitmq_targets_access(
+    access: &dbx_core::mcp_access::McpAccessPolicy,
+    resolved: &ResolvedConnection,
+    tool: &str,
+    queues: &[String],
+) -> dbx_core::mcp_access::McpResolvedAccess {
+    queues
+        .iter()
+        .map(|queue| rabbitmq_access(access, resolved, tool, Some(queue)))
+        .reduce(|mut combined, target| {
+            combined.visible &= target.visible;
+            combined.level = combined.level.min(target.level);
+            combined
+        })
+        .unwrap_or_else(|| rabbitmq_access(access, resolved, tool, None))
+}
+
+fn wrong_product_connection(connection: &ConnectionConfig, product: crate::products::Product) -> CallToolResult {
+    let available = dbx_core::mcp_catalog::TOOLS
+        .iter()
+        .filter(|descriptor| descriptor.coverage.database_types().contains(&connection.db_type))
+        .filter(|descriptor| !is_rabbitmq_tool(descriptor) || is_rabbitmq_connection(connection))
+        .map(|descriptor| descriptor.name)
+        .collect::<Vec<_>>();
+    tool_error(
+        "WRONG_CONNECTION_TYPE",
+        format!(
+            "\"{}\" is not a {} connection. Available MCP tools for {} connections: {}.",
+            connection.name,
+            product.as_str(),
+            connection.db_type.as_str(),
+            if available.is_empty() { "none".to_string() } else { available.join(", ") }
+        ),
+    )
 }
 
 /// Discovery must include tools usable through an admitted sub-scope override,
@@ -10018,7 +10539,9 @@ mod tests {
         access_policy_loads: AtomicUsize,
         access_after_approval: Option<dbx_core::mcp_access::McpAccessPolicy>,
         policy_after_approval: Option<McpGlobalPolicy>,
+        connections_after_approval: Option<Vec<ConnectionConfig>>,
         product_calls: std::sync::Mutex<Vec<crate::products::ProductCall>>,
+        product_result: Option<serde_json::Value>,
         tool_approvals: std::sync::Mutex<Vec<crate::approval::ToolApprovalRequest>>,
         nacos_namespaces: Option<Vec<String>>,
         databases: Vec<String>,
@@ -10076,7 +10599,9 @@ mod tests {
                 access_policy_loads: AtomicUsize::new(0),
                 access_after_approval: None,
                 policy_after_approval: None,
+                connections_after_approval: None,
                 product_calls: std::sync::Mutex::new(Vec::new()),
+                product_result: None,
                 tool_approvals: std::sync::Mutex::new(Vec::new()),
                 nacos_namespaces: None,
                 databases: Vec::new(),
@@ -10530,6 +11055,11 @@ mod tests {
                 gate.wait().await;
                 gate.wait().await;
             }
+            if !self.tool_approvals.lock().unwrap().is_empty() {
+                if let Some(connections) = &self.connections_after_approval {
+                    return Ok(connections.clone());
+                }
+            }
             Ok(self.connections.clone())
         }
 
@@ -10576,6 +11106,9 @@ mod tests {
                         .map(|namespace| json!({ "namespace": namespace }))
                         .collect(),
                 ));
+            }
+            if let Some(result) = &self.product_result {
+                return Ok(result.clone());
             }
             Ok(json!({ "ok": true, "operation": call.operation }))
         }
@@ -13019,6 +13552,782 @@ mod tests {
         }
     }
 
+    /// Calls a RabbitMQ tool handler by name with JSON arguments on `rabbit`.
+    #[cfg(feature = "mq-admin")]
+    async fn call_rabbitmq(server: &DbxMcpServer, tool: &str, mut args: serde_json::Value) -> CallToolResult {
+        if args.get("connection_id").is_none() {
+            args["connection_id"] = json!("rabbit");
+        }
+        macro_rules! dispatch {
+            ($($name:ident),+ $(,)?) => {
+                match tool {
+                    $(stringify!($name) => server.$name(Parameters(serde_json::from_value(args).unwrap())).await,)+
+                    _ => panic!("unknown RabbitMQ tool {tool}"),
+                }
+            };
+        }
+        dispatch!(
+            rabbitmq_list_vhosts,
+            rabbitmq_list_queues,
+            rabbitmq_get_queue,
+            rabbitmq_list_exchanges,
+            rabbitmq_list_bindings,
+            rabbitmq_list_policies,
+            rabbitmq_create_queue,
+            rabbitmq_create_exchange,
+            rabbitmq_bind,
+            rabbitmq_unbind,
+            rabbitmq_purge_queue,
+            rabbitmq_delete_queue,
+            rabbitmq_delete_exchange,
+            rabbitmq_set_policy,
+            rabbitmq_delete_policy,
+            rabbitmq_get_overview,
+            rabbitmq_list_nodes,
+            rabbitmq_list_consumers,
+            rabbitmq_list_connections,
+            rabbitmq_list_channels,
+            rabbitmq_health_check,
+            rabbitmq_get_quorum_status,
+            rabbitmq_list_shovels,
+            rabbitmq_list_federation_links,
+            rabbitmq_move_messages,
+            rabbitmq_close_connection,
+        )
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn full_policy() -> McpGlobalPolicy {
+        McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() }
+    }
+
+    /// Access policy with a rule on the `rabbit` connection and queue scopes.
+    #[cfg(feature = "mq-admin")]
+    fn rabbitmq_policy(
+        level: McpAccessLevel,
+        connection_rule: dbx_core::mcp_access::McpAccessRule,
+        queues: &[(&str, Option<bool>, Option<McpAccessLevel>)],
+    ) -> dbx_core::mcp_access::McpAccessPolicy {
+        use dbx_core::mcp_access::{McpAccessPolicy, McpAccessRule, McpRuleTarget};
+        let mut access = McpAccessPolicy { default_access: level, ..Default::default() };
+        access.rules.insert(McpRuleTarget::Connection { id: "rabbit".into() }, connection_rule);
+        for (queue, visible, level) in queues {
+            access.rules.insert(
+                McpRuleTarget::Scope {
+                    connection_id: "rabbit".into(),
+                    scope: "queue".into(),
+                    value: queue.to_string(),
+                },
+                McpAccessRule { visible: *visible, access: *level, ..Default::default() },
+            );
+        }
+        access
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn rabbitmq_backend(access: Option<dbx_core::mcp_access::McpAccessPolicy>) -> FakeBackend {
+        FakeBackend {
+            connections: vec![rabbitmq_connection()],
+            policy: full_policy(),
+            access_policy: access,
+            ..Default::default()
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn rabbitmq_server(backend: &Arc<FakeBackend>) -> DbxMcpServer {
+        DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false)
+    }
+
+    /// Writes that can affect any queue.
+    #[cfg(feature = "mq-admin")]
+    fn rabbitmq_unscoped_writes() -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            ("rabbitmq_create_exchange", json!({"exchange":"e", "type":"topic"})),
+            ("rabbitmq_delete_exchange", json!({"exchange":"e"})),
+            ("rabbitmq_bind", json!({"source":"e", "destination":"orders", "destination_type":"exchange"})),
+            ("rabbitmq_unbind", json!({"source":"e", "destination":"orders", "destination_type":"exchange"})),
+            ("rabbitmq_set_policy", json!({"name":"p", "pattern":".*", "definition":{"max-length":1}})),
+            ("rabbitmq_delete_policy", json!({"name":"p"})),
+            ("rabbitmq_close_connection", json!({"name":"c"})),
+        ]
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn rabbitmq_queue_writes() -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            ("rabbitmq_create_queue", json!({"queue":"orders"})),
+            ("rabbitmq_purge_queue", json!({"queue":"orders"})),
+            ("rabbitmq_delete_queue", json!({"queue":"orders"})),
+            ("rabbitmq_bind", json!({"source":"e", "destination":"orders"})),
+            ("rabbitmq_unbind", json!({"source":"e", "destination":"orders"})),
+        ]
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_names_are_authorized_and_executed_without_trimming() {
+        use dbx_core::mcp_access::{McpAccessRule, McpSubScopeMode};
+        let rule = McpAccessRule { sub_scope: Some(McpSubScopeMode::Selected), ..Default::default() };
+        let access = rabbitmq_policy(McpAccessLevel::Full, rule, &[("orders", Some(true), None)]);
+        for (queue, allowed) in [("orders", true), (" orders", false), ("orders ", false)] {
+            let backend = Arc::new(rabbitmq_backend(Some(access.clone())));
+            let result =
+                call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_purge_queue", json!({ "queue": queue })).await;
+            assert_eq!(result.is_error != Some(true), allowed, "{queue:?}: {}", result_text(&result));
+            assert_eq!(backend.product_calls.lock().unwrap().len(), usize::from(allowed), "{queue:?}");
+        }
+        let backend = Arc::new(rabbitmq_backend(None));
+        call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_delete_queue", json!({"queue":" orders", "vhost":"qa "}))
+            .await;
+        assert_eq!(backend.product_calls.lock().unwrap()[0].args, json!({"queue":" orders", "vhost":"qa "}));
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_tools_map_arguments_to_product_calls() {
+        let page = |page, size, search, sort, descending| json!({"page":page, "pageSize":size, "search":search, "sort":sort, "sortDescending":descending});
+        let null = serde_json::Value::Null;
+        let cases = [
+            ("list_vhosts", json!({}), json!({})),
+            ("get_overview", json!({}), json!({})),
+            ("list_nodes", json!({}), json!({})),
+            ("list_queues", json!({}), json!({"pagination":page(1, 100, null.clone(), "name", false), "vhost":"/"})),
+            (
+                "list_queues",
+                json!({"vhost":"*", "page":2, "page_size":50, "search":" ord ", "sort":"messages_ready", "descending":true}),
+                json!({"pagination":page(2, 50, json!("ord"), "messagesReady", true), "vhost":"*"}),
+            ),
+            (
+                "list_exchanges",
+                json!({"vhost":" qa ", "page_size":500}),
+                json!({"pagination":page(1, 500, null.clone(), "name", false), "vhost":" qa "}),
+            ),
+            ("get_queue", json!({"queue":"orders", "vhost":""}), json!({"queue":"orders", "vhost":"/"})),
+            ("list_consumers", json!({"queue":"orders"}), json!({"queue":"orders", "vhost":"/"})),
+            (
+                "create_queue",
+                json!({"queue":"orders", "arguments":{"x-queue-type":"quorum", "x-message-ttl":60000}}),
+                json!({
+                    "queue":"orders", "durable":true, "vhost":"/",
+                    "arguments":{"x-queue-type":"quorum", "x-message-ttl":60000}
+                }),
+            ),
+            (
+                "create_exchange",
+                json!({"exchange":"events", "type":"topic"}),
+                json!({"name":"events", "type":"topic", "durable":true, "autoDelete":false, "vhost":"/"}),
+            ),
+            (
+                "bind",
+                json!({"source":"events", "destination":"orders", "routing_key":"a.#"}),
+                json!({
+                    "source":"events", "destination":"orders", "destinationType":"queue", "routingKey":"a.#",
+                    "arguments":{}, "vhost":"/"
+                }),
+            ),
+            (
+                "unbind",
+                json!({"source":"a", "destination":"b", "destination_type":"exchange", "arguments":{"n":1}}),
+                json!({
+                    "source":"a", "destination":"b", "destinationType":"exchange", "routingKey":"",
+                    "arguments":{"n":1}, "vhost":"/"
+                }),
+            ),
+            ("purge_queue", json!({"queue":"orders", "vhost":"qa"}), json!({"queue":"orders", "vhost":"qa"})),
+            ("delete_queue", json!({"queue":"orders"}), json!({"queue":"orders", "vhost":"/"})),
+            ("delete_exchange", json!({"exchange":"events"}), json!({"name":"events", "vhost":"/"})),
+            (
+                "set_policy",
+                json!({"name":"ttl", "pattern":"^q", "definition":{"message-ttl":5}}),
+                json!({
+                    "name":"ttl", "pattern":"^q", "definition":{"message-ttl":5}, "priority":0,
+                    "applyTo":"queues", "vhost":"/"
+                }),
+            ),
+            ("delete_policy", json!({"name":"ttl"}), json!({"name":"ttl", "vhost":"/"})),
+            ("health_check", json!({}), json!({"check":"alarms"})),
+            (
+                "health_check",
+                json!({"check":"port_listener", "port":5672}),
+                json!({"check":"port_listener", "port":5672}),
+            ),
+            ("get_quorum_status", json!({"queue":"orders"}), json!({"queue":"orders", "vhost":"/"})),
+            (
+                "move_messages",
+                json!({"source_queue":" a ", "destination_queue":"b", "vhost":"qa"}),
+                json!({"sourceQueue":" a ", "destinationQueue":"b", "vhost":"qa"}),
+            ),
+            ("close_connection", json!({"name":"c", "reason":" "}), json!({"name":"c", "vhost":"/"})),
+            (
+                "close_connection",
+                json!({"name":"c", "reason":"maintenance"}),
+                json!({"name":"c", "reason":"maintenance", "vhost":"/"}),
+            ),
+        ];
+        for (operation, args, expected) in cases {
+            let backend = Arc::new(rabbitmq_backend(None));
+            let result = call_rabbitmq(&rabbitmq_server(&backend), &format!("rabbitmq_{operation}"), args).await;
+            assert_ne!(result.is_error, Some(true), "{operation}: {}", result_text(&result));
+            let calls = backend.product_calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!((calls[0].product, calls[0].operation), (crate::products::Product::RabbitMq, operation));
+            assert_eq!(calls[0].args, expected, "{operation}");
+        }
+        for (operation, args, expected) in [
+            (
+                "list_bindings",
+                json!({"exchange":"events", "queue":"orders", "limit":1}),
+                json!({"exchange":"events", "queue":"orders", "vhost":"/"}),
+            ),
+            ("list_policies", json!({"vhost":"*", "limit":1}), json!({"vhost":"*"})),
+            ("list_connections", json!({"limit":1}), json!({"vhost":"/"})),
+            ("list_channels", json!({"connection":"c1", "limit":1}), json!({"connection":"c1", "vhost":"/"})),
+            ("list_shovels", json!({"limit":1}), json!({"vhost":"/"})),
+            ("list_federation_links", json!({"vhost":"*", "limit":1}), json!({"vhost":"*"})),
+        ] {
+            let backend = Arc::new(FakeBackend {
+                product_result: Some(json!([{"name":"a"}, {"name":"b"}])),
+                ..rabbitmq_backend(None)
+            });
+            let result = call_rabbitmq(&rabbitmq_server(&backend), &format!("rabbitmq_{operation}"), args).await;
+            assert_eq!(
+                result.structured_content.unwrap(),
+                json!({"items":[{"name":"a"}], "truncated":true, "totalCount":2}),
+                "{operation}"
+            );
+            assert_eq!(backend.product_calls.lock().unwrap()[0].args, expected, "{operation}");
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_tools_validate_vhosts_and_connection_kind_before_the_backend() {
+        let queue_tools = ["rabbitmq_get_queue", "rabbitmq_list_consumers", "rabbitmq_get_quorum_status"]
+            .map(|tool| (tool, json!({"queue":"orders"})));
+        let single = rabbitmq_queue_writes()
+            .into_iter()
+            .chain(rabbitmq_unscoped_writes())
+            .chain(queue_tools)
+            .chain([rabbitmq_move()]);
+        for (tool, args) in single {
+            for vhost in ["*", "_rabbitmq", " _flat_mq "] {
+                let mut args = args.clone();
+                args["vhost"] = json!(vhost);
+                let backend = Arc::new(rabbitmq_backend(None));
+                let result = call_rabbitmq(&rabbitmq_server(&backend), tool, args).await;
+                assert!(result_text(&result).contains("INVALID_ARGUMENTS"), "{tool} {vhost}: {}", result_text(&result));
+                assert!(backend.product_calls.lock().unwrap().is_empty());
+            }
+        }
+        for tool in [
+            "list_queues",
+            "list_exchanges",
+            "list_bindings",
+            "list_policies",
+            "list_connections",
+            "list_channels",
+            "list_shovels",
+            "list_federation_links",
+        ] {
+            let backend = Arc::new(rabbitmq_backend(None));
+            let result =
+                call_rabbitmq(&rabbitmq_server(&backend), &format!("rabbitmq_{tool}"), json!({"vhost":"_rabbitmq"}))
+                    .await;
+            assert!(result_text(&result).contains("INVALID_ARGUMENTS"), "{tool}: {}", result_text(&result));
+            assert!(backend.product_calls.lock().unwrap().is_empty());
+        }
+
+        // The default is the vhost configured on the connection, not `/`. A
+        // broker-wide call does not depend on it at all.
+        let mut custom = rabbitmq_connection();
+        custom.external_config.as_mut().unwrap()["extra"]["virtualHost"] = json!("orders-vhost");
+        let mut reserved = rabbitmq_connection();
+        reserved.external_config.as_mut().unwrap()["extra"]["virtualHost"] = json!("_rabbitmq");
+        let backend = Arc::new(FakeBackend { connections: vec![custom], ..rabbitmq_backend(None) });
+        call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_get_queue", json!({"queue":"q"})).await;
+        assert_eq!(backend.product_calls.lock().unwrap()[0].args["vhost"], "orders-vhost");
+        let backend = Arc::new(FakeBackend { connections: vec![reserved], ..rabbitmq_backend(None) });
+        let result = call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_list_vhosts", json!({})).await;
+        assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+
+        let mut kafka = kafka_connection();
+        kafka.id = "rabbit".into();
+        for (connection, expected) in
+            [(kafka, "MQ_UNSUPPORTED"), (connection("rabbit", "Redis", "redis", "0"), "WRONG_CONNECTION_TYPE")]
+        {
+            let backend = Arc::new(FakeBackend { connections: vec![connection], ..rabbitmq_backend(None) });
+            for (tool, args) in [("rabbitmq_list_queues", json!({})), ("rabbitmq_purge_queue", json!({"queue":"q"}))] {
+                let result = call_rabbitmq(&rabbitmq_server(&backend), tool, args).await;
+                assert!(result_text(&result).contains(expected), "{tool}: {}", result_text(&result));
+            }
+            assert!(backend.product_calls.lock().unwrap().is_empty());
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_level_is_capped_by_its_own_and_the_mq_toolset_ceiling() {
+        use dbx_core::mcp_access::McpAccessRule;
+        let tools = [
+            ("rabbitmq_get_queue", json!({"queue":"orders"}), McpAccessLevel::Read),
+            ("rabbitmq_create_queue", json!({"queue":"orders"}), McpAccessLevel::Write),
+            ("rabbitmq_purge_queue", json!({"queue":"orders"}), McpAccessLevel::Full),
+        ];
+        for toolset in ["mq", "rabbitmq.topology", "rabbitmq.monitoring"] {
+            for ceiling in [McpAccessLevel::None, McpAccessLevel::Read, McpAccessLevel::Write, McpAccessLevel::Full] {
+                let mut rule = McpAccessRule::default();
+                rule.toolset_ceilings.insert(toolset.into(), ceiling);
+                let access = rabbitmq_policy(McpAccessLevel::Full, rule, &[]);
+                let backend = Arc::new(rabbitmq_backend(Some(access)));
+                let server = rabbitmq_server(&backend);
+                let advertised = server.policy_filtered_tools().await;
+                for (tool, args, required) in &tools {
+                    // The monitoring ceiling does not concern topology tools.
+                    let allowed = toolset == "rabbitmq.monitoring" || ceiling >= *required;
+                    let result = call_rabbitmq(&server, tool, args.clone()).await;
+                    assert_eq!(
+                        !result.is_error.unwrap_or(false),
+                        allowed,
+                        "{toolset}={ceiling:?} {tool}: {}",
+                        result_text(&result)
+                    );
+                    let name = format!("dbx_{tool}");
+                    assert_eq!(
+                        advertised.iter().any(|tool| tool.name == name),
+                        allowed,
+                        "{toolset}={ceiling:?} {tool}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_queue_tools_follow_the_queue_sub_scope() {
+        use dbx_core::mcp_access::{McpAccessRule, McpSubScopeMode};
+        let selected = || McpAccessRule { sub_scope: Some(McpSubScopeMode::Selected), ..Default::default() };
+        let reads = ["rabbitmq_get_queue", "rabbitmq_list_consumers", "rabbitmq_get_quorum_status"]
+            .map(|tool| (tool, json!({"queue":"orders"})));
+        for (rule, queues, read, write) in [
+            (selected(), vec![("orders", Some(true), None)], None, None),
+            (selected(), vec![("other", Some(true), None)], Some("SCOPE_OUT_OF_POLICY"), Some("SCOPE_OUT_OF_POLICY")),
+            (
+                McpAccessRule::default(),
+                vec![("orders", Some(false), None)],
+                Some("SCOPE_OUT_OF_POLICY"),
+                Some("SCOPE_OUT_OF_POLICY"),
+            ),
+            (
+                McpAccessRule::default(),
+                vec![("orders", None, Some(McpAccessLevel::None))],
+                Some("MCP_READ_ONLY"),
+                Some("MCP_READ_ONLY"),
+            ),
+            (McpAccessRule::default(), vec![("orders", None, Some(McpAccessLevel::Read))], None, Some("MCP_READ_ONLY")),
+        ] {
+            let access = rabbitmq_policy(McpAccessLevel::Full, rule, &queues);
+            let checks = reads.iter().cloned().map(|case| (case, read));
+            for ((tool, args), expected) in checks.chain(rabbitmq_queue_writes().into_iter().map(|case| (case, write)))
+            {
+                let backend = Arc::new(rabbitmq_backend(Some(access.clone())));
+                let result = call_rabbitmq(&rabbitmq_server(&backend), tool, args).await;
+                match expected {
+                    Some(code) => assert!(result_text(&result).contains(code), "{tool}: {}", result_text(&result)),
+                    None => assert_ne!(result.is_error, Some(true), "{tool}: {}", result_text(&result)),
+                }
+                assert_eq!(backend.product_calls.lock().unwrap().len(), usize::from(expected.is_none()), "{tool}");
+            }
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn rabbitmq_move() -> (&'static str, serde_json::Value) {
+        ("rabbitmq_move_messages", json!({"source_queue":"from", "destination_queue":"to"}))
+    }
+
+    /// A move needs both queues: each one in turn hidden or at a lower level.
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_move_messages_needs_access_to_both_queues() {
+        use dbx_core::mcp_access::{McpAccessRule, McpSubScopeMode};
+        let (_, args) = rabbitmq_move();
+        let selected = || McpAccessRule { sub_scope: Some(McpSubScopeMode::Selected), ..Default::default() };
+        let full = Some(McpAccessLevel::Full);
+        let mut cases = vec![
+            ("both selected", selected(), vec![("from", Some(true), None), ("to", Some(true), None)], None),
+            ("both full", McpAccessRule::default(), vec![("from", None, full), ("to", None, full)], None),
+            ("unrelated rule", McpAccessRule::default(), vec![("other", Some(false), None)], None),
+        ];
+        for (one, other) in [("from", "to"), ("to", "from")] {
+            let rule = |visible, level| vec![(one, visible, level), (other, Some(true), full)];
+            cases.extend([
+                ("not selected", selected(), vec![(other, Some(true), full)], Some("SCOPE_OUT_OF_POLICY")),
+                ("hidden", McpAccessRule::default(), rule(Some(false), None), Some("SCOPE_OUT_OF_POLICY")),
+                ("none", McpAccessRule::default(), rule(None, Some(McpAccessLevel::None)), Some("MCP_READ_ONLY")),
+                ("read", McpAccessRule::default(), rule(None, Some(McpAccessLevel::Read)), Some("MCP_READ_ONLY")),
+                ("write", McpAccessRule::default(), rule(None, Some(McpAccessLevel::Write)), Some("TOOL_BLOCKED")),
+            ]);
+        }
+        for (name, rule, queues, expected) in cases {
+            let access = rabbitmq_policy(McpAccessLevel::Full, rule, &queues);
+            let backend = Arc::new(rabbitmq_backend(Some(access.clone())));
+            let result = call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_move_messages", args.clone()).await;
+            let text = result_text(&result);
+            match expected {
+                Some(code) => assert!(text.contains(code), "{name} {queues:?}: {text}"),
+                None => assert_ne!(result.is_error, Some(true), "{name}: {text}"),
+            }
+            assert_eq!(backend.product_calls.lock().unwrap().len(), usize::from(expected.is_none()), "{name}");
+
+            // The same rule set while the confirmation dialog is open.
+            let backend = Arc::new(FakeBackend {
+                policy: call_safety_policy(true),
+                tool_approval_answer: Some(true),
+                access_after_approval: Some(access),
+                ..rabbitmq_backend(Some(rabbitmq_policy(McpAccessLevel::Full, McpAccessRule::default(), &[])))
+            });
+            let result = call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_move_messages", args.clone()).await;
+            let approvals = backend.tool_approvals.lock().unwrap();
+            assert_eq!(approvals.len(), 1, "{name}");
+            let (_, arguments) = approvals[0].detail.split_once("\n\n").unwrap();
+            let detail: serde_json::Value = serde_json::from_str(arguments).unwrap();
+            assert_eq!(detail, json!({"sourceQueue":"from", "destinationQueue":"to", "vhost":"/"}));
+            if expected.is_some_and(|code| code != "TOOL_BLOCKED") {
+                assert_eq!(result.is_error, Some(true), "{name} {queues:?} after approval");
+                assert!(backend.product_calls.lock().unwrap().is_empty(), "{name} {queues:?} after approval");
+            }
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_writes_that_reach_any_queue_fail_closed_under_scope_rules() {
+        use dbx_core::mcp_access::{McpAccessRule, McpRuleTarget, McpSubScopeMode};
+        let mode = |mode| McpAccessRule { sub_scope: Some(mode), ..Default::default() };
+        // Even a permissive rule, or one of another kind, makes the reach unverifiable.
+        let mut topic_rule = rabbitmq_policy(McpAccessLevel::Full, McpAccessRule::default(), &[]);
+        topic_rule.rules.insert(
+            McpRuleTarget::Scope { connection_id: "rabbit".into(), scope: "topic".into(), value: "t".into() },
+            McpAccessRule { visible: Some(true), ..Default::default() },
+        );
+        for (access, allowed) in [
+            (rabbitmq_policy(McpAccessLevel::Full, mode(McpSubScopeMode::All), &[]), true),
+            (rabbitmq_policy(McpAccessLevel::Full, mode(McpSubScopeMode::Selected), &[]), false),
+            (rabbitmq_policy(McpAccessLevel::Full, mode(McpSubScopeMode::None), &[]), false),
+            (
+                rabbitmq_policy(
+                    McpAccessLevel::Full,
+                    McpAccessRule::default(),
+                    &[("orders", Some(true), Some(McpAccessLevel::Full))],
+                ),
+                false,
+            ),
+            (topic_rule, false),
+        ] {
+            for (tool, args) in rabbitmq_unscoped_writes() {
+                let backend = Arc::new(rabbitmq_backend(Some(access.clone())));
+                let result = call_rabbitmq(&rabbitmq_server(&backend), tool, args).await;
+                assert_eq!(!result.is_error.unwrap_or(false), allowed, "{tool}: {}", result_text(&result));
+                if !allowed {
+                    assert!(result_text(&result).contains("SCOPE_OUT_OF_POLICY"), "{tool}: {}", result_text(&result));
+                    assert!(backend.product_calls.lock().unwrap().is_empty());
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_listings_hide_queues_outside_the_policy() {
+        use dbx_core::mcp_access::{McpAccessRule, McpSubScopeMode};
+        let queue = |name: &str| json!({"name":name, "shortName":name, "partitioned":false, "persistent":true});
+        let queues = json!([queue("denied"), queue("hidden"), queue("orders")]);
+        let binding = |name: &str, kind: &str| json!({"source":"events", "destination":name, "destinationType":kind});
+        let bindings = json!([
+            binding("denied", "queue"),
+            binding("hidden", "queue"),
+            binding("orders", "queue"),
+            binding("audit", "exchange")
+        ]);
+        let hide = rabbitmq_policy(
+            McpAccessLevel::Read,
+            McpAccessRule::default(),
+            &[("hidden", Some(false), None), ("denied", None, Some(McpAccessLevel::None))],
+        );
+        let selected = rabbitmq_policy(
+            McpAccessLevel::Read,
+            McpAccessRule { sub_scope: Some(McpSubScopeMode::Selected), ..Default::default() },
+            &[("orders", Some(true), None)],
+        );
+        for access in [hide, selected] {
+            let backend = Arc::new(FakeBackend {
+                product_result: Some(queues.clone()),
+                ..rabbitmq_backend(Some(access.clone()))
+            });
+            let result =
+                call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_list_queues", json!({"page_size":1})).await;
+            assert!(!result_text(&result).contains("hidden") && !result_text(&result).contains("denied"));
+            let page = result.structured_content.unwrap();
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+            assert_eq!(page["items"][0]["name"], "orders");
+            assert_eq!(page["hasMore"], false);
+            assert!(page.get("totalCount").is_none());
+            // Filtering happens before paging, so the backend must not page.
+            assert!(backend.product_calls.lock().unwrap()[0].args["pagination"].is_null());
+
+            let backend =
+                Arc::new(FakeBackend { product_result: Some(bindings.clone()), ..rabbitmq_backend(Some(access)) });
+            let result = call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_list_bindings", json!({"limit":2})).await;
+            assert_eq!(
+                result.structured_content.unwrap(),
+                json!({"items":[binding("orders", "queue"), binding("audit", "exchange")], "truncated":false})
+            );
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_writes_honor_read_only_and_production_protection() {
+        use dbx_core::storage::{McpConnectionPolicy, McpDatabasePolicy};
+        let connection = rabbitmq_connection;
+        let locked_vhost = McpGlobalPolicy {
+            connection_policies: vec![McpConnectionPolicy {
+                connection_id: "rabbit".into(),
+                read_only: false,
+                allow_dangerous_sql: true,
+                execution_mode_configured: true,
+                execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                database_scope: McpDatabaseScope::All,
+                allowed_databases: Vec::new(),
+                database_policies: vec![McpDatabasePolicy {
+                    database_name: "/".into(),
+                    read_only: true,
+                    allow_dangerous_sql: false,
+                }],
+                allow_salesforce_dml: false,
+            }],
+            ..full_policy()
+        };
+        for (connection, policy, expected) in [
+            (connection(), McpGlobalPolicy { read_only: true, ..full_policy() }, "MCP_READ_ONLY"),
+            (connection(), locked_vhost, "MCP_READ_ONLY"),
+            (ConnectionConfig { read_only: true, ..connection() }, full_policy(), "CONNECTION_READ_ONLY"),
+            (ConnectionConfig { is_production: true, ..connection() }, full_policy(), "PRODUCTION_WRITE_BLOCKED"),
+            (
+                ConnectionConfig { production_databases: vec!["/".into()], ..connection() },
+                full_policy(),
+                "PRODUCTION_WRITE_BLOCKED",
+            ),
+            (
+                ConnectionConfig {
+                    database: Some("live".into()),
+                    production_databases: vec!["live".into()],
+                    ..connection()
+                },
+                full_policy(),
+                "PRODUCTION_WRITE_BLOCKED",
+            ),
+        ] {
+            let access = rabbitmq_policy(McpAccessLevel::Full, Default::default(), &[]);
+            let backend =
+                Arc::new(FakeBackend { connections: vec![connection], policy, ..rabbitmq_backend(Some(access)) });
+            let server = rabbitmq_server(&backend);
+            for (tool, args) in
+                rabbitmq_queue_writes().into_iter().chain(rabbitmq_unscoped_writes()).chain([rabbitmq_move()])
+            {
+                let result = call_rabbitmq(&server, tool, args).await;
+                assert!(result_text(&result).contains(expected), "{tool} {expected}: {}", result_text(&result));
+            }
+            assert!(backend.product_calls.lock().unwrap().is_empty());
+            assert!(backend.tool_approvals.lock().unwrap().is_empty());
+            let read = call_rabbitmq(&server, "rabbitmq_get_queue", json!({"queue":"orders"})).await;
+            assert_ne!(read.is_error, Some(true), "{}", result_text(&read));
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_move_confirmation_says_that_the_count_is_not_fixed() {
+        for (tool, args, notice) in [
+            ("rabbitmq_move_messages", json!({"source_queue":"from", "destination_queue":"to"}), true),
+            ("rabbitmq_purge_queue", json!({"queue":"from"}), false),
+        ] {
+            let access = rabbitmq_policy(McpAccessLevel::Full, Default::default(), &[]);
+            let backend = Arc::new(FakeBackend {
+                policy: call_safety_policy(true),
+                tool_approval_answer: Some(true),
+                ..rabbitmq_backend(Some(access))
+            });
+            call_rabbitmq(&rabbitmq_server(&backend), tool, args).await;
+            let approvals = backend.tool_approvals.lock().unwrap();
+            let detail = &approvals[0].detail;
+            assert_eq!(detail.contains("does not move a fixed set of messages"), notice, "{detail}");
+            assert!(detail.contains("\"from\""), "the arguments stay visible: {detail}");
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_full_operations_are_confirmed_and_rechecked() {
+        use dbx_core::mcp_access::McpAccessRule;
+        let full = || rabbitmq_policy(McpAccessLevel::Full, McpAccessRule::default(), &[]);
+        let mut mq_capped = McpAccessRule::default();
+        mq_capped.toolset_ceilings.insert("mq".into(), McpAccessLevel::Write);
+        let backend = |answer| FakeBackend {
+            policy: call_safety_policy(true),
+            tool_approval_answer: answer,
+            ..rabbitmq_backend(Some(full()))
+        };
+        let mut kafka = kafka_connection();
+        kafka.id = "rabbit".into();
+        let cases = [
+            ("accepted", backend(Some(true)), true),
+            ("denied", backend(Some(false)), false),
+            ("no desktop", backend(None), false),
+            ("policy revoked", FakeBackend { revoke_on_approval: true, ..backend(Some(true)) }, false),
+            (
+                "confirmation mode changed",
+                FakeBackend { policy_after_approval: Some(full_policy()), ..backend(Some(true)) },
+                false,
+            ),
+            (
+                "tool removed",
+                FakeBackend {
+                    policy_after_approval: Some(McpGlobalPolicy {
+                        allowed_tool_names: Some(vec![]),
+                        ..call_safety_policy(true)
+                    }),
+                    ..backend(Some(true))
+                },
+                false,
+            ),
+            (
+                "mq capped",
+                FakeBackend {
+                    access_after_approval: Some(rabbitmq_policy(McpAccessLevel::Full, mq_capped, &[])),
+                    ..backend(Some(true))
+                },
+                false,
+            ),
+            (
+                "queue hidden",
+                FakeBackend {
+                    access_after_approval: Some(rabbitmq_policy(
+                        McpAccessLevel::Full,
+                        McpAccessRule::default(),
+                        &[("orders", Some(false), None)],
+                    )),
+                    ..backend(Some(true))
+                },
+                false,
+            ),
+            (
+                "connection became Kafka",
+                FakeBackend { connections_after_approval: Some(vec![kafka]), ..backend(Some(true)) },
+                false,
+            ),
+            (
+                "connection became production",
+                FakeBackend {
+                    connections_after_approval: Some(vec![ConnectionConfig {
+                        is_production: true,
+                        ..rabbitmq_connection()
+                    }]),
+                    ..backend(Some(true))
+                },
+                false,
+            ),
+        ];
+        for (name, backend, allowed) in cases {
+            let backend = Arc::new(backend);
+            let result =
+                call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_purge_queue", json!({"queue":"orders"})).await;
+            assert_eq!(!result.is_error.unwrap_or(false), allowed, "{name}: {}", result_text(&result));
+            let approvals = backend.tool_approvals.lock().unwrap();
+            assert_eq!(approvals.len(), 1, "{name}");
+            assert_eq!(approvals[0].kind, crate::approval::ToolApprovalKind::ProductTool);
+            assert_eq!(approvals[0].tool, "dbx_rabbitmq_purge_queue");
+            assert_eq!(approvals[0].database.as_deref(), Some("/"));
+            let detail: serde_json::Value = serde_json::from_str(&approvals[0].detail).unwrap();
+            assert_eq!(detail, json!({"queue":"orders", "vhost":"/"}));
+            assert_eq!(backend.product_calls.lock().unwrap().len(), usize::from(allowed), "{name}");
+        }
+
+        // A scope rule added while the dialog is open also stops writes that reach any queue.
+        let scoped = Arc::new(FakeBackend {
+            access_after_approval: Some(rabbitmq_policy(
+                McpAccessLevel::Full,
+                McpAccessRule::default(),
+                &[("orders", Some(true), None)],
+            )),
+            ..backend(Some(true))
+        });
+        let result =
+            call_rabbitmq(&rabbitmq_server(&scoped), "rabbitmq_delete_exchange", json!({"exchange":"events"})).await;
+        assert!(result_text(&result).contains("SCOPE_OUT_OF_POLICY"), "{}", result_text(&result));
+        assert!(scoped.product_calls.lock().unwrap().is_empty());
+
+        // The preserved legacy switch confirms Full operations from Write.
+        for (confirm, allowed) in [(true, true), (false, false)] {
+            let backend = Arc::new(FakeBackend {
+                policy: McpGlobalPolicy { prompt_high_risk_sql: confirm, ..Default::default() },
+                tool_approval_answer: Some(true),
+                ..rabbitmq_backend(None)
+            });
+            let server = rabbitmq_server(&backend);
+            let advertised =
+                server.policy_filtered_tools().await.iter().any(|tool| tool.name == "dbx_rabbitmq_purge_queue");
+            assert_eq!(advertised, allowed);
+            let result = call_rabbitmq(&server, "rabbitmq_purge_queue", json!({"queue":"orders"})).await;
+            assert_eq!(!result.is_error.unwrap_or(false), allowed, "{}", result_text(&result));
+            assert_eq!(backend.tool_approvals.lock().unwrap().len(), usize::from(allowed));
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_tools_are_advertised_only_for_rabbitmq_connections() {
+        let with_kind = |kind: &str| {
+            let mut connection = kafka_connection();
+            let config = connection.external_config.as_mut().unwrap();
+            config["systemKind"] = json!(kind);
+            config["adminUrl"] = json!("http://localhost:8080");
+            connection
+        };
+        for (connections, expected) in [
+            (vec![rabbitmq_connection()], 26),
+            (vec![with_kind("kafka"), with_kind("pulsar"), with_kind("rocketmq")], 0),
+            (vec![with_kind("kafka"), rabbitmq_connection()], 26),
+        ] {
+            let backend = Arc::new(FakeBackend { connections, ..rabbitmq_backend(None) });
+            let tools = rabbitmq_server(&backend).policy_filtered_tools().await;
+            assert_eq!(tools.iter().filter(|tool| tool.name.starts_with("dbx_rabbitmq_")).count(), expected);
+            assert!(tools.iter().any(|tool| tool.name == "dbx_peek_messages"));
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn rabbitmq_annotations_match_the_catalog_levels() {
+        use dbx_core::mcp_catalog::McpAccessLevel as Level;
+        let tools = DbxMcpServer::tool_router().list_all();
+        for descriptor in dbx_core::mcp_catalog::TOOLS.iter().filter(|tool| is_rabbitmq_tool(tool)) {
+            let tool = tools.iter().find(|tool| tool.name == descriptor.name).unwrap();
+            let annotations = tool.annotations.as_ref().unwrap();
+            assert_eq!(annotations.read_only_hint, Some(descriptor.access == Level::Read), "{}", tool.name);
+            assert_eq!(annotations.destructive_hint, Some(descriptor.access == Level::Full), "{}", tool.name);
+            let required = tool.input_schema.get("required").and_then(serde_json::Value::as_array);
+            for (field, schema) in tool.input_schema["properties"].as_object().unwrap() {
+                assert!(schema["type"].is_string(), "{}.{field} must publish one concrete type", tool.name);
+                if field == "vhost" {
+                    assert!(!required.is_some_and(|fields| fields.iter().any(|name| name == field)));
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "mq-admin")]
     #[test]
     fn peek_messages_output_preserves_metadata_and_bounds_whole_messages() {
@@ -13167,9 +14476,10 @@ mod tests {
         let tools = server.tool_router.list_all();
         let names = tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
-        // runtime-selectable plugin meta tools retained by auto mode.
+        // runtime-selectable plugin meta tools retained by auto mode. Message
+        // queue builds add 26 RabbitMQ tools and the two message tools.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 80);
         #[cfg(not(feature = "mq-admin"))]
         assert_eq!(tools.len(), 52);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
@@ -13813,7 +15123,7 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 45);
+        assert_eq!(names.len(), 71);
         #[cfg(not(feature = "mq-admin"))]
         assert_eq!(names.len(), 43);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));

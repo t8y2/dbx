@@ -157,6 +157,29 @@ describe("MCP capability categories", () => {
     expect(single).toContain("dbx_get_routine_source");
     expect(group).not.toContain("dbx_get_routine_source");
   });
+
+  it("assigns RabbitMQ topology and monitoring toolsets to the mq category and maps their keys", () => {
+    expect(MCP_CAPABILITY_CATEGORIES.find((category) => category.id === "mq")?.toolsetIds).toEqual(["mq", "rabbitmq.topology", "rabbitmq.monitoring"]);
+    expect(mcpCapabilityCategoryId("mq")).toBe("mq");
+    expect(mcpCapabilityCategoryId("rabbitmq.topology")).toBe("mq");
+    expect(mcpCapabilityCategoryId("rabbitmq.monitoring")).toBe("mq");
+
+    expect(mcpToolsetMessageKey("rabbitmq.topology", "title")).toBe("settings.mcpToolset.rabbitmqTopology.title");
+    expect(mcpToolsetMessageKey("rabbitmq.topology", "description")).toBe("settings.mcpToolset.rabbitmqTopology.description");
+    expect(mcpToolsetMessageKey("rabbitmq.monitoring", "title")).toBe("settings.mcpToolset.rabbitmqMonitoring.title");
+    expect(mcpToolsetMessageKey("rabbitmq.monitoring", "description")).toBe("settings.mcpToolset.rabbitmqMonitoring.description");
+    expect(mcpToolLabelKey("dbx_rabbitmq_list_queues")).toBe("settings.mcpToolRabbitmqListQueues");
+    expect(mcpToolLabelKey("dbx_rabbitmq_get_overview")).toBe("settings.mcpToolRabbitmqGetOverview");
+
+    const mqCatalog: McpToolCatalog = {
+      toolsets: [toolset("mq", ["dbx_peek_messages", "dbx_send_message"]), toolset("rabbitmq.topology", ["dbx_rabbitmq_list_queues", "dbx_rabbitmq_purge_queue"]), toolset("rabbitmq.monitoring", ["dbx_rabbitmq_get_overview"]), toolset("core.discovery", ["dbx_list_connections"])],
+    };
+    const mqGroup = mcpCapabilityCategories(mqCatalog).find((group) => group.id === "mq");
+    expect(mqGroup?.toolsets.map((entry) => entry.id)).toEqual(["mq", "rabbitmq.topology", "rabbitmq.monitoring"]);
+
+    const disabledMq = setMcpCategoryEnabled(null, mqCatalog, "mq", false);
+    expect(disabledMq).toEqual(["dbx_list_connections", MCP_PLUGIN_TOOLS_WILDCARD]);
+  });
 });
 
 describe("MCP coverage summaries", () => {
@@ -174,6 +197,18 @@ describe("MCP coverage summaries", () => {
   it("collapses identical tool coverage into one summary and skips connection-less tools", () => {
     expect(summarizeMcpToolsetCoverage(query, connections).distinctToolCounts).toEqual([]);
     expect(summarizeMcpToolsetCoverage(admin, connections)).toMatchObject({ typeCount: 0, usableConnections: [], partialConnections: [] });
+  });
+
+  it("counts only RabbitMQ connections for the RabbitMQ toolsets", () => {
+    const mqToolset = (id: string): McpToolCatalogToolset => ({ ...schema, id, tools: [{ ...schema.tools[0], databaseTypes: ["mq"] }] });
+    const queues = [
+      { id: "rabbit", name: "rabbit", dbType: "mq" as const, isRabbitMq: true },
+      { id: "kafka", name: "kafka", dbType: "mq" as const, isRabbitMq: false },
+    ];
+    const usable = (id: string) => summarizeMcpToolsetCoverage(mqToolset(id), queues).usableConnections.map((connection) => connection.id);
+    expect(usable("rabbitmq.topology")).toEqual(["rabbit"]);
+    expect(usable("rabbitmq.monitoring")).toEqual(["rabbit"]);
+    expect(usable("mq")).toEqual(["rabbit", "kafka"]);
   });
 
   it("lists connections no built-in toolset reaches", () => {

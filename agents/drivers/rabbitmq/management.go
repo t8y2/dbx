@@ -27,7 +27,11 @@ const (
 	managementMaxPageSize    = 500
 	managementConnectTimeout = 10 * time.Second
 	managementRequestTimeout = 20 * time.Second
+	managementErrorBodyLimit = 64 * 1024
+	managementReasonMaxRunes = 500
 )
+
+const managementPermissionHint = " Hint: check the username/password and that the user has a management permission tag (management, policymaker, monitoring, or administrator)."
 
 type managementPageRequest struct {
 	Page        int
@@ -50,10 +54,91 @@ type managementStatusError struct {
 	status int
 	method string
 	path   string
+	// body is RabbitMQ's own JSON error, or nil when something else answered.
+	body jsonObject
 }
 
 func (err *managementStatusError) Error() string {
-	return managementErrorMessage(err.status, err.method, err.path)
+	if err.body == nil {
+		return managementErrorMessage(err.status, err.method, err.path)
+	}
+	message := fmt.Sprintf("RabbitMQ management API returned HTTP %d for %s %s", err.status, err.method, err.path)
+	if reason := err.reason(); reason != "" {
+		message += ": " + strings.TrimRight(reason, ".")
+	}
+	message += "."
+	switch err.status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		message += managementPermissionHint
+	case http.StatusNotFound:
+		message += " Hint: the object was not found, or the user cannot access that virtual host."
+	}
+	return message
+}
+
+// reason is RabbitMQ's explanation, safe to show: one line, bounded, and
+// without URI credentials.
+func (err *managementStatusError) reason() string {
+	for _, key := range []string{"reason", "error"} {
+		if reason := displayReason(err.body[key]); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+// managementErrorBody returns the error JSON RabbitMQ sends, or nil for the
+// error page of a proxy or of a server without the management plugin.
+func managementErrorBody(reader io.Reader) jsonObject {
+	data, err := io.ReadAll(io.LimitReader(reader, managementErrorBodyLimit))
+	if err != nil {
+		return nil
+	}
+	var decoded any
+	if err := decodeJSON(data, &decoded); err != nil {
+		return nil
+	}
+	body, _ := decoded.(map[string]any)
+	if body["error"] == nil && body["reason"] == nil {
+		return nil
+	}
+	return jsonObject(body)
+}
+
+func displayReason(value any) string {
+	if value == nil {
+		return ""
+	}
+	text, ok := value.(string)
+	if !ok {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return ""
+		}
+		text = string(encoded)
+	}
+	// Redact before shortening, so that a cut cannot hide the end of a URI.
+	runes := []rune(redactURICredentials(strings.Join(strings.Fields(text), " ")))
+	if len(runes) > managementReasonMaxRunes {
+		return string(runes[:managementReasonMaxRunes]) + "..."
+	}
+	return string(runes)
+}
+
+var uriPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"]*`)
+
+// redactURICredentials removes the userinfo and the query string of every URI
+// in the text. RabbitMQ accepts passwords in both places.
+func redactURICredentials(text string) string {
+	return uriPattern.ReplaceAllStringFunc(text, func(uri string) string {
+		scheme, rest, _ := strings.Cut(uri, "://")
+		location, query, _ := strings.Cut(rest, "?")
+		if strings.Contains(query, "@") {
+			// An unescaped '?' or '@' in a password: the parts cannot be told apart.
+			return scheme + "://***"
+		}
+		return scheme + "://" + location[strings.LastIndex(location, "@")+1:]
+	})
 }
 
 func managementGet(connection jsonObject, path string) (any, error) {
@@ -65,13 +150,17 @@ func managementSend(connection jsonObject, method, path string, body jsonObject)
 }
 
 func managementRequest(connection jsonObject, method, path string, body jsonObject) (any, error) {
+	return managementRequestWithHeaders(connection, method, path, body, nil)
+}
+
+func managementRequestWithHeaders(connection jsonObject, method, path string, body jsonObject, headers map[string]string) (any, error) {
 	baseURLs, err := managementBaseURLs(connection)
 	if err != nil {
 		return nil, err
 	}
 	var lastConnectionError error
 	for _, baseURL := range baseURLs {
-		result, requestError := managementRequestOnce(baseURL, connection, method, path, body)
+		result, requestError := managementRequestOnce(baseURL, connection, method, path, body, headers)
 		if requestError == nil {
 			return result, nil
 		}
@@ -92,7 +181,7 @@ func managementRequest(connection jsonObject, method, path string, body jsonObje
 	return nil, errors.New("No management API endpoint candidates")
 }
 
-func managementRequestOnce(baseURL string, connection jsonObject, method, path string, body jsonObject) (any, error) {
+func managementRequestOnce(baseURL string, connection jsonObject, method, path string, body jsonObject, headers map[string]string) (any, error) {
 	var requestBody io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -114,6 +203,9 @@ func managementRequestOnce(baseURL string, connection jsonObject, method, path s
 	request.Header.Set("Authorization", basicAuthHeader(username, password))
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
 	}
 	connectOverride, err := endpointOverride(connection, "management_connect_override")
 	if err != nil {
@@ -144,7 +236,12 @@ func managementRequestOnce(baseURL string, connection jsonObject, method, path s
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, &managementStatusError{status: response.StatusCode, method: method, path: path}
+		return nil, &managementStatusError{
+			status: response.StatusCode,
+			method: method,
+			path:   path,
+			body:   managementErrorBody(response.Body),
+		}
 	}
 	if response.StatusCode == http.StatusNoContent {
 		return nil, nil
@@ -483,7 +580,7 @@ func basicAuthHeader(username, password string) string {
 func managementErrorMessage(status int, method, path string) string {
 	base := fmt.Sprintf("RabbitMQ management API returned HTTP %d for %s %s.", status, method, path)
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return base + " Hint: check the username/password and that the user has a management permission tag (management, policymaker, monitoring, or administrator)."
+		return base + managementPermissionHint
 	}
 	return base + " The rabbitmq_management plugin must be enabled for this operation."
 }

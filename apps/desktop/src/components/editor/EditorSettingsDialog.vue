@@ -374,6 +374,7 @@ import { beginMcpStatusRequest, createMcpStatusRefresh, mcpUpdateAvailability, v
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
 import { mergeMcpToolsetSelection, setMcpToolsetEnabled, setMcpToolsEnabled, setMcpCategoryEnabled, type McpCapabilityCategoryId } from "@/lib/mcp/mcpToolCatalog";
+import { isRabbitMqConnection } from "@/lib/mcp/mcpProductScopes";
 import { initialMcpCapabilityBrowserState, type McpCapabilityNavigator } from "@/lib/mcp/mcpCapabilitySearch";
 import type { McpAccessPolicy, McpToolCatalog, McpToolCatalogToolset, PluginMcpView } from "@/types/mcpCatalog";
 import { pluginMcpContribution } from "@/lib/plugins/pluginMcpMark";
@@ -5481,7 +5482,7 @@ watch(mcpManagementTab, (tab) => {
   if (mcpPluginViews.value === null) void loadMcpPluginViews();
 });
 
-const mcpCoverageConnections = computed(() => mcpSelectableConnections.value.map((connection) => ({ id: connection.id, name: connection.name, dbType: connection.db_type })));
+const mcpCoverageConnections = computed(() => mcpSelectableConnections.value.map((connection) => ({ id: connection.id, name: connection.name, dbType: connection.db_type, isRabbitMq: isRabbitMqConnection(connection) })));
 
 // Entries beyond the static options: discovered plugin tool names and the
 // `dbx_<prefix>__*` / `dbx_*__*` wildcards the backend matcher expands. They

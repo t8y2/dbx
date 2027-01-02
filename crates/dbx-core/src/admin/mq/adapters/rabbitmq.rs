@@ -63,7 +63,82 @@ const RABBITMQ_CAPABILITIES: MqCapabilities = MqCapabilities {
 pub struct RabbitMqAdmin {
     client: Arc<Mutex<AgentDriverClient>>,
     config: MqAdminConfig,
+    /// Capabilities the agent reported in its handshake.
+    agent_capabilities: Vec<String>,
 }
+
+/// Capability of agents that write every AMQP argument type. Older agents
+/// truncate floating-point values and drop nulls, arrays and tables without an
+/// error.
+const TYPED_ARGUMENTS_CAPABILITY: &str = "mq_typed_arguments";
+
+/// Longest name, routing key or argument key AMQP can carry (a short string).
+const MAX_AMQP_NAME_BYTES: usize = 255;
+
+/// Checks that every queue or binding argument has an exact AMQP counterpart:
+/// null (void), strings, booleans, signed 64-bit integers, doubles, arrays and
+/// nested tables. Returns whether they need an agent with typed arguments.
+pub fn validate_amqp_arguments<'a>(
+    arguments: impl IntoIterator<Item = (&'a String, &'a serde_json::Value)>,
+) -> Result<bool, String> {
+    let mut typed = false;
+    for (key, value) in arguments {
+        if key.len() > MAX_AMQP_NAME_BYTES {
+            return Err(format!("argument key '{key}' is longer than {MAX_AMQP_NAME_BYTES} bytes"));
+        }
+        typed |= validate_amqp_value(value).map_err(|error| format!("argument '{key}': {error}"))?;
+    }
+    Ok(typed)
+}
+
+/// [`validate_amqp_arguments`] for a binding. The broker compares nested tables
+/// in the order they were sent, which AMQP clients do not keep stable, so a
+/// binding with several keys in one could be duplicated but not removed.
+pub fn validate_binding_arguments<'a>(
+    arguments: impl IntoIterator<Item = (&'a String, &'a serde_json::Value)>,
+) -> Result<bool, String> {
+    fn unordered(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Array(items) => items.iter().any(unordered),
+            serde_json::Value::Object(table) => table.len() > 1 || table.values().any(unordered),
+            _ => false,
+        }
+    }
+    let arguments: Vec<_> = arguments.into_iter().collect();
+    if let Some((key, _)) = arguments.iter().find(|(_, value)| unordered(value)) {
+        return Err(format!("argument '{key}': a table inside binding arguments can have only one key"));
+    }
+    validate_amqp_arguments(arguments)
+}
+
+fn validate_amqp_value(value: &serde_json::Value) -> Result<bool, String> {
+    use serde_json::Value;
+    match value {
+        Value::Null => Ok(true),
+        Value::Bool(_) | Value::String(_) => Ok(false),
+        Value::Number(number) if number.as_i64().is_some() => Ok(false),
+        Value::Number(number) => {
+            if !number.to_string().contains(['.', 'e', 'E']) {
+                return Err(format!("{number} does not fit a signed 64-bit integer"));
+            }
+            match number.as_f64() {
+                Some(double) if double.is_finite() => Ok(true),
+                _ => Err(format!("{number} does not fit a double")),
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                validate_amqp_value(item).map_err(|error| format!("item {index}: {error}"))?;
+            }
+            Ok(true)
+        }
+        Value::Object(table) => validate_amqp_arguments(table).map(|_| true),
+    }
+}
+
+/// Capability of agents with health checks, quorum status, shovels, federation
+/// links, message moves and a reason for closed connections.
+const DIAGNOSTICS_CAPABILITY: &str = "mq_rabbitmq_diagnostics";
 
 impl RabbitMqAdmin {
     async fn spawn(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
@@ -75,7 +150,39 @@ impl RabbitMqAdmin {
         if cfg.management_auth.is_some() {
             require_management_auth_support(&handshake)?;
         }
-        Ok(Self { client: Arc::new(Mutex::new(client)), config: cfg })
+        let agent_capabilities = serde_json::from_value(handshake["capabilities"].clone()).unwrap_or_default();
+        Ok(Self { client: Arc::new(Mutex::new(client)), config: cfg, agent_capabilities })
+    }
+
+    /// Refuses `typed` arguments when the installed agent would change them.
+    fn check_agent_arguments(&self, typed: bool) -> Result<(), String> {
+        if typed && !self.agent_capabilities.iter().any(|capability| capability == TYPED_ARGUMENTS_CAPABILITY) {
+            return Err("The installed RabbitMQ driver cannot write null, floating-point, array or table arguments. \
+                 Update it in DBX Driver Manager. Nothing was changed."
+                .to_string());
+        }
+        Ok(())
+    }
+
+    /// Users keep the agent they installed, so newer calls need a clear error.
+    fn require_diagnostics(&self) -> Result<(), String> {
+        if self.agent_capabilities.iter().any(|capability| capability == DIAGNOSTICS_CAPABILITY) {
+            return Ok(());
+        }
+        Err("Update the RabbitMQ driver in DBX Driver Manager to use this tool.".to_string())
+    }
+
+    /// Call a listing method and take its rows from `key`.
+    async fn diagnostic_rows(
+        &self,
+        method: &str,
+        ns: &NamespaceRef,
+        key: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        self.require_diagnostics()?;
+        let params = with_virtual_host(serde_json::json!({}), &ns.namespace);
+        let mut result: serde_json::Value = self.call(method, params).await?;
+        serde_json::from_value(result[key].take()).map_err(|err| format!("Invalid {key} listing from agent: {err}"))
     }
 
     pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
@@ -252,6 +359,25 @@ impl MessageQueueAdmin for RabbitMqAdmin {
         self.call_ok("mq_create_topic", params).await
     }
 
+    async fn create_queue(
+        &self,
+        topic: &TopicRef,
+        durable: bool,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        require_specific_vhost(&topic.namespace)?;
+        self.check_agent_arguments(validate_amqp_arguments(&arguments)?)?;
+        let params = with_virtual_host(
+            serde_json::json!({
+                "name": queue_name(topic),
+                "durable": durable,
+                "configs": arguments,
+            }),
+            &topic.namespace,
+        );
+        self.call_ok("mq_create_topic", params).await
+    }
+
     async fn delete_topic(&self, topic: &TopicRef, _force: bool) -> Result<(), String> {
         require_specific_vhost(&topic.namespace)?;
         let params = with_virtual_host(serde_json::json!({ "name": queue_name(topic) }), &topic.namespace);
@@ -377,11 +503,13 @@ impl MessageQueueAdmin for RabbitMqAdmin {
 
     async fn bind_queue(&self, ns: &NamespaceRef, binding: &MqBindingInfo) -> Result<(), String> {
         let params = binding_params(binding, &ns.namespace)?;
+        self.check_agent_arguments(validate_binding_arguments(binding.arguments.iter().flatten())?)?;
         self.call_ok("mq_bind", params).await
     }
 
     async fn unbind_queue(&self, ns: &NamespaceRef, binding: &MqBindingInfo) -> Result<(), String> {
         let params = binding_params(binding, &ns.namespace)?;
+        self.check_agent_arguments(validate_binding_arguments(binding.arguments.iter().flatten())?)?;
         self.call_ok("mq_unbind", params).await
     }
 
@@ -423,9 +551,15 @@ impl MessageQueueAdmin for RabbitMqAdmin {
             .collect()
     }
 
-    async fn close_client_connection(&self, ns: &NamespaceRef, name: &str) -> Result<(), String> {
+    async fn close_client_connection(&self, ns: &NamespaceRef, name: &str, reason: Option<&str>) -> Result<(), String> {
         require_specific_vhost(&ns.namespace)?;
-        self.call_ok("mq_close_connection", serde_json::json!({ "name": name })).await
+        let mut params = serde_json::json!({ "name": name });
+        if let Some(reason) = reason {
+            // An older agent would drop the reason without saying so.
+            self.require_diagnostics()?;
+            params["reason"] = serde_json::json!(reason);
+        }
+        self.call_ok("mq_close_connection", params).await
     }
 
     // ---- Users & virtual-host permissions ----
@@ -719,6 +853,40 @@ impl MessageQueueAdmin for RabbitMqAdmin {
             .collect()
     }
 
+    // ---- Diagnostics ----
+
+    async fn health_check(&self, check: &str, port: Option<u16>) -> Result<serde_json::Value, String> {
+        self.require_diagnostics()?;
+        self.call("mq_health_check", serde_json::json!({ "check": check, "port": port })).await
+    }
+
+    async fn get_quorum_status(&self, topic: &TopicRef) -> Result<serde_json::Value, String> {
+        self.require_diagnostics()?;
+        require_specific_vhost(&topic.namespace)?;
+        let params = with_virtual_host(serde_json::json!({ "name": queue_name(topic) }), &topic.namespace);
+        self.call("mq_get_quorum_status", params).await
+    }
+
+    async fn list_shovels(&self, ns: &NamespaceRef) -> Result<Vec<serde_json::Value>, String> {
+        self.diagnostic_rows("mq_list_shovels", ns, "shovels").await
+    }
+
+    async fn list_federation_links(&self, ns: &NamespaceRef) -> Result<Vec<serde_json::Value>, String> {
+        self.diagnostic_rows("mq_list_federation_links", ns, "links").await
+    }
+
+    async fn move_messages(
+        &self,
+        ns: &NamespaceRef,
+        source: &str,
+        destination: &str,
+    ) -> Result<serde_json::Value, String> {
+        self.require_diagnostics()?;
+        require_specific_vhost(&ns.namespace)?;
+        let params = serde_json::json!({ "source": source, "destination": destination });
+        self.call("mq_move_messages", with_virtual_host(params, &ns.namespace)).await
+    }
+
     // ---- Raw request (not supported for RabbitMQ) ----
 
     async fn raw_request(&self, _req: MqRawRequest) -> Result<MqRawResponse, String> {
@@ -819,7 +987,8 @@ fn agent_page_metadata(result: &serde_json::Value, request: &MqListPageRequest) 
     Some(AgentPageMetadata { page, page_size, total_count, has_more })
 }
 
-fn paginate_topic_infos(mut topics: Vec<TopicInfo>, request: &MqListPageRequest) -> MqListPage<TopicInfo> {
+/// Filter, sort and page a complete queue listing locally.
+pub fn paginate_topic_infos(mut topics: Vec<TopicInfo>, request: &MqListPageRequest) -> MqListPage<TopicInfo> {
     let search = request.search.as_deref().map(str::trim).unwrap_or_default().to_lowercase();
     if !search.is_empty() {
         topics.retain(|topic| {
@@ -889,11 +1058,12 @@ const ALL_VHOSTS_NAMESPACE: &str = "*";
 /// Resolve the virtual host for a namespace. The synthetic flat contexts
 /// (`_flat_mq` / `_rabbitmq`), the all-vhosts marker (`*`), and an empty
 /// namespace mean "no explicit vhost" — the agent then falls back to the
-/// connection's configured virtual host.
+/// connection's configured virtual host. A real name is returned unchanged,
+/// because whitespace is part of it.
 fn namespace_virtual_host(namespace: &str) -> Option<&str> {
     match namespace.trim() {
         "" | ALL_VHOSTS_NAMESPACE | "_flat_mq" | "_rabbitmq" => None,
-        other => Some(other),
+        _ => Some(namespace),
     }
 }
 
@@ -1609,6 +1779,218 @@ for line in sys.stdin:
             assert_eq!(actual["exchange"], "events");
             assert_eq!(actual["routingKey"], "orders.created");
             assert_eq!(actual["virtual_host"], "orders-vhost");
+        }
+    }
+
+    /// A fake agent that records every call after the handshake.
+    async fn recording_admin(capabilities: &str) -> (tempfile::TempDir, std::path::PathBuf, RabbitMqAdmin) {
+        let directory = tempfile::tempdir().expect("create fake RabbitMQ agent directory");
+        let script = directory.path().join("agent.py");
+        let calls = directory.path().join("calls.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    result = {"ok": True, "capabilities": sys.argv[2].split(",")}
+    if request["method"] not in ("handshake", "connect"):
+        with open(sys.argv[1], "a") as calls:
+            # The raw line, so that number formatting stays visible.
+            calls.write(line)
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write fake RabbitMQ agent");
+        std::fs::write(&calls, "").unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python).with_args([
+            script.to_string_lossy().to_string(),
+            calls.to_string_lossy().to_string(),
+            capabilities.to_string(),
+        ]);
+        let config = rabbitmq_config(serde_json::json!({ "addresses": "broker:5672" }), MqAuth::None, false);
+        let admin = RabbitMqAdmin::new(config, launch).await.expect("connect fake RabbitMQ agent");
+        (directory, calls, admin)
+    }
+
+    #[tokio::test]
+    async fn arguments_reach_the_agent_unchanged_or_nothing_is_sent() {
+        let ns = NamespaceRef { tenant: "_rabbitmq".into(), namespace: " qa ".into() };
+        let topic = TopicRef {
+            tenant: "_rabbitmq".into(),
+            namespace: " qa ".into(),
+            topic: " orders ".into(),
+            ..Default::default()
+        };
+        let parse = |text: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).unwrap();
+        let binding = |arguments: &str| MqBindingInfo {
+            source: " e".into(),
+            destination: "q ".into(),
+            destination_type: "queue".into(),
+            arguments: Some(serde_json::from_str(arguments).unwrap()),
+            ..Default::default()
+        };
+        let simple = r#"{"s":"1","b":true,"i":9007199254740993}"#;
+        let typed = r#"{"f":1.5,"one":1.0,"a":[1,[0.25]],"t":{"n":{"x":false}},"v":null}"#;
+        for (capabilities, accepts_typed) in [("mq_connect", false), ("mq_connect,mq_typed_arguments", true)] {
+            let (_directory, calls, admin) = recording_admin(capabilities).await;
+            let recorded = || std::fs::read_to_string(&calls).unwrap();
+            admin.create_queue(&topic, true, parse(simple)).await.unwrap();
+            admin.bind_queue(&ns, &binding(r#"{"i":5}"#)).await.unwrap();
+            let sent = recorded();
+            assert!(sent.contains("9007199254740993") && sent.contains(r#"" orders ""#), "{sent}");
+            assert_eq!(sent.matches(r#""virtual_host":" qa ""#).count(), 2, "{sent}");
+
+            let results = [
+                admin.create_queue(&topic, true, parse(typed)).await,
+                admin.bind_queue(&ns, &binding(typed)).await,
+                admin.unbind_queue(&ns, &binding(typed)).await,
+            ];
+            if accepts_typed {
+                assert!(results.iter().all(Result::is_ok), "{results:?}");
+                let sent = recorded();
+                assert!(sent.contains(r#""one":1.0"#) && sent.contains(r#""a":[1,[0.25]]"#), "{sent}");
+                assert!(sent.contains(r#""v":null"#), "{sent}");
+            } else {
+                assert!(results.iter().all(|result| result.as_ref().is_err_and(|error| error.contains("Update"))));
+                assert_eq!(recorded(), sent, "an older agent must not be asked to write them");
+            }
+
+            let before = recorded();
+            for bad in ["9223372036854775808", "1e400", "[1,1e400]", r#"{"a":{"b":1e400}}"#] {
+                let bad = format!(r#"{{"ok":1,"bad":{bad}}}"#);
+                let error = admin.create_queue(&topic, true, parse(&bad)).await.unwrap_err();
+                assert!(error.contains("argument 'bad'"), "{error}");
+                assert!(admin.bind_queue(&ns, &binding(&bad)).await.is_err());
+                assert!(admin.unbind_queue(&ns, &binding(&bad)).await.is_err());
+            }
+            let unordered = r#"{"t":[{"a":1,"b":2}]}"#;
+            assert!(admin.bind_queue(&ns, &binding(unordered)).await.unwrap_err().contains("only one key"));
+            let long_key = format!(r#"{{"{}":1}}"#, "k".repeat(256));
+            assert!(admin.create_queue(&topic, true, parse(&long_key)).await.is_err());
+            assert_eq!(recorded(), before, "a rejected argument must not reach the agent");
+        }
+    }
+
+    #[tokio::test]
+    async fn create_queue_forwards_arguments_with_their_json_types() {
+        let directory = tempfile::tempdir().expect("create fake RabbitMQ agent directory");
+        let script = directory.path().join("agent.py");
+        let calls = directory.path().join("calls.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "mq_create_topic":
+        with open(sys.argv[1], "a") as calls:
+            calls.write(json.dumps(request["params"]) + "\n")
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}), flush=True)
+"#,
+        )
+        .expect("write fake RabbitMQ agent");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), calls.to_string_lossy().to_string()]);
+        let config = rabbitmq_config(serde_json::json!({ "addresses": "broker:5672" }), MqAuth::None, false);
+        let admin = RabbitMqAdmin::new(config, launch).await.expect("connect fake RabbitMQ agent");
+        let arguments = serde_json::json!({
+            "x-queue-type": "quorum", "x-message-ttl": 60000, "x-single-active-consumer": true
+        });
+        let mut topic = TopicRef {
+            tenant: "_rabbitmq".into(),
+            namespace: "orders-vhost".into(),
+            topic: "orders".into(),
+            ..Default::default()
+        };
+        admin.create_queue(&topic, false, arguments.as_object().unwrap().clone()).await.expect("create queue");
+        let recorded = std::fs::read_to_string(&calls).expect("read agent calls");
+        let actual: serde_json::Value = serde_json::from_str(recorded.trim()).unwrap();
+        assert_eq!(
+            actual,
+            serde_json::json!({
+                "name": "orders", "durable": false, "configs": arguments, "virtual_host": "orders-vhost"
+            })
+        );
+        topic.namespace = "*".into();
+        assert!(admin.create_queue(&topic, true, Default::default()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn diagnostics_need_an_agent_that_reports_them() {
+        let directory = tempfile::tempdir().expect("create fake RabbitMQ agent directory");
+        let script = directory.path().join("agent.py");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "handshake":
+        result = {"capabilities": sys.argv[2:]}
+    elif method == "connect":
+        result = {"ok": True}
+    else:
+        with open(sys.argv[1], "a") as calls:
+            calls.write(json.dumps([method, request["params"]]) + "\n")
+        result = {"ok": True, "shovels": [{"name": "s"}], "links": [{"id": "l"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write fake RabbitMQ agent");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let ns = NamespaceRef { tenant: "_rabbitmq".into(), namespace: "qa".into() };
+        let queue = TopicRef { namespace: "qa".into(), topic: "q".into(), ..Default::default() };
+        for capability in ["mq_connect", DIAGNOSTICS_CAPABILITY] {
+            let calls = directory.path().join(capability);
+            let launch = AgentLaunchSpec::new(python).with_args([
+                script.to_string_lossy().to_string(),
+                calls.to_string_lossy().to_string(),
+                capability.to_string(),
+            ]);
+            let config = rabbitmq_config(serde_json::json!({ "addresses": "broker:5672" }), MqAuth::None, false);
+            let admin = RabbitMqAdmin::new(config, launch).await.expect("connect fake RabbitMQ agent");
+            admin.close_client_connection(&ns, "c", None).await.expect("closing without a reason always works");
+            let results = [
+                admin.close_client_connection(&ns, "c", Some("why")).await,
+                admin.health_check("port_listener", Some(5672)).await.map(drop),
+                admin.get_quorum_status(&queue).await.map(drop),
+                admin.list_shovels(&ns).await.map(|rows| assert_eq!(rows, [serde_json::json!({"name": "s"})])),
+                admin.list_federation_links(&ns).await.map(|rows| assert_eq!(rows, [serde_json::json!({"id": "l"})])),
+                admin.move_messages(&ns, "a", "b").await.map(drop),
+            ];
+            let recorded = std::fs::read_to_string(&calls).expect("read agent calls");
+            let recorded =
+                recorded.lines().map(|line| serde_json::from_str(line).unwrap()).collect::<Vec<serde_json::Value>>();
+            let mut expected = vec![serde_json::json!(["mq_close_connection", {"name": "c"}])];
+            if capability == DIAGNOSTICS_CAPABILITY {
+                assert!(results.iter().all(Result::is_ok), "{results:?}");
+                expected.extend([
+                    serde_json::json!(["mq_close_connection", {"name": "c", "reason": "why"}]),
+                    serde_json::json!(["mq_health_check", {"check": "port_listener", "port": 5672}]),
+                    serde_json::json!(["mq_get_quorum_status", {"name": "q", "virtual_host": "qa"}]),
+                    serde_json::json!(["mq_list_shovels", {"virtual_host": "qa"}]),
+                    serde_json::json!(["mq_list_federation_links", {"virtual_host": "qa"}]),
+                    serde_json::json!(["mq_move_messages", {"source": "a", "destination": "b", "virtual_host": "qa"}]),
+                ]);
+            } else {
+                for result in results {
+                    assert_eq!(
+                        result.unwrap_err(),
+                        "Update the RabbitMQ driver in DBX Driver Manager to use this tool."
+                    );
+                }
+            }
+            assert_eq!(recorded, expected, "{capability}");
         }
     }
 

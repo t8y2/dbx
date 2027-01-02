@@ -277,6 +277,63 @@ func durationMilliseconds(object jsonObject, key string, fallback time.Duration)
 	return time.Duration(*value) * time.Millisecond
 }
 
+// amqpTable converts queue or binding arguments without changing any of them.
+// It fails on a value AMQP cannot carry instead of truncating or omitting it.
+func amqpTable(values map[string]any) (amqp.Table, error) {
+	table := amqp.Table{}
+	for key, value := range values {
+		if len(key) > 255 {
+			return nil, fmt.Errorf("argument key '%s' is longer than 255 bytes", key)
+		}
+		converted, err := amqpValue(value)
+		if err != nil {
+			return nil, fmt.Errorf("argument '%s': %w", key, err)
+		}
+		table[key] = converted
+	}
+	return table, nil
+}
+
+func amqpValue(value any) (any, error) {
+	switch typed := value.(type) {
+	case nil: // AMQP void, which a headers binding uses to match any value
+		return nil, nil
+	case bool, string, float64, int64:
+		return typed, nil
+	case int:
+		// The client library writes a plain int as 32 bits.
+		return int64(typed), nil
+	case json.Number:
+		if integer, err := typed.Int64(); err == nil {
+			return integer, nil
+		}
+		if !strings.ContainsAny(typed.String(), ".eE") {
+			return nil, fmt.Errorf("%s does not fit a signed 64-bit integer", typed)
+		}
+		decimal, err := typed.Float64()
+		if err != nil {
+			return nil, fmt.Errorf("%s does not fit a double", typed)
+		}
+		return decimal, nil
+	case []any:
+		items := make([]any, len(typed))
+		for index, item := range typed {
+			converted, err := amqpValue(item)
+			if err != nil {
+				return nil, fmt.Errorf("item %d: %w", index, err)
+			}
+			items[index] = converted
+		}
+		return items, nil
+	case map[string]any:
+		return amqpTable(typed)
+	case jsonObject:
+		return amqpTable(typed)
+	default:
+		return nil, fmt.Errorf("%T is not supported", value)
+	}
+}
+
 func argumentValue(value any) any {
 	switch typed := value.(type) {
 	case nil:

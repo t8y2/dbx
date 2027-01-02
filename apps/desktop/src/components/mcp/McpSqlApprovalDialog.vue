@@ -111,6 +111,9 @@ function stopTicker() {
   }
 }
 
+const sqlPending = computed(() => pending.value.filter((item): item is Extract<Approval, { type: "sql" }> => item.type === "sql"));
+const sqlBatchMode = computed(() => current.value?.type === "sql" && sqlPending.value.length > 1);
+
 const remainingSeconds = computed(() => {
   if (!current.value) return 0;
   return Math.max(0, Math.ceil(((current.value.deadline ?? 0) - now.value) / 1000));
@@ -149,6 +152,39 @@ async function decide(decision: "once" | "hour" | "day" | "deny") {
   }
 }
 
+function settle(approvals: readonly Approval[], decision: "once" | "deny") {
+  if (approvals.length === 0) return;
+  // Drop only these ids. A request that arrives while the calls are in flight
+  // stays queued and is not answered by this click.
+  const ids = new Set(approvals.map((item) => item.id));
+  pending.value = pending.value.filter((item) => !ids.has(item.id));
+  if (pending.value.length === 0) stopTicker();
+  for (const approval of approvals) {
+    void invoke("respond_mcp_sql_approval", { id: approval.id, decision }).catch((error) => {
+      console.error("[DBX] MCP approval expired:", error);
+    });
+  }
+}
+
+function decideSqlItem(approval: Extract<Approval, { type: "sql" }>, decision: "once" | "deny") {
+  settle([approval], decision);
+}
+
+function decideSqlBatch(decision: "once" | "deny") {
+  settle(sqlPending.value.slice(), decision);
+}
+
+function dismiss() {
+  // The batch lists every waiting SQL row and hides any tool approval queued
+  // behind them. Esc and the close button deny that whole queue and approve
+  // nothing, so closing cannot leave a prompt the operator had not been shown.
+  if (sqlBatchMode.value) {
+    settle(pending.value.slice(), "deny");
+    return;
+  }
+  void decide("deny");
+}
+
 function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
   if (approval.kind === "redis_command") return t("settings.mcpToolApprovalRedisTitle");
   if (approval.kind === "plugin_tool") return t("settings.mcpToolApprovalPluginTitle", { plugin: approval.plugin ?? approval.tool });
@@ -157,7 +193,7 @@ function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
 </script>
 
 <template>
-  <Dialog :open="!!current" @update:open="(open) => !open && decide('deny')">
+  <Dialog :open="!!current" @update:open="(open) => !open && dismiss()">
     <!--
       A stray click must never decide a security approval: outside clicks and
       focus moves keep the dialog open, and only the explicit buttons (or Esc /
@@ -172,7 +208,20 @@ function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
           <DialogTitle>{{ current?.type === "tool" ? toolTitle(current) : t("settings.mcpSqlApprovalTitle") }}</DialogTitle>
         </div>
       </DialogHeader>
-      <div v-if="current?.type === 'sql'" class="min-w-0 space-y-3">
+      <div v-if="sqlBatchMode" class="min-w-0 space-y-3" data-mcp-sql-batch>
+        <p class="text-sm">{{ t("settings.mcpSqlApprovalBatchCount", { count: sqlPending.length }) }}</p>
+        <ul class="max-h-72 space-y-2 overflow-auto">
+          <li v-for="item in sqlPending" :key="item.id" class="rounded border p-2" data-mcp-sql-batch-item>
+            <p class="text-xs text-muted-foreground">{{ t("settings.mcpSqlApprovalScope", { connection: item.connection_name, database: item.database }) }}</p>
+            <pre class="mt-1 max-h-32 overflow-auto rounded bg-muted/40 p-2 text-xs whitespace-pre-wrap break-all">{{ item.sql }}</pre>
+            <div class="mt-2 flex gap-2">
+              <Button size="sm" variant="outline" data-mcp-sql-batch-deny @click="decideSqlItem(item, 'deny')">{{ t("settings.mcpSqlApprovalDeny") }}</Button>
+              <Button size="sm" variant="outline" data-mcp-sql-batch-allow @click="decideSqlItem(item, 'once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
+            </div>
+          </li>
+        </ul>
+      </div>
+      <div v-else-if="current?.type === 'sql'" class="min-w-0 space-y-3">
         <p class="text-sm">{{ t("settings.mcpSqlApprovalScope", { connection: current.connection_name, database: current.database }) }}</p>
         <pre class="max-h-64 overflow-auto rounded border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all">{{ current.sql }}</pre>
       </div>
@@ -207,13 +256,19 @@ function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button variant="outline" @click="decide('deny')">{{ t("settings.mcpSqlApprovalDeny") }}</Button>
-          <template v-if="current?.type === 'sql' && current.allow_timed !== false">
-            <Button variant="outline" @click="decide('once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
-            <Button variant="outline" @click="decide('hour')">{{ t("settings.mcpSqlApprovalHour") }}</Button>
-            <Button variant="destructive" @click="decide('day')">{{ t("settings.mcpSqlApprovalDay") }}</Button>
+          <template v-if="sqlBatchMode">
+            <Button variant="outline" data-mcp-sql-batch-deny-all @click="decideSqlBatch('deny')">{{ t("settings.mcpSqlApprovalDenyAll") }}</Button>
+            <Button variant="outline" data-mcp-sql-batch-allow-all @click="decideSqlBatch('once')">{{ t("settings.mcpSqlApprovalAllowAll") }}</Button>
           </template>
-          <Button v-else variant="destructive" data-mcp-approval-allow-once @click="decide('once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
+          <template v-else>
+            <Button variant="outline" @click="decide('deny')">{{ t("settings.mcpSqlApprovalDeny") }}</Button>
+            <template v-if="current?.type === 'sql' && current.allow_timed !== false">
+              <Button variant="outline" @click="decide('once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
+              <Button variant="outline" @click="decide('hour')">{{ t("settings.mcpSqlApprovalHour") }}</Button>
+              <Button variant="destructive" @click="decide('day')">{{ t("settings.mcpSqlApprovalDay") }}</Button>
+            </template>
+            <Button v-else variant="destructive" data-mcp-approval-allow-once @click="decide('once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
+          </template>
         </div>
       </DialogFooter>
     </DialogContent>

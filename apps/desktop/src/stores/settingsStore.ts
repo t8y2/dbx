@@ -1202,6 +1202,7 @@ export interface EditorSettings {
   sqlSemanticDiagnosticsEnabled: boolean;
   confirmDangerousSqlExecution: boolean;
   blockDdlExecution: boolean;
+  saveDraftBeforeRun: boolean;
   confirmUnsavedSqlClose: boolean;
   appCloseUnsavedTabsMode: AppCloseUnsavedTabsMode;
   savedSqlOpenTargetMode: SavedSqlOpenTargetMode;
@@ -1719,6 +1720,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sqlSemanticDiagnosticsEnabled: sqlDiagnosticsPolicy("auto").active,
   confirmDangerousSqlExecution: true,
   blockDdlExecution: false,
+  saveDraftBeforeRun: false,
   confirmUnsavedSqlClose: true,
   appCloseUnsavedTabsMode: "keep-drafts",
   savedSqlOpenTargetMode: "saved",
@@ -2606,6 +2608,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     sqlSemanticDiagnosticsEnabled: sqlDiagnosticsPolicy(sqlSemanticDiagnosticsMode).active,
     confirmDangerousSqlExecution: settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution,
     blockDdlExecution: (settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution) && (typeof settings.blockDdlExecution === "boolean" ? settings.blockDdlExecution : DEFAULT_EDITOR_SETTINGS.blockDdlExecution),
+    saveDraftBeforeRun: settings.saveDraftBeforeRun === true,
     confirmUnsavedSqlClose: settings.confirmUnsavedSqlClose ?? DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose,
     appCloseUnsavedTabsMode: normalizeAppCloseUnsavedTabsMode(settings.appCloseUnsavedTabsMode),
     savedSqlOpenTargetMode: settings.savedSqlOpenTargetMode === "current" ? "current" : DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode,
@@ -3713,6 +3716,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.blockDdlExecution !== undefined) {
       editorSettings.value.blockDdlExecution = editorSettings.value.confirmDangerousSqlExecution && partial.blockDdlExecution === true;
     }
+    if (partial.saveDraftBeforeRun !== undefined) editorSettings.value.saveDraftBeforeRun = partial.saveDraftBeforeRun === true;
     if (partial.confirmUnsavedSqlClose !== undefined) editorSettings.value.confirmUnsavedSqlClose = partial.confirmUnsavedSqlClose;
     if (partial.appCloseUnsavedTabsMode !== undefined) editorSettings.value.appCloseUnsavedTabsMode = normalizeAppCloseUnsavedTabsMode(partial.appCloseUnsavedTabsMode);
     if (partial.savedSqlOpenTargetMode !== undefined) editorSettings.value.savedSqlOpenTargetMode = partial.savedSqlOpenTargetMode === "current" ? "current" : "saved";

@@ -14,7 +14,7 @@ import { firstCompilerErrorPosition } from "@/lib/query/routineCompilation";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
 import { resultRunItems } from "@/lib/tabs/tabPresentation";
-import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
+import { MAX_PERSISTED_TAB_SQL_CHARS, restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
 import * as cache from "@/lib/tabs/tabResultCache";
 import { useSettingsStore } from "../settingsStore";
@@ -22,6 +22,7 @@ import { useSettingsStore } from "../settingsStore";
 vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({
   ...(await load<typeof import("@/lib/backend/api")>()),
+  saveOpenTabsState: vi.fn(),
   cancelQuery: vi.fn(),
   executeQuery: vi.fn(),
   getExplainInfo: vi.fn(),
@@ -80,6 +81,139 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  describe("editor draft before execution", () => {
+    beforeEach(() => {
+      vi.stubGlobal("window", { setTimeout, dispatchEvent: () => true });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    function setupDraft() {
+      const context = setupSql();
+      context.tab.sql = "SELECT :customer;\\nSELECT 2;";
+      vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+      return context;
+    }
+
+    it("leaves normal runs on the existing deferred save by default", async () => {
+      const { store, id } = setupDraft();
+      await store.executeCurrentSql("SELECT 71", { tabId: id });
+      expect(api.saveOpenTabsState).not.toHaveBeenCalled();
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+    });
+
+    it("waits for the original script, not the selected statement or substituted values", async () => {
+      const { store, id, tab } = setupDraft();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const disk = deferred<void>();
+      vi.mocked(api.saveOpenTabsState).mockReturnValueOnce(disk.promise);
+      const first = store.executeCurrentSql("SELECT 71", { tabId: id });
+      await vi.waitFor(() => expect(api.saveOpenTabsState).toHaveBeenCalledOnce());
+      const snapshot = vi.mocked(api.saveOpenTabsState).mock.calls[0]![0];
+      expect(snapshot.tabs.find((item) => item.id === id)?.sql).toBe(tab.sql);
+      expect(JSON.stringify(snapshot)).not.toContain("SELECT 71");
+      expect(await store.executeCurrentSql("SELECT 71", { tabId: id })).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      disk.resolve();
+      await first;
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toContain("SELECT 71");
+      expect(store.isTabDirty(tab)).toBe(true);
+    });
+
+    it.each([
+      ["commitTransaction", "COMMIT"],
+      ["rollbackTransaction", "ROLLBACK"],
+    ] as const)("keeps %s available for an open explicit transaction when saving fails", async (action, sql) => {
+      const { store, id, tab } = setupDraft();
+      tab.autoCommitOpenTransaction = true;
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      vi.mocked(api.saveOpenTabsState).mockRejectedValueOnce(new Error("disk full"));
+      await store[action](id);
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toBe(sql);
+      expect(store.isTabDirty(tab)).toBe(true);
+    });
+
+    it.each(["commitTransaction", "rollbackTransaction"] as const)("does not dispatch %s during draft persistence or active execution", async (action) => {
+      const { store, id, tab } = setupDraft();
+      tab.autoCommitOpenTransaction = true;
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const disk = deferred<void>();
+      const pendingQuery = deferred<ReturnType<typeof emptyResult>[]>();
+      vi.mocked(api.saveOpenTabsState).mockReturnValueOnce(disk.promise);
+      vi.mocked(api.executeMulti).mockReturnValueOnce(pendingQuery.promise);
+      const run = store.executeCurrentSql("SELECT 71", { tabId: id });
+      await vi.waitFor(() => expect(api.saveOpenTabsState).toHaveBeenCalledOnce());
+      await store[action](id);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      disk.resolve();
+      await vi.waitFor(() => expect(api.executeMulti).toHaveBeenCalledOnce());
+      await store[action](id);
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toContain("SELECT 71");
+      pendingQuery.resolve([emptyResult()]);
+      await run;
+    });
+
+    it("still requires persistence when the editor selection itself contains transaction SQL", async () => {
+      const { store, id, tab } = setupDraft();
+      tab.autoCommitOpenTransaction = true;
+      tab.sql = "SELECT 1; COMMIT;";
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      vi.mocked(api.saveOpenTabsState).mockRejectedValueOnce(new Error("disk full"));
+      expect(await store.executeCurrentSql("COMMIT", { tabId: id, manualSelection: true })).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
+    it("persists the full Web draft at the UTF-16 limit before executing its selection", async () => {
+      const { store, id, tab } = setupDraft();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const prefix = "SELECT 71; -- ";
+      tab.sql = prefix + "🌐".repeat((MAX_PERSISTED_TAB_SQL_CHARS - prefix.length) / 2);
+      expect(tab.sql.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+      await store.executeCurrentSql("SELECT 71", { tabId: id, manualSelection: true });
+      const saved = vi.mocked(api.saveOpenTabsState).mock.calls[0]?.[0].tabs.find((item) => item.id === id);
+      expect(saved?.sql === tab.sql).toBe(true);
+      expect(saved?.sqlTruncated).not.toBe(true);
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+    });
+
+    it("does not run when only the truncated preview could be saved", async () => {
+      const { store, id, tab } = setupDraft();
+      tab.sql = "x".repeat(MAX_PERSISTED_TAB_SQL_CHARS + 1);
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      expect(await store.executeCurrentSql("SELECT 71", { tabId: id })).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(useToast().message.value).toBe(i18n.global.t("settings.saveDraftBeforeRunWebLimit", { limit: MAX_PERSISTED_TAB_SQL_CHARS }));
+      expect(tab.isExecuting).toBe(false);
+      expect(api.saveOpenTabsState).not.toHaveBeenCalled();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = false;
+      await store.executeCurrentSql("SELECT 71", { tabId: id, manualSelection: true });
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(store.isTabDirty(tab)).toBe(true);
+    });
+
+    it.each(["cancel", "edit", "database", "error"])("does not dispatch stale SQL on %s", async (reason) => {
+      const { store, id, tab } = setupDraft();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const disk = deferred<void>();
+      vi.mocked(api.saveOpenTabsState).mockReturnValueOnce(disk.promise);
+      const run = store.executeCurrentSql("SELECT 71", { tabId: id });
+      await vi.waitFor(() => expect(api.saveOpenTabsState).toHaveBeenCalledOnce());
+      if (reason === "cancel") await store.cancelTabExecution(id);
+      if (reason === "edit") tab.sql = "SELECT 2";
+      if (reason === "database") store.updateDatabase(id, "other");
+      if (reason === "error") disk.reject(new Error("disk full"));
+      else disk.resolve();
+      expect(await run).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.cancelQuery).not.toHaveBeenCalled();
+      expect(tab.isExecuting).toBe(false);
+    });
+  });
+
   describe("Oracle batch row identity (#18280)", () => {
     const a = "SELECT * FROM TEMP_IDS_A T WHERE 1=1";
     const b = "SELECT * FROM TEMP_IDS_B T WHERE 1=1";

@@ -72,7 +72,7 @@ import {
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
+import { ACTIVE_TAB_STORAGE_KEY, MAX_PERSISTED_TAB_SQL_CHARS, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
@@ -1184,7 +1184,7 @@ let contentRevealSeq = 0;
 /** Monotonic id for data-grid column reveal requests; lets repeated clicks on the same column re-trigger grid scroll and highlight. */
 let gridRevealColumnSeq = 0;
 
-async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace: EditorWorkspacePersistState, closedDrafts: ClosedTabHistoryEntry[]): Promise<void> {
+async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace: EditorWorkspacePersistState, closedDrafts: ClosedTabHistoryEntry[], requiredDraftId?: string): Promise<void> {
   if (isDetachedWindow()) return;
   const draftById = new Map(closedDrafts.map((draft) => [draft.tab.id, draft]));
   for (const tab of tabs) draftById.delete(tab.id);
@@ -1212,6 +1212,8 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace:
       // Keep recovery files and their workspace snapshot in the same save order.
       // A later reopen must not be overwritten by an earlier close still spilling SQL.
       const paths = await writeRecoveryFiles(spills);
+      // 执行前必须能恢复全文，只有截断预览时不能将这次保存视为成功。
+      if (requiredDraftId && spills.some((item) => item.tabId === requiredDraftId) && !paths.has(requiredDraftId)) throw new Error("Draft recovery unavailable");
       for (const saved of savedTabs) {
         const path = paths.get(saved.id);
         if (path) saved.sqlRecoveryPath = path;
@@ -2566,9 +2568,9 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  async function saveWorkspaceTabs(): Promise<void> {
+  async function saveWorkspaceTabs(requiredDraftId?: string): Promise<void> {
     tabs.value.forEach(queueSqlDocumentBookmarks);
-    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value));
+    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value, requiredDraftId));
   }
 
   async function persistWorkspaceAndBookmarks(saveWorkspace: () => Promise<void>): Promise<void> {
@@ -6516,7 +6518,7 @@ export const useQueryStore = defineStore("query", () => {
   } = createManualTransactions({
     tabs,
     defaultAutoCommitForDbTypeWithSetting,
-    executeCurrentSql,
+    executeCurrentSql: (sql, options) => executeOnCurrentTab(sql, options, "transaction"),
     flushTransactionIndexRefresh,
     discardTransactionIndexRefresh,
   });
@@ -7169,7 +7171,7 @@ export const useQueryStore = defineStore("query", () => {
     timeoutSecsOverride?: number;
     continueOnError?: boolean;
   };
-  type EditorRead = { parallel?: boolean; output?: QueryTab; analyze?: (tabId: string, runId: string) => Promise<void> };
+  type EditorRead = { draft?: QueryTab; parallel?: boolean; output?: QueryTab; analyze?: (tabId: string, runId: string) => Promise<void> };
 
   // The generic statement and risk scanners can treat part of an identifier
   // as a dollar quote, or MySQL subtraction (1--1) as a comment. Keep these
@@ -7302,7 +7304,7 @@ export const useQueryStore = defineStore("query", () => {
     );
     let transferred = false;
     try {
-      const editorRead: EditorRead = { parallel: true };
+      const editorRead: EditorRead = { parallel: true, draft: tab };
       const produced = await executeTabSql(id, sql, { ...options, resultBaseSql: sql, openInNewResultTab: false, editorRead });
       if (!produced || !worker.result || !current() || worker.cancelRequestCount) return false;
       captureParallelResult(tab, worker, pending, editorRead.analyze);
@@ -7316,7 +7318,11 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  async function executeCurrentSql(sql: string, options?: EditorSqlOptions) {
+  function executeCurrentSql(sql: string, options?: EditorSqlOptions) {
+    return executeOnCurrentTab(sql, options, "editor");
+  }
+
+  async function executeOnCurrentTab(sql: string, options: EditorSqlOptions | undefined, origin: "editor" | "transaction") {
     // Execution targets the requesting tab; only fall back to the global
     // active tab when the caller did not (or could not) capture one.
     const executionTabId = options?.tabId ?? activeTabId.value;
@@ -7332,7 +7338,8 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultSortMode = undefined;
       tab.resultSortedSql = undefined;
     }
-    const editorRead: EditorRead = {};
+    // 工具栏结束显式事务时不依赖草稿存储，编辑器选中的同名 SQL 仍按设置保存。
+    const editorRead: EditorRead = { draft: origin === "editor" ? tab : undefined };
     const producedResult = await executeTabSql(executionTabId, sql, { resultBaseSql: sql, resultSortedSql: undefined, editorRead, ...options });
     if (editorRead.parallel) return producedResult && editorRead.output ? editorRead.output : false;
     if (producedResult !== false) {
@@ -8661,7 +8668,9 @@ export const useQueryStore = defineStore("query", () => {
       }
     }
     if (captureResultRun && tab.activeResultRunId && !tab.result) resultRunToRestore = tab.activeResultRunId;
-    if (resultRunToRestore) {
+    const draft = options?.editorRead?.draft;
+    const saveDraft = settingsStore.editorSettings.saveDraftBeforeRun && draft?.mode === "query" && !draft.objectSource && !draft.sourceLoad && !isDetachedWindow() && isTabDirty(draft);
+    if (resultRunToRestore || saveDraft) {
       // Reserve before disk I/O so another click cannot queue a second SQL.
       const preparationId = uuid();
       const preparation = beginExecution(tab, preparationId);
@@ -8674,9 +8683,27 @@ export const useQueryStore = defineStore("query", () => {
       });
       let prepared = false;
       try {
-        const restored = await action.select(resultRunToRestore);
-        if (!action.current()) return false;
-        if (reuseResultRun) captureResultRun = !restored;
+        if (saveDraft) {
+          // 持久化编辑器原文，执行参数已替换的 sql 可能只是一个选区。
+          const original = draft.sql;
+          if (!isTauriRuntime() && original.length > MAX_PERSISTED_TAB_SQL_CHARS) {
+            useToast().toast(i18n.global.t("settings.saveDraftBeforeRunWebLimit", { limit: MAX_PERSISTED_TAB_SQL_CHARS }), 10000);
+            return false;
+          }
+          const sameTarget = createExecutionTargetGuard(draft.id);
+          try {
+            await saveWorkspaceTabs(draft.id);
+          } catch {
+            if (action.current()) useToast().toast(i18n.global.t("settings.saveDraftBeforeRunFailed"), 8000);
+            return false;
+          }
+          if (!action.current() || !sameTarget() || draft.sql !== original) return false;
+        }
+        if (resultRunToRestore) {
+          const restored = await action.select(resultRunToRestore);
+          if (!action.current()) return false;
+          if (reuseResultRun) captureResultRun = !restored;
+        }
         prepared = true;
       } catch (error) {
         if (!action.current()) return false;

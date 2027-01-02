@@ -32,6 +32,7 @@ function makeSettings(overrides: Partial<EditorSettings> = {}): EditorSettings {
     confirmDangerousSqlExecution: true,
     blockDdlExecution: false,
     continueOnErrorOnBatch: false,
+    saveDraftBeforeRun: false,
     confirmUnsavedSqlClose: true,
     savedSqlOpenTargetMode: "saved",
     ddlOpenMode: "dialog",

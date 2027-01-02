@@ -1,11 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { createAiShikiBlockCodeHighlighter } from "@/lib/ai/aiCodeHighlighter";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createAiShikiBlockCodeHighlighter, type AiCodeHighlighter } from "@/lib/ai/aiCodeHighlighter";
 
 describe("createAiShikiBlockCodeHighlighter", () => {
-  it("wraps every source line in its own .line span with no stray connecting newline", async () => {
-    const highlight = await createAiShikiBlockCodeHighlighter({ appearance: () => "light" });
+  let highlightLight: AiCodeHighlighter;
+  let highlightDark: AiCodeHighlighter;
 
-    const html = highlight("SELECT\n    id,\n        name\nFROM users", "sql");
+  // Cold grammar and theme imports need time on contended CI workers.
+  beforeAll(async () => {
+    [highlightLight, highlightDark] = await Promise.all([createAiShikiBlockCodeHighlighter({ appearance: () => "light" }), createAiShikiBlockCodeHighlighter({ appearance: () => "dark" })]);
+  }, 60_000);
+
+  it("wraps every source line in its own .line span with no stray connecting newline", () => {
+    const html = highlightLight("SELECT\n    id,\n        name\nFROM users", "sql");
 
     expect(html.match(/class="line"/g)).toHaveLength(4);
     // Issue #6894: shiki's classic structure joins lines with a literal "\n" text
@@ -17,10 +23,8 @@ describe("createAiShikiBlockCodeHighlighter", () => {
     expect(html).toContain("        name");
   });
 
-  it("does not leak shiki's own <pre>/<code> wrapper (the caller supplies its own)", async () => {
-    const highlight = await createAiShikiBlockCodeHighlighter({ appearance: () => "dark" });
-
-    const html = highlight("SELECT 1", "sql");
+  it("does not leak shiki's own <pre>/<code> wrapper (the caller supplies its own)", () => {
+    const html = highlightDark("SELECT 1", "sql");
 
     expect(html).not.toContain("<pre");
     expect(html).not.toContain("<code");

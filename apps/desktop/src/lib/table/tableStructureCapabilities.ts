@@ -4,6 +4,7 @@ import type { DatabaseType } from "@/types/database";
 import type { EditableStructureIndex } from "@/lib/table/tableStructureEditorSql";
 
 export type TableStructureDialect = "mysql" | "postgres" | "sqlite" | "duckdb" | "sqlserver" | "oracle" | "h2" | "clickhouse" | "informix" | "influxdb" | "spark" | "unsupported";
+type TableStructureTriggerDialect = "mysql" | "oracle" | "dameng" | "sqlserver";
 export type TableStructureAlterStrategy = "none" | "direct" | "sqlite-rebuild";
 
 export interface TableStructureCapabilities {
@@ -464,6 +465,29 @@ export function getTableStructureCapabilities(dbType?: DatabaseType, connectionD
     if (majorVersion !== undefined && majorVersion < 11) return postgresBefore11Capabilities;
   }
   return dbType ? (capabilityByType[dbType] ?? unsupportedCapabilities) : unsupportedCapabilities;
+}
+
+// Match the backend trigger SQL dialects. Xugu uses raw fields because its catalog reports timing and scope separately.
+export function getTableStructureTriggerDialect(databaseType?: DatabaseType): TableStructureTriggerDialect | undefined {
+  switch (databaseType) {
+    case "mysql":
+    case "starrocks":
+    case "goldendb":
+    case "databend":
+    case "gbase":
+    case "transwarp":
+      return "mysql";
+    case "oracle":
+    case "oceanbase-oracle":
+    case "iris":
+    case "yashandb":
+      return "oracle";
+    case "dameng":
+    case "sqlserver":
+      return databaseType;
+    default:
+      return undefined;
+  }
 }
 
 export function sanitizeStructureIndexesForCapabilities(indexes: EditableStructureIndex[], capabilities: Pick<TableStructureCapabilities, "indexInclude">): EditableStructureIndex[] {

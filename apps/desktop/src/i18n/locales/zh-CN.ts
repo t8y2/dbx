@@ -1424,6 +1424,8 @@ export default withEnglishFallback({
     noMatch: "没有匹配项",
   },
   sidebar: {
+    splitConnections: "分栏显示连接和对象",
+    pickConnection: "请从左栏选择连接",
     sqlServerDatabaseStatus: {
       restoring: "还原中",
       recovering: "恢复中",

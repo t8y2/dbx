@@ -1279,6 +1279,8 @@ export default withEnglishFallback({
     noMatch: "일치 항목이 없습니다",
   },
   sidebar: {
+    splitConnections: "연결과 개체를 나란히 표시",
+    pickConnection: "왼쪽에서 연결을 선택하세요",
     sqlServerDatabaseStatus: {
       restoring: "복원 중",
       recovering: "복구 중",

@@ -1028,6 +1028,8 @@ export default withEnglishFallback({
     noMatch: "Brak wyników",
   },
   sidebar: {
+    splitConnections: "Pokaż połączenia i obiekty obok siebie",
+    pickConnection: "Wybierz połączenie po lewej stronie",
     sqlServerDatabaseStatus: {
       restoring: "Przywracanie",
       recovering: "Odzyskiwanie",

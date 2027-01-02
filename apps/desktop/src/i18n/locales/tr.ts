@@ -768,6 +768,8 @@ export default withEnglishFallback({
     historyLoadMore: "Daha fazla yükle",
   },
   sidebar: {
+    splitConnections: "Bağlantıları ve nesneleri yan yana göster",
+    pickConnection: "Soldan bir bağlantı seçin",
     sqlServerDatabaseStatus: {
       restoring: "Geri yükleniyor",
       recovering: "Kurtarılıyor",

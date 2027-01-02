@@ -1454,6 +1454,8 @@ export default withEnglishFallback({
     noMatch: "一致する項目がありません",
   },
   sidebar: {
+    splitConnections: "接続とオブジェクトを横に並べる",
+    pickConnection: "左の一覧から接続を選択してください",
     sqlServerDatabaseStatus: {
       restoring: "復元中",
       recovering: "回復中",

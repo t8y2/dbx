@@ -966,6 +966,8 @@ export default withEnglishFallback({
     noMatch: "Tidak ada yang cocok",
   },
   sidebar: {
+    splitConnections: "Tampilkan koneksi dan objek berdampingan",
+    pickConnection: "Pilih koneksi di sebelah kiri",
     sqlServerDatabaseStatus: {
       restoring: "Memulihkan cadangan",
       recovering: "Pemulihan berjalan",

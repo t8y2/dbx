@@ -1141,6 +1141,8 @@ export default withEnglishFallback({
     noMatch: "Aucun résultat",
   },
   sidebar: {
+    splitConnections: "Afficher les connexions et les objets côte à côte",
+    pickConnection: "Choisissez une connexion à gauche",
     sqlServerDatabaseStatus: {
       restoring: "Restauration",
       recovering: "Récupération",

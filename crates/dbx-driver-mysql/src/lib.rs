@@ -16,3 +16,7 @@ pub mod ob_oracle;
 pub mod oceanbase_mysql;
 pub mod starrocks;
 pub mod tidb;
+
+pub async fn checkout_mysql_transfer(pool: &mysql::MySqlPool, health_check: bool) -> Result<mysql_async::Conn, String> {
+    mysql::transfer_mysql_connection(pool, health_check).await
+}

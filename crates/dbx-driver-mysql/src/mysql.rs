@@ -7526,8 +7526,50 @@ where
     P: MySqlPoolAccess + ?Sized,
 {
     let start = Instant::now();
+    let conn = get_conn_with_timeout_and_cancel(pool, timeout, cancel_token).await?;
+    verify_mysql_checkout(pool, conn, start, timeout, cleanup_timeout, cancel_token, false).await
+}
+
+fn retryable_transfer_checkout(error: &super::PoolCheckoutError) -> bool {
+    matches!(
+        error,
+        super::PoolCheckoutError::Timeout { stage: MysqlCheckoutStage::Create | MysqlCheckoutStage::Recycle, .. }
+    )
+}
+
+/// 仅供数据传输在发送首条语句前借用，不重试已交给驱动的语句。
+pub(crate) async fn transfer_mysql_connection<P: MySqlPoolAccess + ?Sized>(
+    pool: &P,
+    health_check: bool,
+) -> Result<mysql_async::Conn, String> {
+    let start = Instant::now();
+    let timeout = pool.checkout_timeout();
+    // 只在首次借用超时、尚未发送传输语句时重试。与健康检查共用一次重试机会。
+    let (conn, retried) = match checkout_mysql_conn(pool, timeout).await {
+        Ok(conn) => (conn, false),
+        Err(error) if retryable_transfer_checkout(&error) => {
+            log::warn!("[transfer] {error}");
+            (get_conn_with_timeout(pool, timeout).await?, true)
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if health_check {
+        verify_mysql_checkout(pool, conn, start, timeout, timeout, None, retried).await
+    } else {
+        Ok(conn)
+    }
+}
+
+async fn verify_mysql_checkout<P: MySqlPoolAccess + ?Sized>(
+    pool: &P,
+    mut conn: mysql_async::Conn,
+    start: Instant,
+    timeout: Duration,
+    cleanup_timeout: Duration,
+    cancel_token: Option<&CancellationToken>,
+    retried: bool,
+) -> Result<mysql_async::Conn, String> {
     let verifications = pool.checkout_verifications();
-    let mut conn = get_conn_with_timeout_and_cancel(pool, timeout, cancel_token).await?;
     if verifications.is_some_and(|verifications| verifications.is_recent(conn.id(), Instant::now())) {
         return Ok(conn);
     }
@@ -7543,7 +7585,11 @@ where
             );
             Ok(conn)
         }
-        Err(err) if err == crate::execution::QUERY_CANCELED || is_mysql_non_retryable_auth_or_access_error(&err) => {
+        Err(err)
+            if retried
+                || err == crate::execution::QUERY_CANCELED
+                || is_mysql_non_retryable_auth_or_access_error(&err) =>
+        {
             let _ = tokio::time::timeout(cleanup_timeout, conn.disconnect()).await;
             Err(err)
         }
@@ -8513,7 +8559,7 @@ pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy<P>(
 where
     P: MySqlPoolAccess + ?Sized,
 {
-    let mut conn = get_conn_with_health_check(pool).await?;
+    let mut conn = transfer_mysql_connection(pool, true).await?;
     let timeout_error = format!("Query timed out after {} seconds", timeout.map_or(0, |timeout| timeout.as_secs()));
     let clock_for_query = progress_clock.clone();
     let data_charset = MySqlTextReading::exact(pool.data_charset());
@@ -10947,6 +10993,95 @@ mod tests {
             }),
             MysqlCheckoutStage::Create
         );
+    }
+
+    #[test]
+    fn mysql_transfer_checkout_distinguishes_typed_timeout_from_query_and_auth_failures() {
+        use super::super::PoolCheckoutError;
+        for stage in [
+            MysqlCheckoutStage::Create,
+            MysqlCheckoutStage::Recycle,
+            MysqlCheckoutStage::Wait,
+            MysqlCheckoutStage::Unknown,
+        ] {
+            let timeout = PoolCheckoutError::Timeout { database: "MySQL", stage, timeout: Duration::from_secs(5) };
+            assert_eq!(
+                retryable_transfer_checkout(&timeout),
+                matches!(stage, MysqlCheckoutStage::Create | MysqlCheckoutStage::Recycle)
+            );
+            for detail in ["Access denied", "MySQL connection pool checkout timed out [stage=create, timeout_ms=5000]"]
+            {
+                assert!(!retryable_transfer_checkout(&PoolCheckoutError::Failed {
+                    database: "MySQL",
+                    stage,
+                    detail: detail.to_string(),
+                }));
+            }
+        }
+        assert!(!retryable_transfer_checkout(&PoolCheckoutError::Canceled));
+    }
+
+    #[tokio::test]
+    async fn mysql_transfer_checkout_stops_after_two_stalled_handshakes() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let opts = mysql_async::OptsBuilder::default()
+            .ip_or_hostname("127.0.0.1")
+            .tcp_port(listener.local_addr().unwrap().port())
+            .user(Some("transfer-test"))
+            .prefer_socket(false);
+        let mut pool = MySqlPool::new(opts, 3);
+        pool.checkout_timeout = Duration::from_millis(150);
+        let mut accepted = Vec::new();
+        let checkout = transfer_mysql_connection(&pool, true);
+        tokio::pin!(checkout);
+        let error = loop {
+            tokio::select! {
+                result = &mut checkout => break result.unwrap_err(),
+                socket = listener.accept() => {
+                    accepted.push(socket.unwrap().0);
+                    assert!(accepted.len() <= 2);
+                }
+            }
+        };
+        assert_eq!(accepted.len(), 2);
+        assert!(error.contains("stage=create"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn mysql_transfer_checkout_recovers_before_sending_the_statement_once() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (_stalled, _) = listener.accept().await.unwrap();
+            let (replacement, _) = listener.accept().await.unwrap();
+            mysql_metadata_test_socket_for_version(replacement, b"5.7.44", &[]).await
+        });
+        let opts = mysql_async::OptsBuilder::default()
+            .ip_or_hostname("127.0.0.1")
+            .tcp_port(port)
+            .user(Some("transfer-test"))
+            .max_allowed_packet(Some(1024 * 1024))
+            .wait_timeout(Some(60))
+            .prefer_socket(false)
+            .pool_opts(Some(
+                mysql_async::PoolOpts::new().with_constraints(mysql_async::PoolConstraints::new(0, 2).unwrap()),
+            ));
+        let pool = MySqlPool::new_with_checkout_timeout(opts, 2, Duration::from_secs(1));
+        let sql = "INSERT INTO orders (id) VALUES (7)";
+        let result = execute_query_with_max_rows_progress(
+            &pool,
+            sql,
+            false,
+            None,
+            Default::default(),
+            std::sync::Arc::new(crate::execution::StreamProgressClock::new()),
+            Some(Duration::from_secs(3)),
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        pool.disconnect().await.unwrap();
+        let queries = tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+        assert_eq!(queries.iter().filter(|query| query.as_str() == sql).count(), 1);
     }
 
     #[tokio::test]

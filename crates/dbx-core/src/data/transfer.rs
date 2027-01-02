@@ -3305,7 +3305,7 @@ async fn write_mysql_unique_rows(
     }
     let (_, _, _, seconds) = transfer_pool_context(state, pool_key).await;
     let timeout = query_timeout_duration(seconds);
-    let mut conn = db::mysql::get_conn_with_timeout(&pool, pool.checkout_timeout()).await?;
+    let mut conn = dbx_drivers::checkout_mysql_transfer(&pool, false).await?;
     let mut inserted = 0;
     for (index, sql) in statements.iter().enumerate() {
         if is_cancelled(transfer_id).await {
@@ -22085,9 +22085,96 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                     send(&mut socket, 3, b"\x0a(SELECT 1)").await;
                     send(&mut socket, 4, &[0xfe, 0, 0, 2, 0, 0, 0]).await;
                 } else {
+                    if sql.starts_with("INSERT ") || sql == "START TRANSACTION" || sql == "COMMIT" {
+                        queries.push(sql);
+                    }
                     send(&mut socket, 1, &ok).await;
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn transfer_mysql_retry_before_table_transaction_and_skip_duplicates() {
+            use mysql_async::prelude::Queryable;
+            use std::time::Duration;
+
+            let (state, dir) = test_app_state().await;
+            let request = test_transfer_request(vec!["orders"]);
+            let key = "target:target_db";
+            let sql = "INSERT INTO orders (id) VALUES (7)";
+            for per_table in [true, false] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                    "id":"target", "name":"target", "db_type":"mysql", "host":"127.0.0.1",
+                    "port":port, "username":"test", "password":""
+                }))
+                .unwrap();
+                state.configs.write().await.insert("target".into(), config);
+                let opts = mysql_async::OptsBuilder::default()
+                    .ip_or_hostname("127.0.0.1")
+                    .tcp_port(port)
+                    .user(Some("test"))
+                    .max_allowed_packet(Some(65536))
+                    .wait_timeout(Some(60))
+                    .prefer_socket(false)
+                    .pool_opts(Some(
+                        mysql_async::PoolOpts::new()
+                            .with_constraints(mysql_async::PoolConstraints::new(1, 2).unwrap())
+                            .with_reset_connection(false),
+                    ));
+                let pool = db::mysql::MySqlPool::new_with_checkout_timeout(opts, 2, Duration::from_secs(1));
+                let mut queries = Vec::new();
+                // 先归还连接并结束模拟服务端会话。驱动回收时补建连接，首个补建握手故意不响应。
+                let conn = tokio::select! {
+                    result = pool.get_conn() => result.unwrap(),
+                    _ = serve_view_source(&listener, &mut queries, false) => unreachable!(),
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("initial checkout"),
+                };
+                drop(conn);
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while pool.metrics().connections_in_pool.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                state
+                    .update_connection_pools(|pools| {
+                        pools.insert(key.into(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal));
+                    })
+                    .await;
+                let run = async {
+                    if per_table {
+                        let mut conn = mysql_table_transaction::checkout(&state, key, &request).await?;
+                        let mut tx = conn.start_transaction(mysql_async::TxOpts::default()).await.unwrap();
+                        tx.query_drop(sql).await.unwrap();
+                        tx.commit().await.unwrap();
+                    } else {
+                        let inserted =
+                            write_mysql_unique_rows(&state, key, &request.transfer_id, &[sql.into()], 0, "orders")
+                                .await?;
+                        assert_eq!(inserted, 1);
+                    }
+                    Ok::<_, String>(())
+                };
+                tokio::select! {
+                    result = Box::pin(run) => result.unwrap(),
+                    _ = async {
+                        let (_stalled, _) = listener.accept().await.unwrap();
+                        serve_view_source(&listener, &mut queries, false).await;
+                    } => unreachable!(),
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("transfer checkout"),
+                }
+                if per_table {
+                    assert_eq!(queries, ["START TRANSACTION", sql, "COMMIT"]);
+                } else {
+                    assert_eq!(queries, [sql]);
+                }
+                state.remove_pool_by_key(key).await;
+            }
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
         }
 
         #[tokio::test]

@@ -17,4 +17,5 @@ pub mod db;
 pub use dbx_driver_support::execution;
 pub mod metadata;
 pub use dbx_driver_mongodb::{mongo_oidc, mongo_shell};
+pub use dbx_driver_mysql::checkout_mysql_transfer;
 pub mod salesforce_oauth;

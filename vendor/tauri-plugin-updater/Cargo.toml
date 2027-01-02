@@ -156,12 +156,18 @@ optional = true
 version = "0.4"
 optional = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies.plist]
+version = "1.7"
+
 [target.'cfg(target_os = "macos")'.dependencies.flate2]
 version = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies.osakit]
 version = "0.3"
 features = ["full"]
+
+[target.'cfg(target_os = "macos")'.dependencies.plist]
+version = "1.7"
 
 [target.'cfg(target_os = "macos")'.dependencies.tar]
 version = "0.4"

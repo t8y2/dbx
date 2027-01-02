@@ -3179,6 +3179,7 @@ dependencies = [
  "minisign-verify",
  "osakit",
  "percent-encoding",
+ "plist",
  "reqwest",
  "rustls",
  "semver",

@@ -27,6 +27,9 @@ mod error;
 mod nsis;
 mod updater;
 
+#[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "zip")))]
+mod macos;
+
 pub use config::Config;
 pub use error::{Error, Result};
 pub use updater::*;

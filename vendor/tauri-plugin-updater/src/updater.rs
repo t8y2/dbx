@@ -5,7 +5,6 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    io::Cursor,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -13,7 +12,7 @@ use std::{
 };
 
 #[cfg(not(target_os = "macos"))]
-use std::ffi::OsStr;
+use std::{ffi::OsStr, io::Cursor};
 
 use base64::Engine;
 use futures_util::StreamExt;
@@ -1169,11 +1168,6 @@ impl Update {
     /// │          └── ...
     /// └── ...
     fn install_inner(&self, bytes: &[u8]) -> Result<()> {
-        use flate2::read::GzDecoder;
-
-        let cursor = Cursor::new(bytes);
-        let mut extracted_files: Vec<PathBuf> = Vec::new();
-
         let app_parent = self.extract_path.parent().ok_or(Error::FailedToDetermineExtractPath)?;
         // Both renames need to stay on the installed app's volume.
         let tmp_backup_dir = match tempfile::Builder::new().prefix(".tauri_current_app").tempdir_in(app_parent) {
@@ -1189,34 +1183,11 @@ impl Update {
             extract_builder.tempdir()?
         };
 
-        let decoder = GzDecoder::new(cursor);
-        let mut archive = tar::Archive::new(decoder);
-
-        // Extract files to temporary directory
-        for entry in archive.entries()? {
-            let mut entry = entry?;
-            let collected_path: PathBuf = entry.path()?.iter().skip(1).collect();
-            let extraction_path = tmp_extract_dir.path().join(&collected_path);
-
-            // Ensure parent directories exist
-            if let Some(parent) = extraction_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-
-            if let Err(err) = entry.unpack(&extraction_path) {
-                // Cleanup on error
-                std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-                return Err(err.into());
-            }
-            extracted_files.push(extraction_path);
-        }
-
-        if !tmp_extract_dir.path().join("Contents/Info.plist").is_file() {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "The extracted update is missing Contents/Info.plist").into());
-        }
+        // Validate the same bundle before entering either replacement path.
+        let staged_app = crate::macos::unpack(tmp_extract_dir.path(), bytes)?;
 
         let installed = match tmp_backup_dir {
-            Some(backup_dir) => try_replace_macos_app(&self.extract_path, tmp_extract_dir.path(), backup_dir)?,
+            Some(backup_dir) => try_replace_macos_app(&self.extract_path, &staged_app, backup_dir)?,
             None => false,
         };
 
@@ -1229,7 +1200,7 @@ impl Update {
             "#;
             let args = [
                 osakit::Value::String(self.extract_path.to_string_lossy().into_owned()),
-                osakit::Value::String(tmp_extract_dir.path().to_string_lossy().into_owned()),
+                osakit::Value::String(staged_app.to_string_lossy().into_owned()),
                 osakit::Value::String(include_str!("replace_macos_app.sh").to_owned()),
             ];
 

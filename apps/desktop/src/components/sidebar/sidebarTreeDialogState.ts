@@ -70,6 +70,13 @@ export const showMysqlAutoIncrementConfirm = ref(false);
 export const showBatchMysqlAutoIncrementConfirm = ref(false);
 export const batchMysqlAutoIncrementTargets = ref<TreeNode[]>([]);
 export const batchMysqlAutoIncrementPreviewSql = ref("");
+export interface StructureTableRenameRequest {
+  readonly node: SidebarActionTarget;
+  isCurrent: (renamedName?: string) => boolean;
+  onRenamed: (name: string) => void;
+}
+
+export const openStructureTableRename = shallowRef<(request: StructureTableRenameRequest) => void>();
 export const showRenameObjectDialog = ref(false);
 export const renameObjectName = ref("");
 export const renameObjectError = ref("");

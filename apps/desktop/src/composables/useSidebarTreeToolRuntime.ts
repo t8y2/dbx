@@ -2,7 +2,8 @@ import type { ShallowRef } from "vue";
 import type { useConnectionStore } from "@/stores/connectionStore";
 import type { useQueryStore } from "@/stores/queryStore";
 import type { useSettingsStore } from "@/stores/settingsStore";
-import type { TreeNode } from "@/types/database";
+import type { TableInfoTab, TableStructureEditorTarget, TreeNode } from "@/types/database";
+import { findNodePathByIdentity } from "@/lib/sidebar/sidebarSearchTree";
 import { allDatabasesExportSourceForNode, databaseExportSourceForNode, sidebarSameSchemaStructureTargets } from "@/lib/sidebar/sidebarExportRuntime";
 import { schemaDiffRoutineKey } from "@/lib/schema/schemaDiffRoutine";
 import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/schemaIndexNavigation";
@@ -212,28 +213,45 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
       }
       return;
     }
+    const { connectionId, database, schema, catalog } = node;
+    const tableName = node.type === "table" ? node.label : node.tableName;
+    if (!tableName) return;
+    const parentType =
+      node.type === "table"
+        ? node.type
+        : (node.parentType ??
+          findNodePathByIdentity(connectionStore.treeNodes, node.id, { connectionId, database, schema, catalog, nodeType: node.type })?.find(
+            (parent) => (parent.type === "table" || parent.type === "view" || parent.type === "materialized_view") && parent.connectionId === connectionId && parent.database === database && parent.schema === schema && parent.catalog === catalog && parent.label === tableName,
+          )?.type);
+    const tableType = parentType === "table" || parentType === "view" || parentType === "materialized_view" ? parentType : undefined;
+    function open(initialTab?: TableInfoTab, target?: TableStructureEditorTarget) {
+      const id = queryStore.openTableStructure(connectionId, database, schema, tableName, initialTab, target, catalog, tableType);
+      // 复用同名结构页时，旧标签的类型不能代替本次入口确认的父对象类型。
+      const tab = queryStore.tabs.find((item) => item.id === id);
+      if (tab && (tableType || tab.structureTableType === "table")) tab.structureTableType = tableType;
+    }
     if (node.type === "table") {
-      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.label, undefined, undefined, node.catalog);
+      open();
       return;
     }
-    if (node.type === "constraint" && node.tableName) {
-      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "constraints", undefined, node.catalog);
+    if (node.type === "constraint") {
+      open("constraints");
       return;
     }
-    if (node.type === "column" && node.tableName) {
+    if (node.type === "column") {
       const columnName = options.tableChildObjectName(node).trim();
       if (!columnName) return;
-      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "columns", { kind: "column", name: columnName }, node.catalog);
+      open("columns", { kind: "column", name: columnName });
       return;
     }
-    if (node.type === "index" && node.tableName) {
+    if (node.type === "index") {
       const indexName = options.tableChildObjectName(node).trim();
       if (!indexName) return;
-      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "indexes", { kind: "index", name: indexName }, node.catalog);
+      open("indexes", { kind: "index", name: indexName });
       return;
     }
-    if ((node.type === "partition" || node.type === "subpartition") && node.tableName) {
-      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "partitions", undefined, node.catalog);
+    if (node.type === "partition" || node.type === "subpartition") {
+      open("partitions");
     }
   }
 

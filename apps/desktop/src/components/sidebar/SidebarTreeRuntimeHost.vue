@@ -386,6 +386,8 @@ import {
   showBatchMysqlAutoIncrementConfirm,
   batchMysqlAutoIncrementTargets,
   batchMysqlAutoIncrementPreviewSql,
+  openStructureTableRename,
+  type StructureTableRenameRequest,
   showRenameObjectDialog,
   renameObjectName,
   renameObjectError,
@@ -946,6 +948,7 @@ function routeTreeItemDialogController(node = activeNode.value) {
     node: target,
     wrapAction: (action) => {
       return (...args: unknown[]) => {
+        if (action === confirmRenameObject && sidebarFormTarget.value !== target) return;
         activateActionTarget(target);
         return action(...args);
       };
@@ -957,6 +960,7 @@ function routeTreeItemDialogController(node = activeNode.value) {
   routedController.canEditDatabaseCharsetCollation = canEditDatabaseCharsetCollation.value;
   routedController.canEditDatabaseComment = canEditDatabaseComment.value;
   emit("open-dialog-controller", routedController);
+  return target;
 }
 
 const sidebarTreeContext = inject(sidebarTreeContextKey, null);
@@ -4671,10 +4675,11 @@ function isValidPostgresSchemaRenameName(name: string): boolean {
 // Target whose name the rename dialog last showed. Kept apart from currentSidebarViewRenameTargetKey,
 // which follows the selected node even while the dialog is closed.
 let renameObjectDialogTargetKey = "";
-function openRenameObjectDialog() {
+let structureRename: StructureTableRenameRequest | undefined;
+function openRenameObjectDialog(request?: StructureTableRenameRequest) {
   claimTreeItemDialogOwnership();
-  routeTreeItemDialogController();
-  const node = sidebarFormTarget.value ?? activeNode.value;
+  const node = routeTreeItemDialogController(request?.node);
+  structureRename = request && { ...request, node };
   const targetKey = JSON.stringify([node.connectionId, node.database, node.schema || node.database, node.type, node.objectName || node.label, databaseTypeForNode(node)]);
   if (targetKey !== renameObjectDialogTargetKey) renameObjectName.value = node.objectName || node.label;
   renameObjectDialogTargetKey = targetKey;
@@ -4685,6 +4690,36 @@ function openRenameObjectDialog() {
   routineRenamePlan.value = undefined;
   tableRenamePlan.value = undefined;
   showRenameObjectDialog.value = true;
+}
+
+function requestStructureRename(request: StructureTableRenameRequest) {
+  if (showRenameObjectDialog.value || viewRenameExecuting.value || !request.isCurrent()) return;
+  activateRuntimeNode(request.node);
+  if (!canRenameObject.value) return;
+  renameObjectDialogTargetKey = "";
+  openRenameObjectDialog(request);
+}
+
+// 只有连接树负责接收编辑页请求，数据库浏览器的临时菜单也会挂载同一运行组件。
+if (sidebarTreeContext) {
+  openStructureTableRename.value = requestStructureRename;
+  onScopeDispose(() => {
+    if (openStructureTableRename.value === requestStructureRename) openStructureTableRename.value = undefined;
+  });
+  watch(
+    sidebarFormTarget,
+    (target) => {
+      if (structureRename && structureRename.node !== target) showRenameObjectDialog.value = false;
+    },
+    { flush: "sync" },
+  );
+  watch(
+    showRenameObjectDialog,
+    (open) => {
+      if (!open) structureRename = undefined;
+    },
+    { flush: "sync" },
+  );
 }
 
 let currentPackageSaveAsSourceKey = "";
@@ -5270,17 +5305,25 @@ async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
 }
 
 async function confirmRenameObject() {
-  if (viewRenameExecuting.value) return;
-  const node = sidebarFormTarget.value ?? activeNode.value;
-  let newName = renameObjectName.value.trim();
+  if (viewRenameExecuting.value || !showRenameObjectDialog.value) return;
+  const request = structureRename;
+  const node = request?.node ?? sidebarFormTarget.value ?? activeNode.value;
+  const requestedName = renameObjectName.value.trim();
+  let newName = requestedName;
   if (!newName || newName === (node.objectName || node.label) || !node.connectionId || !node.database) return;
+  const targetChanged = (renamedName?: string) => !!request && (sidebarTreeDialogOwner.value !== treeItemDialogOwner || sidebarFormTarget.value !== request.node || !request.isCurrent(renamedName));
+  const cancelled = () => !!request && (structureRename !== request || renameObjectName.value.trim() !== requestedName || targetChanged());
+  if (cancelled()) {
+    renameObjectError.value = t("objects.viewRenameRefresh");
+    return;
+  }
   renameObjectError.value = "";
   if (node.type === "schema") {
     await renamePostgresSchema(node, newName);
     return;
   }
   const releaseDatabaseMember = node.type === "database" ? connectionStore.retainDatabaseVGroupMemberDuringRename(node) : undefined;
-  if (node.type === "database") viewRenameExecuting.value = true;
+  if (node.type === "database" || request) viewRenameExecuting.value = true;
   let renameApplied = false;
   let updatedViewDependencies: number | undefined;
   let updatedTableDependencies: number | undefined;
@@ -5291,6 +5334,7 @@ async function confirmRenameObject() {
       tableRenameFreeze = freezeSourceIdentities([{ connectionId: node.connectionId, database: node.database, schema: node.schema || node.database, objectType: "TABLE", name: node.label }]);
     }
     await connectionStore.ensureConnected(node.connectionId);
+    if (cancelled()) return;
 
     // Database rename path
     if (node.type === "database" && isMysqlDatabaseRenameNode(node)) {
@@ -5384,11 +5428,13 @@ async function confirmRenameObject() {
       const executed = await executeTreeNodeSqlWithProductionGuard(node, plan.statements.join("\n\n"), {
         database: node.database,
         schema,
+        isCancelledBeforeDispatch: cancelled,
         execute: async () => {
           await executeOracleTableRename(plan, tableRenameDrafts.value, () => {
             const current = sidebarFormTarget.value ?? activeNode.value;
             return (
               tableRenamePlan.value === plan &&
+              !cancelled() &&
               showRenameObjectDialog.value &&
               current.connectionId === plan.target.connectionId &&
               current.database === plan.target.database &&
@@ -5478,6 +5524,7 @@ async function confirmRenameObject() {
       const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
         database: node.database,
         schema: node.schema,
+        isCancelledBeforeDispatch: cancelled,
         markDispatched: () => tableRenameFreeze?.markDispatched(),
       });
       if (executed === undefined) return;
@@ -5491,11 +5538,15 @@ async function confirmRenameObject() {
           : t("contextMenu.renameObjectSuccess", { oldName: node.label, newName }),
       3000,
     );
+    if (cancelled()) return;
     showRenameObjectDialog.value = false;
+    request?.onRenamed(newName);
     const renamedNode: TreeNode = { ...node, label: newName, objectName: newName, tableName: newName };
     await refreshTableList(node);
+    if (targetChanged(newName)) return;
     connectionStore.replacePinnedTreeNode(node, renamedNode);
   } catch (e: any) {
+    if (renameApplied ? targetChanged(newName) : cancelled()) return;
     if (e instanceof OracleViewRenameFailure) {
       connectionStore.removePinnedTreeNodes([node]);
       renameObjectPreviewSql.value += `\n\n-- ${t("objects.viewRenameRecovery")}\n${e.plan.views.map((view) => view.source).join("\n\n")}`;

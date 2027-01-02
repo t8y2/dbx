@@ -111,6 +111,9 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import EditorSearchPanel from "@/components/editor/EditorSearchPanel.vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { openStructureTableRename } from "@/components/sidebar/sidebarTreeDialogState";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { supportsObjectRename } from "@/lib/table/objectRenameSql";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
@@ -199,7 +202,16 @@ import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import {
+  codeMirrorSqlDialect,
+  codeMirrorSqlDialectForConnection,
+  connectionObjectTreeQuerySchema,
+  connectionUsesDatabaseObjectTreeMode,
+  effectiveDatabaseTypeForConnection,
+  objectListSchemaForConnection,
+  quoteFoldingDatabaseTypeForConnection,
+  tableStructureDatabaseTypeForConnection,
+} from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type {
@@ -2916,6 +2928,58 @@ const canEditExistingPrimaryKey = computed(() => !isCreateMode.value && (databas
 const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey.value, columns.value));
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
+const showTableRename = computed(() => {
+  if (!openStructureTableRename.value || !props.originTabId || !props.database || isCreateMode.value || props.catalog || props.tableType !== "table") return false;
+  if (!metadataSchema.value && !connectionUsesDatabaseObjectTreeMode(connection.value)) return false;
+  return supportsObjectRename(effectiveDatabaseTypeForConnection(connection.value), "TABLE") && !connectionIsEffectivelyReadOnly(connection.value);
+});
+const canRenameTable = computed(
+  () =>
+    showTableRename.value &&
+    store.connectedIds.has(props.connectionId) &&
+    !loading.value &&
+    !secondaryMetadataLoading.value &&
+    !saving.value &&
+    !postSaveRefreshing.value &&
+    !primaryKeyBusy.value &&
+    !errorMessage.value &&
+    !triggerStructureRecovery.value &&
+    !ddlDirty.value &&
+    !hasPendingStructureChanges(),
+);
+
+function renameStructureTable() {
+  if (!canRenameTable.value || !connection.value) return;
+  const { connectionId, database, originTabId, tableName, schema } = props;
+  const revision = store.connectionStateRevision(connectionId);
+  const fingerprint = connectionConfigFingerprint(connection.value);
+  const tab = queryStore.tabs.find((item) => item.id === originTabId);
+  if (!tab) return;
+  const identity = draftTargetIdentity();
+  const exactIdentity = props.exactIdentity === true;
+  const isCurrent = (renamedName?: string) => {
+    const config = store.getConfig(connectionId);
+    if (!config || !store.isCurrentConnectionStateRevision(connectionId, revision) || connectionConfigFingerprint(config) !== fingerprint) return false;
+    if (!queryStore.tabs.includes(tab) || tab.id !== originTabId || tab.mode !== "structure" || tab.connectionId !== connectionId || tab.database !== database || tab.schema !== schema || tab.catalog) return false;
+    if (tab.structureTableType !== "table" || (tab.structureExactIdentity === true) !== exactIdentity || tab.structureTableName !== (renamedName ?? tableName)) return false;
+    // 改名后结构页会按新表名重新挂载，刷新完成时仍需核对原标签和连接。
+    return renamedName !== undefined || (!primaryKeyUnmounted && triggerStructureActive.value && props.originTabId === originTabId && draftTargetIdentity() === identity && canRenameTable.value && !tab.hasPendingNestedDraft && !queryStore.isTabDirty(tab));
+  };
+  openStructureTableRename.value?.({
+    node: { id: `structure:${originTabId}`, type: "table", label: tableName, tableName, connectionId, database, schema: metadataSchema.value || undefined },
+    isCurrent,
+    onRenamed: (name) => {
+      if (!isCurrent()) return;
+      flushStructureScrollDraftSync();
+      store.invalidateCompletionTableCache(connectionId, database, tableName, schema);
+      store.invalidateCompletionTableCache(connectionId, database, name, schema);
+      tab.structureDraft = undefined;
+      tab.structureTableName = name;
+      tab.title = t("structureEditor.editTabTitle", { tableName: name });
+    },
+  });
+}
+
 const canStartExistingPrimaryKeyEdit = computed(() => canEditExistingPrimaryKey.value && !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !ddlDirty.value && !hasPendingStructureChanges());
 const primaryKeyAvailableColumns = computed(() => columns.value.filter((column) => column.original && !column.markedForDrop && !existingPrimaryKeyDraft.value?.columns.includes(column.name)));
 const currentPrimaryKeyIndex = computed(() => {
@@ -9795,6 +9859,11 @@ watch(
     <PostgresForeignTableOptionsEditor v-if="isCreatingForeignTable" v-model="postgresForeignTable" :connection-id="props.connectionId" :database="props.database" :catalog="props.catalog" :disabled="saving" />
 
     <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
+      <div v-if="showTableRename" class="flex min-w-0 items-center gap-2">
+        <label class="shrink-0 font-medium text-muted-foreground">{{ t("structureEditor.tableName") }}</label>
+        <span class="max-w-[220px] truncate" :title="props.tableName">{{ props.tableName }}</span>
+        <Button type="button" variant="outline" :class="structureToolbarButtonClass" data-rename-structure-table :disabled="!canRenameTable" @click="renameStructureTable">{{ t("contextMenu.renameObject") }}</Button>
+      </div>
       <label class="shrink-0 font-medium text-muted-foreground">{{ t("structureEditor.comment") }}</label>
       <Input v-model="tableComment" :placeholder="t('structureEditor.tableCommentPlaceholder')" :class="[structureControlClass, 'max-w-[320px]']" :disabled="isTableCommentDisabled" data-table-comment-input />
       <Tooltip v-if="isTableCommentDisabled">

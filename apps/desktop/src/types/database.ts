@@ -3310,6 +3310,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   mongoBucket?: {
     bucketName: string;
   };
+  tableSelectInput?: string;
   whereInput?: string;
   previewSql?: string;
   /** Session restore truncated this tab's SQL because it exceeded the persistence cap. */

@@ -2,6 +2,7 @@ import type { DatabaseType } from "@/types/database.ts";
 import { isSchemaAware, usesDatabaseObjectTreeMode } from "@/lib/database/databaseCapabilities.ts";
 import { DATABASE_SCHEMA_QUALIFIED_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { jdbcDriverProfileUsesSchemaQualification } from "@/lib/database/jdbcDialect";
+import { mysqlTableProjection } from "./mysqlTableProjection";
 import * as api from "@/lib/backend/api.ts";
 import { parseSqlServerLinkedSchema, sqlServerLinkedTableName } from "@/lib/database/sqlServerLinkedServers.ts";
 import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote, requiresSapHanaIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
@@ -32,6 +33,7 @@ export interface BuildTableSelectSqlOptions {
   limit?: number;
   offset?: number;
   useDriverRowOffset?: boolean;
+  tableSelectInput?: string;
   whereInput?: string;
   /** Table-data view: let engines refuse an unbounded scan when no WHERE is supplied. */
   guardUnboundedScan?: boolean;
@@ -518,5 +520,15 @@ export function buildDamengPartitionSelectSql(options: { schema?: string; databa
 
 export async function buildTableSelectSql(options: BuildTableSelectSqlOptions): Promise<string> {
   if (options.databaseType === "victoriametrics") return metricRangeQuery(options.tableName);
-  return api.buildTableSelectSql(options);
+  if (!options.tableSelectInput?.trim()) return api.buildTableSelectSql(options);
+  const { tableSelectInput, ...base } = options;
+  const projection = mysqlTableProjection(tableSelectInput, base.columns ?? []);
+  if (!projection || base.databaseType !== "mysql") throw new Error("SELECT column, … / COUNT(1) / SUM(column)");
+  if (!projection.sql) return api.buildTableSelectSql(base);
+  // Let the dialect builder own quoting, WHERE and all LIMIT/OFFSET handling.
+  // Only replace a confirmed leading wildcard. Derived results cannot use
+  // table-specific hidden locator or large-value preview columns.
+  const wildcard = await api.buildTableSelectSql({ ...base, columns: [], columnTypes: [], largeValuePreviewSize: undefined, includeRowId: false, projectColumns: false, ...(projection.aggregate ? { orderBy: undefined, primaryKeys: [], fallbackOrderColumns: [] } : {}) });
+  if (!/^SELECT\s+\*\s+FROM\s/i.test(wildcard)) throw new Error("SELECT * FROM …");
+  return wildcard.replace(/^SELECT\s+\*/i, () => "SELECT " + projection.sql);
 }

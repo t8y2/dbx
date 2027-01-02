@@ -7737,6 +7737,8 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     } else {
                         None
                     };
+                    let view_database = mysql_header.and_then(|_| mysql_view_schema(ddl));
+                    let database_prefix = table.find("`.`").map_or("", |dot| &table[..dot + 2]);
                     let ddl = rewrite_ddl_header_qualifier(
                         ddl,
                         mysql_header.as_ref().map_or(VIEW_DDL_HEADER_KEYWORDS, |header| header.as_slice()),
@@ -7744,6 +7746,14 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                         &table,
                         qualify_unqualified,
                     );
+                    // The header names the target by now; the tables in the body still have the
+                    // source database, which the new view would read.
+                    let ddl = match view_database {
+                        Some(database) => {
+                            dbx_sql_core::object_source_sql::mysql_view_in_database(&ddl, &database, database_prefix)
+                        }
+                        None => ddl,
+                    };
                     let ddl = if let Some(version) = target_mysql_version {
                         let (adapted, report) =
                             mysql_version_compat::adapt_mysql_general_ddl(&ddl, target_name, version, None);
@@ -18332,6 +18342,39 @@ mod tests {
         assert!(result.diffs.iter().any(|diff| diff.name == "same_name"
             && diff.diff_type == "removed"
             && diff.object_type.as_deref() == Some("view")));
+    }
+
+    #[test]
+    fn an_added_mysql_view_reads_the_tables_of_the_target() {
+        let diffs = [TableDiff {
+            diff_type: "added".into(),
+            object_type: Some("view".into()),
+            name: "v".into(),
+            ddl: Some("CREATE ALGORITHM=UNDEFINED VIEW `src`.`v` AS select `src`.`t`.`n` AS `n`,'`src`.`x`' AS `s` from (`src`.`t` join `other`.`u`)".into()),
+            ..TableDiff::default()
+        }];
+        for (include, prefix) in [(true, "`dest`."), (false, "")] {
+            let sql = generate_schema_sync_sql_plan_with_target_options(
+                &diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                Some("dest"),
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                false,
+                false,
+                None,
+                true,
+                Some(include),
+                None,
+            )
+            .sync_sql;
+            assert!(sql.contains(&format!("VIEW {prefix}`v` AS select {prefix}`t`.`n` AS `n`,'`src`.`x`' AS `s` from ({prefix}`t` join `other`.`u`)")), "{sql}");
+        }
     }
 
     #[test]

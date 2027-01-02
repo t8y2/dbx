@@ -7585,7 +7585,7 @@ async fn export_database_sql_core_inner_with_phases(
                         identifier_quote,
                     );
                     let source = if request.omit_database_qualifier && supports_database_qualifier_omission(&db_type) {
-                        mysql_view_without_database(&source, &request.schema)
+                        crate::object_source_sql::mysql_view_in_database(&source, &request.schema, "")
                     } else {
                         source
                     };
@@ -7889,35 +7889,6 @@ fn drop_table_if_exists_sql(
         "DROP TABLE IF EXISTS {};",
         qualified_table_with_explicit_quote(table_name, schema, db_type, None, identifier_quote)
     )
-}
-
-/// Takes the exported database out of the definition of a MySQL view, so that the script can
-/// be restored into a database of another name. MySQL writes it before every table, unless it
-/// is the current one: `db`.`table`.`column`. A table may also have the alias `db`.
-fn mysql_view_without_database(definition: &str, database: &str) -> String {
-    // The quotes depend on `ANSI_QUOTES` in the SQL mode of the session.
-    let quote = definition.chars().find(|character| matches!(character, '`' | '"')).unwrap_or('`');
-    let database = format!("{quote}{}{quote}", database.replace(quote, &format!("{quote}{quote}")));
-    let between_names = format!("{quote}.{quote}");
-    let name = format!("{quote}(?:{quote}{quote}|[^{quote}])*{quote}");
-    let parts = regex::Regex::new(&format!(r"'(?:''|\\.|[^'\\])*'|{name}(?:\.{name})*")).expect("valid pattern");
-    // After a table or a subquery, or as the name of a common table expression.
-    let aliased = regex::Regex::new(&format!(
-        r"[{quote})]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(",
-        regex::escape(&database)
-    ))
-    .expect("valid pattern");
-    let aliased = aliased.is_match(definition);
-    parts
-        .replace_all(definition, |found: &regex::Captures<'_>| {
-            let text = &found[0];
-            match text.strip_prefix(&database).and_then(|rest| rest.strip_prefix('.')) {
-                // Two names may be a column of that alias.
-                Some(rest) if !aliased || rest.contains(&between_names) => rest.to_string(),
-                _ => text.to_string(),
-            }
-        })
-        .into_owned()
 }
 
 /// 构建写入导出文件的对象 DDL。
@@ -15071,10 +15042,10 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             ("with `src` as (select 1 AS `n`) select `src`.`n` from `src`", "with `src` as (select 1 AS `n`) select `src`.`n` from `src`"),
             ("select `src`.`n` AS `n`,`src`.`u`.`n` from `src`.`t` `src`", "select `src`.`n` AS `n`,`u`.`n` from `src`.`t` `src`"),
         ] {
-            assert_eq!(crate::database_export::mysql_view_without_database(definition, "src"), expected);
+            assert_eq!(crate::object_source_sql::mysql_view_in_database(definition, "src", ""), expected);
             // The same with `ANSI_QUOTES` in the SQL mode.
             assert_eq!(
-                crate::database_export::mysql_view_without_database(&definition.replace('`', "\""), "src"),
+                crate::object_source_sql::mysql_view_in_database(&definition.replace('`', "\""), "src", ""),
                 expected.replace('`', "\"")
             );
         }

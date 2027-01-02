@@ -1,4 +1,4 @@
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use sqlparser::dialect::OracleDialect;
 use sqlparser::keywords::Keyword;
@@ -1241,7 +1241,7 @@ pub fn build_view_ddl_sql(input: BuildViewDdlInput) -> String {
         return String::new();
     }
     if input.database_type.is_some_and(is_mysql_like) {
-        return display_mysql_view_ddl(source, &quote_mysql_identifier(&input.name));
+        return display_mysql_view_ddl(source, &quote_mysql_identifier(&input.name), input.schema.as_deref());
     }
     let terminated_source = if matches!(
         input.database_type,
@@ -1523,7 +1523,7 @@ fn is_opengauss_like(database_type: DatabaseType) -> bool {
     matches!(database_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss)
 }
 
-fn is_mysql_like(database_type: DatabaseType) -> bool {
+pub fn is_mysql_like(database_type: DatabaseType) -> bool {
     matches!(database_type, DatabaseType::Mysql | DatabaseType::Goldendb)
 }
 
@@ -1788,12 +1788,43 @@ fn executable_oracle_trigger_ddl(source: &str) -> String {
     ensure_semicolon(trimmed)
 }
 
+/// Puts `target`, which is a quoted database with its dot or nothing, in the place of a
+/// database in the definition of a MySQL view, so that the view reads the tables of the
+/// database it is created in. MySQL writes the database before every table, unless it is the
+/// current one: `db`.`table`.`column`. A table may also have the alias `db`.
+pub fn mysql_view_in_database(definition: &str, database: &str, target: &str) -> String {
+    // The quotes depend on `ANSI_QUOTES` in the SQL mode of the session.
+    let quote = definition.chars().find(|character| matches!(character, '`' | '"')).unwrap_or('`');
+    let database = format!("{quote}{}{quote}", database.replace(quote, &format!("{quote}{quote}")));
+    let between_names = format!("{quote}.{quote}");
+    let name = format!("{quote}(?:{quote}{quote}|[^{quote}])*{quote}");
+    let parts = Regex::new(&format!(r"'(?:''|\\.|[^'\\])*'|{name}(?:\.{name})*")).expect("valid pattern");
+    // After a table or a subquery, or as the name of a common table expression.
+    let aliased =
+        Regex::new(&format!(r"[{quote})]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(", regex::escape(&database)))
+            .expect("valid pattern");
+    let aliased = aliased.is_match(definition);
+    parts
+        .replace_all(definition, |found: &Captures<'_>| {
+            let text = &found[0];
+            match text.strip_prefix(&database).and_then(|rest| rest.strip_prefix('.')) {
+                // Two names may be a column of that alias.
+                Some(rest) if !aliased || rest.contains(&between_names) => format!("{target}{rest}"),
+                _ => text.to_string(),
+            }
+        })
+        .into_owned()
+}
+
 /// View DDL shown in Edit Structure. MySQL returns `CREATE VIEW`, which the
 /// structure editor used to present like a table script. Rewrite that to
-/// `CREATE OR REPLACE VIEW` and keep the view name unqualified.
-fn display_mysql_view_ddl(source: &str, view_name: &str) -> String {
+/// `CREATE OR REPLACE VIEW` and keep the view name unqualified, as well as the
+/// tables of the same database: a schema comparison creates the view in another one.
+/// MariaDB leaves the current database out of the name of the view, but not out of its tables.
+/// Then `database` tells which one that is.
+fn display_mysql_view_ddl(source: &str, view_name: &str, database: Option<&str>) -> String {
     let trimmed = source.trim();
-    if let Some(statement) = rewrite_mysql_view_statement(trimmed) {
+    if let Some(statement) = rewrite_mysql_view_statement(trimmed, database) {
         return statement;
     }
     if Regex::new(r"(?i)^(?:CREATE|ALTER)\s+").unwrap().is_match(trimmed) {
@@ -1802,16 +1833,21 @@ fn display_mysql_view_ddl(source: &str, view_name: &str) -> String {
     format!("CREATE OR REPLACE VIEW {view_name} AS\n{}", ensure_semicolon(trimmed))
 }
 
-fn rewrite_mysql_view_statement(source: &str) -> Option<String> {
+fn rewrite_mysql_view_statement(source: &str, database: Option<&str>) -> Option<String> {
     let start = leading_sql_statement_start(source);
     let executable = source[start..].trim_end();
     let create_view = Regex::new(
-        r"(?is)^(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?P<options>(?:ALGORITHM\s*=\s*(?:UNDEFINED|MERGE|TEMPTABLE)\s+)?(?:DEFINER\s*=\s*(?:(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)\s*@\s*(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)|CURRENT_USER(?:\(\))?)\s+)?(?:SQL\s+SECURITY\s+(?:DEFINER|INVOKER)\s+)?)VIEW\s+(?:(?:`(?:``|[^`])+`|[A-Za-z0-9_$]+)\s*\.\s*)?(?P<rest>.*)$",
+        r"(?is)^(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?P<options>(?:ALGORITHM\s*=\s*(?:UNDEFINED|MERGE|TEMPTABLE)\s+)?(?:DEFINER\s*=\s*(?:(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)\s*@\s*(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)|CURRENT_USER(?:\(\))?)\s+)?(?:SQL\s+SECURITY\s+(?:DEFINER|INVOKER)\s+)?)VIEW\s+(?:(?P<database>`(?:``|[^`])+`|[A-Za-z0-9_$]+)\s*\.\s*)?(?P<rest>.*)$",
     )
     .unwrap();
     let captures = create_view.captures(executable)?;
     let options = captures.name("options").map(|value| value.as_str()).unwrap_or("");
     let rest = captures.name("rest")?.as_str();
+    let named = captures.name("database").map(|name| name.as_str().trim_matches('`').replace("``", "`"));
+    let rest = match named.as_deref().or(database) {
+        Some(database) => mysql_view_in_database(rest, database, ""),
+        None => rest.to_string(),
+    };
     let statement = format!("CREATE OR REPLACE {options}VIEW {rest}");
     Some(ensure_semicolon(&format!("{}{}", &source[..start], statement.trim_start())))
 }
@@ -5838,5 +5874,22 @@ END "F_REC_2";"#
             });
             assert!(multiple_relations.is_err());
         }
+    }
+
+    #[test]
+    fn a_shown_mysql_view_reads_the_tables_of_the_current_database() {
+        // MariaDB gives the second form when the database is the current one.
+        for (name, database) in [("`shop`.`v`", None), ("`v`", Some("shop"))] {
+            let source = format!("CREATE ALGORITHM=UNDEFINED VIEW {name} AS select `o`.`id` AS `id` from (`shop`.`orders` `o` join `other`.`t`)");
+            assert_eq!(
+                display_mysql_view_ddl(&source, "`v`", database),
+                "CREATE OR REPLACE ALGORITHM=UNDEFINED VIEW `v` AS select `o`.`id` AS `id` from (`orders` `o` join `other`.`t`);"
+            );
+        }
+        let ansi = r#"CREATE VIEW "shop"."v" AS select "o"."id" AS "id" from "shop"."orders" "o""#;
+        assert_eq!(
+            display_mysql_view_ddl(ansi, "`v`", Some("shop")),
+            r#"CREATE OR REPLACE VIEW "v" AS select "o"."id" AS "id" from "orders" "o";"#
+        );
     }
 }

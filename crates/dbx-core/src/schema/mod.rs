@@ -13318,9 +13318,16 @@ async fn get_table_ddl_core_with_options(
         // quote; thread it through so the view DDL wraps hyphenated schema
         // names in backticks instead of double quotes the server rejects.
         let identifier_quote = state.connection_identifier_quote(connection_id, Some(database)).await.ok().flatten();
+        // The schema of a MySQL view is its database.
+        let view_schema = if database_type.is_some_and(crate::object_source_sql::is_mysql_like) {
+            mysql_table_metadata_catalog(database, schema)
+        } else {
+            schema
+        };
+        let view_schema = (!view_schema.trim().is_empty()).then(|| view_schema.to_string());
         let ddl = crate::object_source_sql::build_view_ddl_sql(crate::object_source_sql::BuildViewDdlInput {
             database_type,
-            schema: if schema.trim().is_empty() { None } else { Some(schema.to_string()) },
+            schema: view_schema,
             name: table.to_string(),
             source: source.source,
             identifier_quote: identifier_quote.clone(),

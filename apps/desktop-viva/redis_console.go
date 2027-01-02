@@ -378,7 +378,7 @@ func (c *redisConsole) decide(command string, kind redisCommandKind) {
 	at := target{ConnectionID: c.page.at.ConnectionID, Database: strconv.Itoa(c.db)}
 	switch {
 	case safety == blockedCommand && c.guarded():
-		c.say(&consoleEntry{command: command, output: fmt.Sprintf("Command %s is blocked for safety. Disable the shield icon in the toolbar to allow.", kind.Name), failed: true})
+		c.say(&consoleEntry{command: command, output: trf("Command %s is blocked for safety. Disable the shield icon in the toolbar to allow.", kind.Name), failed: true})
 	case safety != safeCommand && c.page.readOnly():
 		c.send(command, safety) // the core tells why it does not
 	case safety != safeCommand && w.redisProduction(at):
@@ -478,7 +478,7 @@ func (c *redisConsole) write() {
 			c.inks = append(c.inks, ink)
 		}
 	}
-	put("Welcome to the Redis command console", consoleInk)
+	put(tr("Welcome to the Redis command console"), consoleInk)
 	put("", consoleInk)
 	for _, entry := range c.entries {
 		put(entry.prompt+" "+entry.command, consolePrompt)

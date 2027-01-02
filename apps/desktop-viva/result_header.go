@@ -27,6 +27,20 @@ const (
 	moreButton
 )
 
+// filteredInk is the web client's sky-600, and sky-400 in the dark.
+var filteredInk gfx.Color
+
+var _ = themed(func(pick shades) { filteredInk = pick(gfx.RGB(0, 132, 209), gfx.RGB(0, 188, 255)) })
+
+// headerMarks tells in a column's heading that a rule of the filter builder is on it.
+func (view *resultGrid) headerMarks(column int) []datagrid.HeaderMark {
+	table := view.pane.tab.table
+	if table == nil || !table.filter.filters(view.set.result.Columns[view.set.column(column)]) {
+		return nil
+	}
+	return []datagrid.HeaderMark{{Icon: &lucide.Funnel, Color: filteredInk}}
+}
+
 // headerButtons are the buttons of a column's heading, as they stand.
 func (view *resultGrid) headerButtons(column int) []datagrid.HeaderButton {
 	name := view.columns[column].Title
@@ -41,10 +55,14 @@ func (view *resultGrid) headerButtons(column int) []datagrid.HeaderButton {
 	if place := view.set.column(column); len(view.set.view.values[place]) > 0 || view.set.view.conditions[place] != nil {
 		more.On, more.Icon = true, &lucide.Funnel
 	}
-	if view.formatted(view.set.column(column)) {
-		return []datagrid.HeaderButton{{Icon: &formattedBadge, Label: "Formatted display is active"}, sort, more}
+	buttons := []datagrid.HeaderButton{sort, more}
+	if view.set.result.unsorted {
+		buttons = buttons[1:]
 	}
-	return []datagrid.HeaderButton{sort, more}
+	if view.formatted(view.set.column(column)) {
+		return append([]datagrid.HeaderButton{{Icon: &formattedBadge, Label: "Formatted display is active"}}, buttons...)
+	}
+	return buttons
 }
 
 // press opens the menu of a button in the heading of a column of the grid.
@@ -55,6 +73,9 @@ func (view *resultGrid) pressHeading(column, button int, at gfx.Rect) {
 		if button--; button < 0 {
 			h.format.begin(view, h.column)
 		}
+	}
+	if view.set.result.unsorted {
+		button++ // there is no button to sort in front of the others
 	}
 	h.sorting, h.more, h.filter.open = button == sortButton, button == moreButton, false
 }

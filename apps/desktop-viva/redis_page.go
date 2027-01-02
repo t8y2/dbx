@@ -277,21 +277,42 @@ const (
 
 func (p *redisPage) declareDetails() {
 	p.viewer.show(p.details.follow(p.keys.selected))
+	sides := []struct {
+		name string
+		icon gfx.Icon
+	}{detailSide: {"Key detail", lucide.KeyRound}, consoleSide: {"Command line", lucide.SquareTerminal}, pubsubSide: {"Pub/Sub", lucide.Radio}, slowLogSide: {"Slow Log", lucide.Clock}}
+	// Where the names do not fit beside each other, only the chosen tab keeps its own, and
+	// where that does not fit either, none does, so that no name is cut.
+	const icons, padding = 4*(16+14) + 3*4 + 4, 24
+	room := p.area.Width - p.split.Pos - padding
+	if p.side == consoleSide {
+		room -= 56 // its two buttons at the right
+	}
+	needed, chosen := float32(icons), float32(icons)
+	for i, side := range sides {
+		name := 6 + ui.Canvas().TextWidthStyle(tr(side.name), gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium})
+		if needed += name; redisSide(i) == p.side {
+			chosen += name
+		}
+	}
 	ui.Row().FillWidth().Height(36).Shrink(0).PadX(12).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
 		ui.Row().Height(28).Pad(2).Gap(4).Radius(8).Background(muted).Items(ui.Center).Children(func() {
-			for i, side := range []struct {
-				name string
-				icon gfx.Icon
-			}{detailSide: {"Key detail", lucide.KeyRound}, consoleSide: {"Command line", lucide.SquareTerminal}, pubsubSide: {"Pub/Sub", lucide.Radio}, slowLogSide: {"Slow Log", lucide.Clock}} {
+			for i, side := range sides {
 				button := ui.ButtonBase(tr(side.name)).Height(24).PadX(8).Gap(6).Shrink(1).MinWidth(0).Center().Radius(6).Focus(focusLook())
 				tint := mutedInk
 				if p.side == redisSide(i) {
 					button.Background(paper).Shadow(gfx.ShadowSM)
 					tint = ink
 				}
+				named := p.area.Width == 0 || room >= needed || room >= chosen && p.side == redisSide(i)
+				if !named {
+					button.Tooltip(tr(side.name))
+				}
 				button.Children(func() {
 					ui.Icon(side.icon).Size(14, 14).Shrink(0).Color(tint)
-					ui.Text(tr(side.name)).FontSize(12).Weight(gfx.WeightMedium).Color(tint).Ellipsis()
+					if named {
+						ui.Text(tr(side.name)).FontSize(12).Weight(gfx.WeightMedium).Color(tint).Ellipsis()
+					}
 				})
 				if button.Clicked() {
 					ui.After(func() { p.showSide(redisSide(i)) })

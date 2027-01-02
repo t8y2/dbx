@@ -23,10 +23,11 @@ import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
 import { buildSidebarDdlTemplateSql, formatSidebarDdlTemplateForDisplay } from "@/lib/sidebar/sidebarDdlTemplate";
 import { qualifiedNameForSidebarNode } from "@/lib/sidebar/sidebarTableNameCopy";
-import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
-import { shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
+import { applyTableDdlPreviewPreferences, ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
+import { applyDdlTextPreferences, shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
+import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { pasteTableModeCopiesData, tableDataCopyColumnOptions } from "@/lib/table/tableClipboard";
 import { buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
@@ -46,7 +47,7 @@ export function prepare(json: string): void {
 
 export const prepared = () => reply;
 
-const actions = { template, ddl, names, document, structure, clone, menus, objectTemplate, eachTable, renameDatabase, databaseDdl, model, modelTemplate };
+const actions = { template, viewer, layout, ddl, names, document, structure, clone, menus, objectTemplate, eachTable, renameDatabase, databaseDdl, model, modelTemplate, viewDdl };
 
 const objectTypes = { VIEW: "VIEW", MATERIALIZED_VIEW: "MATERIALIZED_VIEW" } as Record<string, any>;
 const place = (table: any) => [table.connectionId, table.database, table.schema || table.database, table.name] as const;
@@ -78,6 +79,37 @@ async function template({ connection, identifierQuote, settings, tables, kind, r
   return { sql: parts.length === 1 ? parts[0] : joinExportedDdls(parts), conflicts };
 }
 
+/** loadDdl of DdlViewDialog.vue. */
+async function viewer({ connection, identifierQuote, settings, tables }: any) {
+  const [table] = tables;
+  const type = effectiveDatabaseTypeForConnection(connection);
+  const ddl = await api.getTableDisplayDdl(...place(table), objectTypes[table.kind]);
+  const dialect = ddlFormatDialectFor({ databaseType: type });
+  const schema = table.schema || undefined;
+  const quoteIdentifiers = settings.generateSqlQuoteIdentifiers ?? true;
+  const formatted = await formatDdlForDisplay(
+    ddl,
+    {
+      dialect,
+      databaseType: type,
+      database: table.database,
+      schema,
+      identifierQuote,
+      includeDatabaseName: supportsDdlSchemaPreference(type) ? true : (settings.generateSqlIncludeDatabaseName ?? false),
+      quoteIdentifiers,
+      quoteFoldingDialect: ddlQuoteFoldingDialectFor({ connection, databaseType: type }),
+    },
+    settings.sqlFormatter,
+  );
+  const show = (sql: string) => applyDdlTextPreferences(sql, type, ddlTextPreferencesFrom(settings), { dialect, schema, quoteIdentifiers, identifierQuote });
+  return { original: show(ddl), formatted: show(formatted) };
+}
+
+/** loadSource of ObjectSourceDialog.vue, which shows a source laid out. */
+async function layout({ connection, settings, sql }: any) {
+  return { sql: await formatSqlForDisplay(sql, sqlFormatDialectForDbType(effectiveDatabaseTypeForConnection(connection)), settings.sqlFormatter), conflicts: [] };
+}
+
 /** presentSidebarDdlTemplate of SidebarTreeRuntimeHost.vue. */
 async function ddl({ connection, identifierQuote, settings, tables }: any) {
   const type = effectiveDatabaseTypeForConnection(connection);
@@ -104,6 +136,34 @@ async function ddl({ connection, identifierQuote, settings, tables }: any) {
       ),
   );
   return { sql, conflicts: [] };
+}
+
+/** The text DdlViewDialog.vue shows first for a table: formatted as the settings say, which
+ * also leaves out the name of the database, or as the server has it. */
+async function viewDdl({ connection, identifierQuote, settings, tables: [table], ddl }: any) {
+  const type = effectiveDatabaseTypeForConnection(connection);
+  const dialect = sqlFormatDialectForDbType(type);
+  const quoteIdentifiers = settings.generateSqlQuoteIdentifiers ?? true;
+  // What the switches of the DDL settings leave in is applied to either form.
+  const shown = (sql: string) => applyDdlTextPreferences(sql, type, ddlTextPreferencesFrom(settings), { dialect, quoteIdentifiers, identifierQuote });
+  if (resolveInitialDdlDisplayMode(settings.ddlDisplayMode, type) === "original") return shown(ddl);
+  const formatted = await formatDdlForDisplay(
+    ddl,
+    {
+      dialect,
+      databaseType: type,
+      database: table.database,
+      schema: table.schema || undefined,
+      identifierQuote,
+      includeDatabaseName: supportsDdlSchemaPreference(type) ? true : (settings.generateSqlIncludeDatabaseName ?? false),
+      quoteIdentifiers,
+      quoteFoldingDialect: sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(connection) ?? type),
+      excludeDdlStorage: !(settings.includeDdlStorage ?? false),
+      compactDdlSql: settings.compactDdlSql ?? true,
+    },
+    settings.sqlFormatter,
+  );
+  return shown(formatted);
 }
 
 /** copyQualifiedName of SidebarTreeRuntimeHost.vue. */

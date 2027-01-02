@@ -82,3 +82,29 @@ func TestAValueBecomesTheTextOfARule(t *testing.T) {
 		t.Error("a number that was typed is not found among the values")
 	}
 }
+
+// The funnel in a heading is for a rule that WHERE has.
+func TestTheColumnsOfTheRules(t *testing.T) {
+	page := &tablePage{tab: &queryTab{workspace: testWorkspace()}}
+	page.where.init(page, whereCondition)
+	b := &filterBuilder{table: page}
+	rule := b.add()
+	rule.Column = "power"
+	if b.filters("power") {
+		t.Error("a rule without a value filters")
+	}
+	rule.Value, b.written = "60", `"power" = 60`
+	page.where.set(b.written)
+	if !b.filters("power") || b.filters("id") {
+		t.Error("the rule is on power alone")
+	}
+	rule.off = true
+	if b.filters("power") {
+		t.Error("a rule that is off filters")
+	}
+	rule.off = false
+	page.where.set("id = 1")
+	if b.filters("power") {
+		t.Error("a rule that WHERE no longer has filters")
+	}
+}

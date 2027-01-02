@@ -162,7 +162,7 @@ func (p *hbasePage) read(then func()) {
 
 func (p *hbasePage) show(rows *hbaseRows) {
 	pane := &p.rows.results
-	set := queryResult{Columns: rows.Columns, ColumnTypes: rows.Types, Rows: rows.Rows, ExecutionMS: -1} // which the web client does not tell
+	set := queryResult{Columns: rows.Columns, ColumnTypes: rows.Types, Rows: rows.Rows, ExecutionMS: -1, unsorted: true} // the web client does not tell the time
 	pane.problem.message = ""
 	p.shown = rows
 	if result := pane.current(); result != nil && slices.Equal(result.result.Columns, set.Columns) {
@@ -318,29 +318,40 @@ func (p *hbasePage) declareBar() {
 		if p.exact {
 			hint = "Row key"
 		}
-		read = ui.TextField(&p.key, tr(hint), tr(hint)).Size(300, 28).FontSize(12).Submitted()
+		read = ui.TextField(&p.key, tr(hint), tr(hint)).Size(320, 28).FontSize(12).Submitted()
 		if !p.exact {
 			limit := hbaseLimit()
-			ui.Select(&limit, hbaseLimits, func(n int) string { return fmt.Sprintf("%d %s", n, tr("rows")) }).Label(tr("rows")).Width(104).Height(28).FontSize(12)
+			ui.Select(&limit, hbaseLimits, func(n int) string { return fmt.Sprintf("%d %s", n, tr("rows")) }).Label(tr("rows")).Width(96).Height(28).FontSize(12)
 			if limit != hbaseLimit() {
 				w.keepPreferences(func(p *preferences) { p.HBaseRows = limit })
 			}
 		}
-		if enabled(workButton("Refresh", outlineButton, &lucide.RefreshCw), !busy).Clicked() {
+		// Those of the web client are narrower than the buttons of other toolbars.
+		if enabled(workButton("Refresh", outlineButton, &lucide.RefreshCw), !busy).PadX(8).Gap(6).Clicked() {
 			read = true
 		}
-		if saidButton(trIn("hbase.schema", "Schema"), outlineButton, &lucide.Braces).Clicked() {
+		if saidButton(trIn("hbase.schema", "Schema"), outlineButton, &lucide.Braces).PadX(8).Gap(6).Clicked() {
 			p.details = true
 			p.learn(func() {})
 		}
 		if !writes {
 			return
 		}
-		if enabled(workButton("Write row", outlineButton, &lucide.Plus), !p.learning).Clicked() {
+		if enabled(workButton("Write row", outlineButton, &lucide.Plus), !p.learning).PadX(8).Gap(6).Clicked() {
 			ui.After(func() { p.learn(func() { p.row.start(p) }) })
 		}
-		if workButton("Create table", outlineButton, &lucide.TableProperties).Clicked() {
+		if workButton("Create table", outlineButton, &lucide.TableProperties).PadX(8).Gap(6).Clicked() {
 			w.hbase.ask(p.at)
+		}
+		if pane := &p.rows.results; pane.showsGrid(pane.current()) {
+			find := meiliIcon("Go to column", lucide.Columns3, 28, ink)
+			if pane.columns.finding {
+				find.Background(accent)
+			}
+			if find.Clicked() {
+				pane.columns.finding = !pane.columns.finding
+				pane.columns.find.SetText("")
+			}
 		}
 		if meiliIcon("Delete table", lucide.Trash2, 28, danger).Clicked() {
 			ui.After(func() { w.dropHBase(p.at, p.table) })
@@ -443,7 +454,8 @@ func (f *hbaseRowForm) declare(p *hbasePage) {
 			if f.failure != "" {
 				meiliFailure(f.failure)
 			}
-			ui.TextArea(&f.text, tr("Write row"), "").FillWidth().Height(256).MinHeight(1).Pad(12).Radius(6).Border(1, hairline).FontSize(12).LineHeight(18).Mono().ReadOnly(f.busy)
+			ui.TextArea(&f.text, tr("Write row"), "").FillWidth().Height(256).MinHeight(1).Pad(12).Radius(6).Border(1, hairline).FontSize(12).LineHeight(16).Mono().ReadOnly(f.busy).
+				Focused(ui.Look{}.Ring(1, ring)) // however the keyboard got there, as focus: of the web client
 		})
 	}, func() {
 		ui.Spacer()

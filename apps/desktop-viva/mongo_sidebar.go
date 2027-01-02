@@ -64,7 +64,7 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 		switch {
 		case n.kind == gridFSNode:
 		case n.kind == databaseNode:
-			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+			showKeys(item("New Query", lucide.FilePlus2, func() { s.newQuery(n) }), "newQuery")
 			if writes {
 				item("Create Collection", lucide.Plus, func() { w.createCollection(n.at) })
 			}
@@ -84,7 +84,7 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			copyName()
 			menu.Separator()
 			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
-			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+			showKeys(item("New Query", lucide.FilePlus2, func() { s.newQuery(n) }), "newQuery")
 			if writes && n.object.TableType != "VIEW" {
 				item("Manage Indexes", lucide.PencilRuler, func() { w.manageMongoIndexes(n.request()) })
 			}
@@ -99,7 +99,7 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 				formats.RowHeight(24)
 				formats.FontSize(13)
 				for _, format := range mongoExportFormats {
-					if formats.Item(tr(format.label)).Clicked() {
+					if formats.Item(tr(format.label)).Icon(lucide.Upload).Clicked() {
 						ui.After(func() { w.exportDocuments(mongoExport{target: n.at, Collection: n.object.Name}, format) })
 					}
 				}

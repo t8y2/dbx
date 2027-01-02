@@ -19,6 +19,8 @@ type queryResult struct {
 	Truncated    bool            `json:"truncated"`
 	Messages     []serverMessage `json:"messages"`
 	Body         string          `json:"elasticsearch_raw_body"` // the answer the rows were taken from
+	// unsorted is set where the web client offers no sorting by a column.
+	unsorted bool
 
 	// shortened are the cells that hold only the start of their value.
 	shortened map[datagrid.Cell]bool

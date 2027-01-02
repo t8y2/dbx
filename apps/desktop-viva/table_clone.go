@@ -212,7 +212,7 @@ func (s *sidebar) cloneItems(menu *ui.MenuItems, n *treeNode) {
 // pasteItem offers to paste what was copied: beside itself as copies, and elsewhere with a
 // transfer.
 func (s *sidebar) pasteItem(menu *ui.MenuItems, n *treeNode, icon gfx.Icon) {
-	if len(s.copied) == 0 {
+	if _, view := s.copiedView(); view || len(s.copied) == 0 {
 		return
 	}
 	w, tables := s.workspace, s.copied

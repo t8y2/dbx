@@ -72,23 +72,24 @@ func (w *workspace) declareToolbar() {
 			}
 			w.declareShortcutDropdown(center)
 		})
-		w.declareMoreTools()
-		ui.Spacer().Draw(func(d *ui.DrawContext) { w.fitShortcutTools(d.Rect.Width, d) })
-		labels := w.panes.layout.ToolbarLabels
-		ui.Row().Gap(2).Children(func() {
+		labels, tools := w.panes.layout.ToolbarLabels, w.rightTools()
+		named, moved := squeezed(w.squeeze, labels, len(tools))
+		w.declareMoreTools(tools[:moved])
+		ui.Spacer().Draw(func(d *ui.DrawContext) {
+			w.fitShortcutTools(d.Rect.Width, d)
+			w.fitToolbar(d, tools)
+		})
+		ui.Row().Gap(2).Shrink(0).Children(func() {
 			w.declareShortcutTools()
-			w.declareTasks(labels)
-			w.dockToggle("SQL Library", lucide.BookMarked, labels, libraryDock)
-			w.dockToggle("History", lucide.History, labels, historyDock)
-			w.dockToggle("AI", lucide.Bot, labels, aiDock)
-			icon := map[themeMode]gfx.Icon{lightMode: lucide.Sun, darkMode: lucide.Moon, systemMode: lucide.SunMoon}[w.look.mode]
-			if toolbarIcon("Theme", icon, labels).Tooltip(tr("Theme")).Clicked() {
-				mode := w.look.mode.next()
-				w.setTheme(mode)
-				w.toaster.Show(trf("Theme: %s", mode.label()), "", ui.ToastDefault)
-			}
-			if toolbarIcon("GitHub", lucide.GitHub, labels).Tooltip(tr("GitHub")).Clicked() {
-				w.openURL("https://github.com/t8y2/dbx")
+			w.declareTasks(named)
+			for _, tool := range tools[moved:] {
+				button := toolbarIcon(tool.label, tool.icon, named).Tooltip(tr(tool.label))
+				if tool.open {
+					markOpen(button)
+				}
+				if button.Clicked() {
+					tool.press()
+				}
 			}
 		})
 		hint, chevrons := "Show right toolbar labels", lucide.ChevronsLeft
@@ -110,8 +111,73 @@ func (w *workspace) declareToolbar() {
 	})
 }
 
+// rightTool is a button of the right side that a narrow window has in More instead.
+type rightTool struct {
+	label string
+	icon  gfx.Icon
+	open  bool   // its panel is
+	press func() // called while the button that was pressed is declared
+}
+
+// rightTools are those buttons, in the order in which they give way.
+func (w *workspace) rightTools() []rightTool {
+	panel := func(label string, icon gfx.Icon, at dockPanel) rightTool {
+		return rightTool{label, icon, w.dock.open == at, func() { ui.After(func() { w.toggleDock(at) }) }}
+	}
+	icon := map[themeMode]gfx.Icon{lightMode: lucide.Sun, darkMode: lucide.Moon, systemMode: lucide.SunMoon}[w.look.mode]
+	return []rightTool{
+		panel("SQL Library", lucide.BookMarked, libraryDock),
+		panel("History", lucide.History, historyDock),
+		panel("AI", lucide.Bot, aiDock),
+		{label: "Theme", icon: icon, press: func() {
+			mode := w.look.mode.next()
+			w.setTheme(mode)
+			w.toaster.Show(trf("Theme: %s", mode.label()), "", ui.ToastDefault)
+		}},
+		{label: "GitHub", icon: lucide.GitHub, press: func() { w.openURL("https://github.com/t8y2/dbx") }},
+	}
+}
+
+// squeezed tells what is left of the right side after it gave way so many times: whether
+// its buttons have names, and how many of them are in More.
+func squeezed(times int, labels bool, tools int) (named bool, moved int) {
+	if named = labels && times == 0; labels {
+		times-- // the first time took the names
+	}
+	return named, max(min(times, tools), 0)
+}
+
+// fitToolbar is told how much of the toolbar is unused. As in the web client, a window
+// without room first loses the names of the right side, and then buttons to More.
+func (w *workspace) fitToolbar(d *ui.DrawContext, tools []rightTool) {
+	labels, unused, times := w.panes.layout.ToolbarLabels, d.Rect.Width, w.squeeze
+	most := len(tools)
+	if labels {
+		most++
+	}
+	// What comes back needs room, or it would be gone again in the next paint.
+	back := float32(48)
+	if named, _ := squeezed(times-1, labels, len(tools)); named && times == 1 {
+		for _, tool := range tools {
+			back += d.Canvas.TextWidthStyle(tr(tool.label), gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium}) + 4
+		}
+	}
+	switch {
+	case times > most:
+		times = most
+	case unused < 1 && times < most:
+		times++
+	case unused > back && times > 0:
+		times--
+	}
+	if times != w.squeeze {
+		w.squeeze = times
+		d.Canvas.RequestFrame()
+	}
+}
+
 // declareMoreTools is the menu of what has no button of its own.
-func (w *workspace) declareMoreTools() {
+func (w *workspace) declareMoreTools(moved []rightTool) {
 	more := toolbarButton("More").PadX(8).Gap(4)
 	more.Children(func() {
 		ui.Text(tr("More")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(1)
@@ -137,6 +203,11 @@ func (w *workspace) declareMoreTools() {
 		item("Compare Schemas", lucide.GitCompareArrows, connected, func() { w.compareSchemasFrom(target{}) })
 		item("Compare Data", lucide.TableProperties, connected, func() { w.compareDataFrom(target{}, "") })
 		item("Database Backups", lucide.CalendarClock, true, w.openBackups)
+		for _, tool := range moved {
+			if menu.Item(tr(tool.label)).Icon(tool.icon).Clicked() {
+				tool.press()
+			}
+		}
 	})
 }
 

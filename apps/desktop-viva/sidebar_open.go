@@ -95,12 +95,29 @@ func (s *sidebar) readsSource(n *treeNode) bool {
 	return n.of.hasSource()
 }
 
-func (s *sidebar) openSource(n *treeNode) {
+func (s *sidebar) openSource(n *treeNode) { s.showSource(n, true) }
+
+// viewSource is openSource for a source that is to be read, which a dialog keeps from
+// being changed until asked.
+func (s *sidebar) viewSource(n *treeNode) { s.showSource(n, false) }
+
+func (s *sidebar) showSource(n *treeNode, editing bool) {
 	if n.of != tableKind {
-		s.workspace.openSource(n.request(), n.label)
+		if prefs.SourceOpenMode == openInDialog {
+			s.source.show(s.workspace, n.request(), n.label, editing)
+		} else {
+			s.workspace.openSource(n.request(), n.label)
+		}
 		return
 	}
-	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, trf("DDL - %s", n.label), sql) })
+	n.failure = ""
+	s.workspace.tableDDL(n.request(), func(sql string, err error) {
+		if err != nil {
+			n.failure = err.Error()
+			return
+		}
+		s.openTab(n, trf("DDL - %s", n.label), sql)
+	})
 }
 
 func (s *sidebar) newQuery(n *treeNode) {

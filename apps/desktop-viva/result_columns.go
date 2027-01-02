@@ -104,11 +104,12 @@ func (view *resultGrid) identical() []int {
 }
 
 func (view *resultGrid) hideIdenticalItem(menu *ui.MenuItems) {
-	columns, label := view.identical(), "Hide Columns with Identical Values"
+	columns := view.identical()
+	label := tr("Hide Columns with Identical Values")
 	if len(columns) > 0 {
-		label = fmt.Sprintf("%s (%d)", label, len(columns))
+		label = trf("Hide Columns with Identical Values (%d)", len(columns))
 	}
-	if menu.Item(tr(label)).Disabled(len(columns) == 0 || len(columns) == view.set.width()).Clicked() {
+	if menu.Item(label).Disabled(len(columns) == 0 || len(columns) == view.set.width()).Clicked() {
 		view.hide(columns)
 	}
 }
@@ -146,7 +147,7 @@ func (p *resultPane) declareColumnButtons(view *resultGrid) {
 		panels.finding = !panels.finding
 		panels.find.SetText("")
 	}
-	if view.set.source != nil && p.tab.kind() == queryKind && p.tab.documents == nil && p.tab.asker == nil {
+	if view.set.source != nil && p.tab.kind() == queryKind && p.tab.documents == nil && p.tab.asker == nil && p.current().Documents == nil {
 		ddl := p.actionButton("DDL", lucide.Table2, ink).Tooltip(tr("View DDL"))
 		if p.beside != nil && p.beside.drawer.open && p.beside.drawer.tab == ddlTab {
 			ddl.Background(accent)

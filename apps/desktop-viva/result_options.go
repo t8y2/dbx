@@ -20,7 +20,7 @@ type viewOptions struct {
 
 func (p *resultPane) declareViewOptions() {
 	current, o := p.current(), &p.options
-	if p.tab.table != nil || !p.showsGrid(current) {
+	if p.tab.table != nil || !p.showsGrid(current) && !p.showsFailure(current) {
 		return
 	}
 	button := paneButton("View options", func() { ui.Icon(lucide.Wrench).Size(16, 16).Color(ink) })

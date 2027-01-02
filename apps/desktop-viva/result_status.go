@@ -30,10 +30,13 @@ func (p *resultPane) declareStatus(r *statementResult) {
 	// What does not fit beside each other is below each other.
 	controls := func() {
 		p.declareStatistics(r)
-		if r.CountSQL != "" {
+		// The grid of the web client has a pager over vectors too, which has one page.
+		if r.CountSQL != "" || p.tab.vectors() {
 			p.declarePager(r)
 		}
-		p.declareExports(r)
+		if r.hasRows() {
+			p.declareExports(r)
+		}
 	}
 	bar := func() ui.Box {
 		return ui.Row().FillWidth().Height(32).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(barFill)
@@ -44,15 +47,19 @@ func (p *resultPane) declareStatus(r *statementResult) {
 	}
 	facts.Children(func() {
 		quiet := func(text string) { ui.Text(tr(text)).FontSize(12).Color(mutedInk) }
-		ui.Row().Shrink(0).Gap(3).Items(ui.Center).Children(func() {
-			word := "Total"
-			if r.result.Truncated {
-				word = "Loaded"
-			}
-			quiet(trf(word+" %d rows", len(r.result.Rows)))
-			p.declareTotal(r)
-		})
-		quiet(trf("%d columns", len(r.result.Columns)))
+		if r.hasRows() {
+			ui.Row().Shrink(0).Gap(3).Items(ui.Center).Children(func() {
+				word := "Total"
+				if r.result.Truncated {
+					word = "Loaded"
+				}
+				quiet(trf(word+" %d rows", len(r.result.Rows)))
+				p.declareTotal(r)
+			})
+			quiet(trf("%d columns", len(r.result.Columns)))
+		} else {
+			quiet(trf("%d rows affected", r.result.AffectedRows))
+		}
 		if r.result.Truncated {
 			ui.Text(tr("(truncated)")).FontSize(12).Color(warning)
 		}
@@ -66,10 +73,20 @@ func (p *resultPane) declareStatus(r *statementResult) {
 			prefix = "Current page SQL: "
 		}
 		page := ui.CurrentPage()
-		shown := ui.ButtonBase(tr("Copy SQL")).Basis(0).Grow(1).Tooltip(r.ExecutedSQL).Children(func() {
-			ui.Text(tr(prefix) + sql).FontSize(12).Color(mutedInk).Ellipsis().Basis(0).Grow(1)
+		copied := false
+		ui.Row().Basis(0).Grow(1).MinWidth(0).Gap(4).Items(ui.Center).Children(func() {
+			shown := ui.ButtonBase(tr("Copy SQL")).Shrink(1).MinWidth(0).Tooltip(r.ExecutedSQL).Children(func() {
+				ui.Text(tr(prefix) + sql).FontSize(12).Color(mutedInk).Ellipsis().Shrink(1).MinWidth(0)
+			})
+			copied = shown.Clicked()
+			if p.tab.table != nil {
+				button := ui.ButtonBase(tr("Copy")).Size(24, 24).Shrink(0).Radius(6).Center().
+					Tooltip(tr("Copy SQL")).Hover(ui.Look{}.Background(accent)).
+					Children(func() { ui.Icon(lucide.Copy).Size(12, 12).Color(mutedInk) })
+				copied = button.Clicked() || copied
+			}
 		})
-		if shown.Clicked() {
+		if copied {
 			_ = page.WriteClipboardText(r.ExecutedSQL)
 			p.say(tr("Copied"))
 		}
@@ -91,6 +108,17 @@ func duration(ms float64) string {
 
 // declareTotal is the size of the whole result, which a press counts.
 func (p *resultPane) declareTotal(r *statementResult) {
+	// The web client does not count what a command of the MongoDB shell found, it tells
+	// what came with the rows.
+	if r.Documents != nil {
+		switch {
+		case r.counted:
+			ui.Text(trf("(%d total)", r.total)).FontSize(12).Color(mutedInk)
+		case r.estimate > 0:
+			ui.Text(trf("(at least %d total)", r.estimate)).FontSize(12).Color(mutedInk)
+		}
+		return
+	}
 	if r.CountSQL == "" && r.estimate > 0 && !r.counted { // a lower bound that nothing counts
 		ui.Text(trf("(at least %d total)", r.estimate)).FontSize(12).Color(mutedInk)
 	}

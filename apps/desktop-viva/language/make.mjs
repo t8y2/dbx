@@ -21,7 +21,7 @@ const unused = new Set(
   "damengDump damengUserAdmin docs doltVersionControl migration nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug starrocksLayout xuguUserPermissions".split(" "),
 );
 // What is used of them all the same: the comparison of two texts, which etcd has too, and the name of the documentation.
-const used = new Set(["inlineCompare", "diffStats", "previousDifference", "nextDifference", "currentVersionContent", "publishVersionContent"].map((name) => `nacos.${name}`).concat("docs.title"));
+const used = new Set(["inlineCompare", "diffStats", "previousDifference", "nextDifference", "currentVersionContent", "publishVersionContent"].map((name) => `nacos.${name}`).concat("docs.title", ["dropIndex", "keepIndex", "indexPolicy", "incompleteMetadata", "committed", "rejected", "unknown", "notExecuted"].map((name) => `oceanbasePrimaryKey.${name}`), ["chooseObjects", "filter", "objectName", "owner", "grantOption", "incomplete", "sourceNotice", "limited", "managementHint", "noGrants", "privilege", "memberships", "bounded", "invalidObjectSelection", "directSqlNotice", "searchOwner", "currentUser", "users", "roles", "roleGrants", "systemGrants", "objectGrants", "columnGrants", "grantee", "unknownGrantor", "unknown", "readDetails", "loaded", "empty", "denied", "unavailable", "error", "unsupported", "full", "truncated", "notice", "searchObjects", "all", "accountUnavailable", "role"].map((name) => `oracleSecurity.${name}`)));
 
 // The locale files import each other the way a bundler reads it, without extensions.
 registerHooks({

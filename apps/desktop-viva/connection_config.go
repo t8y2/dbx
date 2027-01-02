@@ -82,6 +82,7 @@ type connectionConfig struct {
 	VisibleSchemas   map[string][]string `json:"visible_schemas"`
 	ShowSystem       bool                `json:"show_system_schemas"`
 	ShowUsers        *bool               `json:"show_user_admin"` // nil when they are
+	ShowLinks        *bool               `json:"show_database_links"`
 	LoadsAll         bool                `json:"sidebar_auto_load_all_tables"`
 	Watermark        *watermark          `json:"watermark"`
 

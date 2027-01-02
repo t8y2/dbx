@@ -183,14 +183,11 @@ func (e *sqlEditor) openDDL(table databaseObject) { e.tab.workspace.openDDL(e.ta
 
 func (w *workspace) openDDL(at target, table databaseObject) {
 	at.Schema = table.Schema
-	w.background.run(func() func() {
-		sql, err := w.core.ddl(at, table)
-		return func() {
-			if err != nil {
-				w.report(err)
-				return
-			}
-			w.openQuery(trf("DDL - %s", table.Name), at, sql)
+	w.tableDDL(objectRequest{target: at, Name: table.Name, Kind: table.treeKind()}, func(sql string, err error) {
+		if err != nil {
+			w.report(err)
+			return
 		}
+		w.openQuery(trf("DDL - %s", table.Name), at, sql)
 	})
 }

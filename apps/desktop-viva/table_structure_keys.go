@@ -25,6 +25,9 @@ type foreignKeyDraft struct {
 	OnDelete  string          `json:"onDelete"`
 	Original  json.RawMessage `json:"original,omitempty"`
 	Dropped   bool            `json:"markedForDrop"`
+	// State is that of a key of Oracle, once it is new or was read, and Read what it was.
+	State *keyState  `json:"oracleState,omitempty"`
+	Read  *oracleKey `json:"oracleOriginal,omitempty"`
 
 	number int
 }
@@ -51,6 +54,10 @@ func (s *tableStructure) addForeignKey() {
 	}
 	key := &foreignKeyDraft{Name: freeKeyName(s.page.object.Name, taken), number: s.number()}
 	key.ID = "new:" + strconv.Itoa(key.number)
+	if s.page.tab.databaseType() == "oracle" {
+		state := newKeyState
+		key.State = &state
+	}
 	s.foreignKeys = append(s.foreignKeys, key)
 }
 
@@ -71,6 +78,9 @@ func (s *tableStructure) declareForeignKeys() {
 
 func (s *tableStructure) declareForeignKey(key *foreignKeyDraft) {
 	enabled := !key.Dropped && !s.saving && s.limits().foreignKeys
+	oracle := s.page.tab.databaseType() == "oracle"
+	closed := oracle && key.State == nil // a key of Oracle is read before it is changed
+	enabled = enabled && !closed
 	card := ui.Column().FillWidth().Pad(6).Gap(6).Radius(6).Border(1, hairline)
 	if key.Dropped {
 		card.Background(danger.WithAlpha(0.05)).Opacity(0.6)
@@ -96,13 +106,27 @@ func (s *tableStructure) declareForeignKey(key *foreignKeyDraft) {
 			case key.Dropped:
 				label = trIn("structureEditor.restore", "Restore")
 			}
-			if s.limits().foreignKeys && s.rowCommand(label, icon).Clicked() {
-				ui.After(func() { s.dropForeignKey(key) })
+			if closed && s.rowCommand("Edit", lucide.Pencil).Disabled(s.oracle.opening || s.saving).Clicked() {
+				ui.After(func() { s.openKey(key) })
+			}
+			if s.limits().foreignKeys {
+				drop := s.rowCommand(label, icon).Disabled(closed || s.saving)
+				if closed {
+					drop.Opacity(0.5)
+				}
+				if drop.Clicked() {
+					ui.After(func() { s.dropForeignKey(key) })
+				}
 			}
 		})
+		if oracle && key.State != nil {
+			s.declareKeyState(key.State, enabled)
+		}
 		ui.Row().Gap(6).Children(func() {
 			s.declareRule(key, "delete", "On delete", &key.OnDelete, enabled)
-			s.declareRule(key, "update", "On update", &key.OnUpdate, enabled)
+			if !oracle { // which has no rule for it
+				s.declareRule(key, "update", "On update", &key.OnUpdate, enabled)
+			}
 		})
 		to := key.RefTable + "." + key.RefColumn
 		if key.RefSchema != "" {
@@ -135,7 +159,7 @@ func (s *tableStructure) declareRule(key *foreignKeyDraft, name, label string, r
 		ui.Row().Width(130).Radius(6).Border(1, hairline).Children(func() {
 			s.structureChoice(name+strconv.Itoa(key.number), label, words(*rule), "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 				for i, option := range keyRules {
-					if option == "RESTRICT" && s.limits().noRestrict {
+					if option == "RESTRICT" && (s.limits().noRestrict || s.page.tab.databaseType() == "oracle") {
 						continue
 					}
 					ui.KeyInt(i)

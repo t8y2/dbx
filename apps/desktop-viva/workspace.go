@@ -29,6 +29,7 @@ type connection struct {
 	// Shown changes with the databases and schemas that are to be shown.
 	Shown      string `json:"shown"`
 	HidesUsers bool   `json:"hides_users"`
+	HidesLinks bool   `json:"hides_links"`
 	LoadsAll   bool   `json:"loads_all"` // all tables of a database at once
 	connectionLook
 }
@@ -97,6 +98,7 @@ type workspace struct {
 	native       *app.Window // once it is open
 	recents      recents
 	tools        bool // the menu of the toolbar is open
+	squeeze      int  // how far the right side of a narrow toolbar has given way
 	groupEditor  tabGroupEditor
 	menuEditor   menuEditor
 	groupDrag    tabGroupDrag
@@ -119,6 +121,7 @@ type workspace struct {
 	toaster      ui.Toaster
 	changes      changes
 	routine      routineDialog
+	links        linkDialog // of Oracle
 	mongo        mongoParts
 	elastic      elasticParts
 	meili        meiliIndexForm
@@ -145,6 +148,7 @@ type workspace struct {
 	comparable     comparableConnections
 	dataCompare    dataCompare
 	schemaCompare  schemaCompare
+	mcp            mcpAsking
 }
 
 func (w *workspace) connection(id string) *connection {
@@ -270,12 +274,17 @@ func (w *workspace) view() {
 	w.fanOut.declare(w)
 	w.changes.declare(w)
 	w.routine.declare(w)
+	w.links.declare(w)
 	w.redis.declare(w)
 	w.nacos.declare(w)
 	// What a connection asks is over the dialog that opened it.
+	w.declareApproval()
 	w.declareServerQuestion()
 	w.declarePasswordQuestion()
 	w.declareReconnectQuestion()
+	w.sidebar.customizer.declare(w)
+	w.sidebar.ddl.declare(&w.sidebar)
+	w.sidebar.source.declare(w)
 	w.declareTransfer()
 	w.declareUnlockQuestion()
 	w.declareBatchTest()

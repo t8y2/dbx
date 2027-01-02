@@ -60,6 +60,7 @@ pub use admin::mq;
 pub use admin::mqtt;
 pub use admin::nacos;
 pub use ai::mcp_access;
+pub use ai::mcp_bridge;
 pub use ai::mcp_catalog;
 pub use ai::mcp_policy;
 pub use ai::plugin_mcp;

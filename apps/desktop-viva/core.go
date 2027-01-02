@@ -15,6 +15,7 @@ type sessionOptions struct {
 	StateDir    string            `json:"stateDir"`
 	OwnDir      string            `json:"ownDir"` // of this client, whatever StateDir is
 	Connections []json.RawMessage `json:"connections"`
+	Windowless  bool              `json:"windowless,omitempty"` // serves no MCP client
 }
 
 // target is the connection and database a call is for.

@@ -1,6 +1,7 @@
 //! The C ABI of dbx-core for the Viva desktop client. See `include/dbx_viva.h`.
 
 mod accounts;
+mod accounts_olap;
 mod admin;
 mod ai;
 mod ai_context;
@@ -48,6 +49,8 @@ mod kv;
 mod library;
 mod linked_servers;
 mod liveness;
+mod mcp;
+mod mcp_http;
 mod meili;
 mod methods;
 mod mongo;
@@ -63,6 +66,7 @@ mod mq_script;
 mod mqtt;
 mod nacos;
 mod objects;
+mod oracle;
 mod package_members;
 mod partiql;
 mod passwords;
@@ -106,6 +110,7 @@ mod table_structure;
 mod table_structure_agents;
 mod table_structure_mssql;
 mod table_structure_mysql;
+mod table_structure_rules;
 mod tables;
 mod tasks;
 mod timeouts;
@@ -116,6 +121,7 @@ mod tree;
 mod tunnels;
 mod updates;
 mod vectors;
+mod visible_schemas;
 mod window_choices;
 
 use std::ffi::{CStr, CString, c_char};

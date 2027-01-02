@@ -43,7 +43,11 @@ func (p *resultPane) declareSideButton(current *statementResult) {
 	if p.storedDocuments(current) == nil {
 		return
 	}
-	button := p.actionButton("JSON Preview", lucide.CodeXml, ink)
+	declare := p.actionButton
+	if p.compact { // it loses its name with the buttons beside it, as in the web client
+		declare = bareButton
+	}
+	button := declare("JSON Preview", lucide.CodeXml, ink)
 	if p.side.open {
 		button = button.Background(accent)
 	}

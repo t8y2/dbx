@@ -107,16 +107,21 @@ func helpMark(about string) {
 func checkLine(value *bool, label string) ui.Box {
 	line := ui.ToggleBase(value, label).Row().Gap(8).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
 	return line.Children(func() {
-		box := ui.Row().Size(16, 16).Shrink(0).Radius(3).Center().Border(1, nativeLine).Background(nativePaper)
-		if *value {
-			box.Border(1, nativeFill).Background(nativeFill)
-		}
-		box.Children(func() {
-			if *value {
-				ui.Icon(lucide.Check).Size(13, 13).Color(nativeMark)
-			}
-		})
+		nativeBox(*value)
 		ui.Text(tr(label)).FontSize(14).LineHeight(20).Color(ink)
+	})
+}
+
+// nativeBox is a checkbox of the browser's kind, without what ticks it.
+func nativeBox(on bool) {
+	box := ui.Row().Size(16, 16).Shrink(0).Radius(3).Center().Border(1, nativeLine).Background(nativePaper)
+	if on {
+		box.Border(1, nativeFill).Background(nativeFill)
+	}
+	box.Children(func() {
+		if on {
+			ui.Icon(lucide.Check).Size(13, 13).Color(nativeMark)
+		}
 	})
 }
 

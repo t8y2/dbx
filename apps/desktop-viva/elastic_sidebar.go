@@ -140,7 +140,7 @@ func (s *sidebar) declareElasticMenu(row ui.Box, n *treeNode) bool {
 				}
 			}).Icon(lucide.TableProperties)
 		}
-		item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+		showKeys(item("New Query", lucide.FilePlus2, func() { s.newQuery(n) }), "newQuery")
 		if !speaksElastic(w.databaseType(n.at)) {
 			return
 		}

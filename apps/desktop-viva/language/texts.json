@@ -25,6 +25,18 @@
     "Next: {time}": "databaseBackup.nextRun"
   },
   "add": {
+    "Enable {name}": {
+      "zh-CN": "启用 {name}",
+      "zh-TW": "啟用 {name}"
+    },
+    "{name}: permission": {
+      "zh-CN": "{name}：权限",
+      "zh-TW": "{name}：權限"
+    },
+    "{name}: visible": {
+      "zh-CN": "{name}：可见",
+      "zh-TW": "{name}：可見"
+    },
     "\n\nYour SQL is kept and comes back the next time DBX starts. What happened is in {log}": {
       "zh-CN": "\n\n你的 SQL 已保留，下次启动 DBX 时会恢复。详细信息在 {log}",
       "zh-TW": "\n\n你的 SQL 已保留，下次啟動 DBX 時會還原。詳細資訊在 {log}"

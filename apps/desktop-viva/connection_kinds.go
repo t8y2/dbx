@@ -337,9 +337,12 @@ func (k *connectionKind) choosesDatabases() bool {
 	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", pluginDatabase, "cloudflare-d1", "salesforce", "consul", "solr", "meilisearch")
 }
 
-// showsUsers reports whether the tree has an entry for the users of the server.
-func (k *connectionKind) showsUsers() bool { return hasUserEntry(k.databaseType) }
+// hasLinks reports whether the tree has an entry for the database links of the server.
+func hasLinks(databaseType string) bool {
+	return databaseType == "oracle" || databaseType == "oceanbase-oracle"
+}
 
-func hasUserEntry(databaseType string) bool {
-	return databaseType == "postgres" || databaseType == "mysql"
+// showsUsers reports whether the tree has an entry for the users of the server.
+func (k *connectionKind) showsUsers() bool {
+	return hasUserEntry(effectiveType(k.databaseType, k.profile))
 }

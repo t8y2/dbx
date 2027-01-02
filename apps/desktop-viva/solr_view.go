@@ -385,7 +385,9 @@ func (p *solrPage) declareCores(shown *solrView) {
 			p.actions = solrActions{creating: true, set: "_default"}
 		}
 	})
-	solrTable([]solrColumn{{trIn("solrAdmin.core.name", "Core"), 0, 150}, {tr("Docs"), 120, 148}, {tr("Size"), -100, 133}, {tr("Segs"), -70, 86}, {tr("Uptime"), -110, 119}, {tr("Actions"), 168, 298}}, len(shown.Cores), func(row, column int) {
+	columns := []solrColumn{{name: trIn("solrAdmin.core.name", "Core")}, {name: tr("Docs"), width: 120}, {name: tr("Size"), width: -100}, {name: tr("Segs"), width: -70}, {name: tr("Uptime"), width: -110}, {name: tr("Actions"), width: 168}}
+	shareByContent(columns, shown.Cores)
+	solrTable(columns, len(shown.Cores), func(row, column int) {
 		core := &shown.Cores[row]
 		switch column {
 		case 0:
@@ -412,7 +414,7 @@ func (p *solrPage) declareCores(shown *solrView) {
 					tint = danger
 				}
 				what := action.name()
-				button := ui.ButtonBase(what+" "+core.Name).Size(30, 24).MarginY(3).Radius(6).Center().Background(raised).Border(1, hairline).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(what)
+				button := ui.ButtonBase(what+" "+core.Name).Size(32, 24).MarginY(6).Radius(6).Center().Background(raised).Border(1, hairline).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(what)
 				if button.Children(func() { ui.Icon(action.icon).Size(12, 12).Color(tint) }).Clicked() {
 					p.askCommand(action.solrAction, core.Name)
 				}
@@ -420,6 +422,26 @@ func (p *solrPage) declareCores(shown *solrView) {
 		}
 	})
 	p.declareBelow()
+}
+
+// shareByContent shares a wide table out among its columns by what is widest in each, as the
+// table of a browser does.
+func shareByContent(columns []solrColumn, cores []solrCore) {
+	canvas := ui.Canvas()
+	heading, cell := gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium}, gfx.TextStyle{Size: 12, Mono: true}
+	const buttons = 4*32 + 3*4
+	for i := range columns {
+		widest := canvas.TextWidthStyle(columns[i].name, heading)
+		for _, core := range cores {
+			text := []string{core.Name, solrCount(core.Documents), solrSize(core.Size), solrCount(core.Segments), solrDuration(core.Uptime), ""}[i]
+			widest = max(widest, canvas.TextWidthStyle(text, cell))
+		}
+		// Every cell but the last has room after it.
+		columns[i].share = widest + 12
+		if i == len(columns)-1 {
+			columns[i].share = max(widest, buttons)
+		}
+	}
 }
 
 func (r *solrReplication) rows() [][4]string {

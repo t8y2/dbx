@@ -103,18 +103,6 @@ func (w *workspace) declareDock(page func()) {
 	})
 }
 
-// dockToggle is the button of a panel in the toolbar, with a dot under it while the panel
-// is open.
-func (w *workspace) dockToggle(label string, icon gfx.Icon, labeled bool, panel dockPanel) {
-	button := toolbarIcon(label, icon, labeled).Tooltip(tr(label))
-	if w.dock.open == panel {
-		markOpen(button)
-	}
-	if button.Clicked() {
-		ui.After(func() { w.toggleDock(panel) })
-	}
-}
-
 // markOpen puts a dot under a button of the toolbar whose panel or page is open.
 func markOpen(button ui.Box) {
 	button.Background(accent).DrawOver(func(d *ui.DrawContext) {

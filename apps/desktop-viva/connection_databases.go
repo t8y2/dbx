@@ -36,6 +36,9 @@ type databasePicker struct {
 	showSystem bool
 	search     [2]string
 	checked    [2]map[string]bool
+	// A choice of schemas in the sidebar can be applied to the other databases too.
+	offersOthers, others bool
+	saved                bool // with Save, not with Show all
 }
 
 const (
@@ -342,6 +345,9 @@ func (p *databasePicker) declare(d *connectionDialog) {
 				})
 			}
 			p.declareTransfer()
+			if p.offersOthers {
+				p.declareOthers()
+			}
 		})
 	}, func() {
 		filtered := !p.edits || d.config.VisibleDatabases != nil || len(wildcardsOf(p.typed)) > 0
@@ -361,6 +367,7 @@ func (p *databasePicker) declare(d *connectionDialog) {
 		cancel = textButton("Cancel", outlineButton, nil).Clicked()
 		if enabled(textButton("Save", primaryButton, nil), p.failure == "" && p.canSave()).Clicked() {
 			p.save(&d.config)
+			p.saved = true
 			p.open, p.applied = false, true
 		}
 	})
@@ -437,6 +444,19 @@ func (p *databasePicker) move(side int, names []string) {
 		}
 		delete(p.checked[side], name)
 	}
+}
+
+// declareOthers is the choice to apply that of the schemas to the other databases.
+func (p *databasePicker) declareOthers() {
+	const label = "Apply to other visible databases"
+	ui.Column().FillWidth().Gap(4).Children(func() {
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			box := ui.Checkbox(&p.others, tr(label)).Size(14, 14)
+			ui.Text(tr(label)).FontSize(14).Color(ink).LabelFor(box.N().ID)
+		})
+		ui.Wrap(tr("Replace filters in visible databases on this connection that contain any selected schema.")).
+			FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginLeft(22)
+	})
 }
 
 func (p *databasePicker) declareTransfer() {

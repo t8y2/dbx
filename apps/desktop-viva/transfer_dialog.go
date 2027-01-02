@@ -48,6 +48,7 @@ type dataTransfer struct {
 	filter     string
 	onlyPicked bool
 	first      []string // the tables to tick once they are listed
+	views      []string // ticked, with first, as the lists arrive
 
 	abilities transferAbilities
 	pair      [2]string // of connections the abilities are for
@@ -123,12 +124,15 @@ func (d *dataTransfer) list(w *workspace) {
 			}
 			for _, of := range objects {
 				group := &movedKind{kind: of.Kind, names: of.Names, picked: make([]bool, len(of.Names))}
-				if of.Kind == tableKind {
+				switch of.Kind {
+				case tableKind:
 					group.pickAll(true, func(name string) bool { return slices.Contains(d.first, name) })
+				case viewKind:
+					group.pickAll(true, func(name string) bool { return slices.Contains(d.views, name) })
 				}
 				d.kinds = append(d.kinds, group)
 			}
-			d.first = nil
+			d.first, d.views = nil, nil
 		}
 	})
 }

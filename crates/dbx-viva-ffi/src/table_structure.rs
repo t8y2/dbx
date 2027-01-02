@@ -9,12 +9,13 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use dbx_core::connection::AppState;
-use dbx_core::db::{ColumnInfo, ForeignKeyInfo, IndexInfo, TriggerInfo};
+use dbx_core::db::{ColumnInfo, ForeignKeyInfo, IndexInfo, MetadataIdentityMode, MetadataReadOptions, TriggerInfo};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::query::execute_statements_with_transaction_option;
 use dbx_core::schema::{
-    get_columns_core, get_table_comment_core, get_table_owner_core, list_data_types_core, list_foreign_keys_core,
-    list_indexes_core, list_invalid_indexes_core, list_tables_core, list_triggers_core, table_partition_status_core,
+    get_columns_core, get_table_comment_core, get_table_ddl_core, get_table_owner_core, list_data_types_core,
+    list_foreign_keys_core, list_indexes_core, list_invalid_indexes_core, list_tables_core, list_triggers_core,
+    list_triggers_core_with_options, table_partition_status_core,
 };
 use dbx_core::table_structure_sql::{
     ColumnExtra, ColumnIdentity, CreateTableDialectOptions, EditableStructureColumn, EditableStructureForeignKey,
@@ -24,13 +25,14 @@ use dbx_core::table_structure_sql::{
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::history::record_structure;
 use crate::session::{Session, Target, configured};
 use crate::table_structure_agents as agents;
 use crate::table_structure_mssql as mssql;
 use crate::table_structure_mysql::{self as mysql, MysqlOptions, MysqlTable};
+use crate::table_structure_rules;
 use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
 
 #[derive(Serialize)]
@@ -39,8 +41,9 @@ pub(crate) struct Structure {
     columns: Vec<EditableStructureColumn>,
     indexes: Vec<EditableStructureIndex>,
     foreign_keys: Vec<EditableStructureForeignKey>,
-    /// Those that can be changed.
-    triggers: Vec<EditableStructureTrigger>,
+    /// Those that can be changed, as drafts of the core whose original is all that was told:
+    /// the web client's code of Oracle compares it with what the server says.
+    triggers: Vec<Value>,
     comment: String,
     owner: Option<String>,
     types: Vec<DataType>,
@@ -69,7 +72,7 @@ struct DataType {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Draft {
     #[serde(flatten)]
-    object: ObjectRequest,
+    pub(crate) object: ObjectRequest,
     columns: Vec<EditableStructureColumn>,
     indexes: Vec<EditableStructureIndex>,
     foreign_keys: Vec<EditableStructureForeignKey>,
@@ -85,7 +88,7 @@ pub(crate) struct Draft {
     options: Option<MysqlOptions>,
     /// There is no such table yet.
     #[serde(default)]
-    creating: bool,
+    pub(crate) creating: bool,
 }
 
 /// The statements that make a change, and what is wrong with it.
@@ -114,6 +117,7 @@ pub(crate) struct AlterTableRequest {
 fn changes(database_type: DatabaseType) -> bool {
     use DatabaseType::*;
     matches!(database_type, Postgres | Mysql | Sqlite | Oracle | Dameng | Kingbase | SqlServer | ClickHouse | DuckDb)
+        || table_structure_rules::of(database_type).is_some()
 }
 
 impl Session {
@@ -121,19 +125,27 @@ impl Session {
         let ObjectRequest { target, name, .. } = request;
         self.run(move |state| async move {
             let config = configured(&state, &target.connection_id).await?;
-            let database_type = config.db_type;
+            let database_type = table_structure_rules::followed(&config);
             if !changes(database_type) {
                 return Err("The structure of tables of this database cannot be changed here".into());
             }
             let schema = query_schema_of(&config, &target);
             let (id, database) = (&target.connection_id, &target.database);
             let columns = get_columns_core(&state, id, database, &schema, &name).await?;
-            let indexes = list_indexes_core(&state, id, database, &schema, &name).await?;
-            let foreign_keys = list_foreign_keys_core(&state, id, database, &schema, &name).await?;
+            let rules = table_structure_rules::of(database_type);
+            // Not every database of the rules has these to ask for.
+            let indexes = match rules.is_none_or(|rules| rules.indexes) {
+                true => list_indexes_core(&state, id, database, &schema, &name).await?,
+                false => Vec::new(),
+            };
+            let foreign_keys = match rules.is_none_or(|rules| rules.foreign_keys) {
+                true => list_foreign_keys_core(&state, id, database, &schema, &name).await?,
+                false => Vec::new(),
+            };
             let comment = match get_table_comment_core(&state, id, database, &schema, &name).await {
                 Err(_) if matches!(database_type, DatabaseType::Sqlite | DatabaseType::DuckDb) => None, // they have none
-                // It has no lookup of its own; the web client takes the one of the table list.
-                Err(_) if database_type == DatabaseType::ClickHouse => {
+                // They have no lookup of their own; the web client takes the one of the table list.
+                Err(_) if database_type == DatabaseType::ClickHouse || rules.is_some() => {
                     let tables =
                         list_tables_core(&state, id, database, &schema, Some(&name), None, None, None, None).await?;
                     tables.into_iter().find(|table| table.name == name).and_then(|table| table.comment)
@@ -162,14 +174,19 @@ impl Session {
             }
             if database_type == DatabaseType::Mysql {
                 let triggers = list_triggers_core(&state, id, database, &schema, &name).await?;
-                structure.triggers = triggers.into_iter().map(trigger_draft).collect::<Result<_, _>>()?;
+                structure.triggers = triggers.into_iter().map(trigger_draft).collect();
                 let table = MysqlTable::read(&state, &target, &schema, &name).await;
                 structure.options = Some(table.options());
                 structure.choices = Some(mysql::Choices::read(&state, &target).await);
                 structure.mysql = Some(table);
             } else if database_type == DatabaseType::SqlServer {
                 let triggers = list_triggers_core(&state, id, database, &schema, &name).await?;
-                structure.triggers = triggers.into_iter().map(trigger_draft).collect::<Result<_, _>>()?;
+                structure.triggers = triggers.into_iter().map(trigger_draft).collect();
+            } else if database_type == DatabaseType::Oracle {
+                // What the web client's code compares a trigger with tells who it is exactly.
+                let exact = MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None };
+                let triggers = list_triggers_core_with_options(&state, id, database, &schema, &name, &exact).await?;
+                structure.triggers = triggers.into_iter().map(trigger_draft).collect();
             } else if database_type == DatabaseType::Postgres {
                 let status = table_partition_status_core(&state, id, database, &schema, &name).await.ok();
                 structure.partitioned = status.as_ref().is_none_or(|status| status.is_partitioned_parent);
@@ -184,7 +201,8 @@ impl Session {
         self.run(move |state| async move {
             let config = configured(&state, &target.connection_id).await?;
             let types = list_data_types_core(&state, &target.connection_id, &target.database).await.unwrap_or_default();
-            let mysql = config.db_type == DatabaseType::Mysql;
+            let database_type = table_structure_rules::followed(&config);
+            let mysql = database_type == DatabaseType::Mysql;
             let table = mysql.then(MysqlTable::default);
             Ok(Structure {
                 columns: Vec::new(),
@@ -193,7 +211,7 @@ impl Session {
                 triggers: Vec::new(),
                 comment: String::new(),
                 owner: None,
-                types: data_types(config.db_type, types),
+                types: data_types(database_type, types),
                 partitioned: false,
                 foreign: false,
                 options: table.as_ref().map(MysqlTable::options),
@@ -235,7 +253,17 @@ impl Session {
                 let made = table.option_statements(&options, &target.database, &changed, &columns);
                 (more.statements, more.warnings) = made?;
             }
-            let mut plan = build_table_structure_change_sql_plan(options, None).sql;
+            let mut starrocks = None;
+            if table_structure_rules::followed(&config) == DatabaseType::StarRocks {
+                let (id, database) = (&target.connection_id, &target.database);
+                let schema = query_schema_of(&config, &target);
+                let ddl = get_table_ddl_core(&state, id, database, &schema, &name, None).await?;
+                let server =
+                    state.connection_database_info(id, Some(database)).await.ok().flatten().unwrap_or_default();
+                let version = server.product_version.unwrap_or_default();
+                starrocks = Some(table_structure_rules::starrocks_table(&ddl, &version)?);
+            }
+            let mut plan = build_table_structure_change_sql_plan(options, starrocks).sql;
             if config.db_type == DatabaseType::Dameng {
                 let schema = query_schema_of(&config, &target);
                 agents::name_dropped_key(&state, &target, &schema, &name, &mut plan.statements).await?;
@@ -305,7 +333,7 @@ fn creation(
 }
 
 /// What `dbx-core` makes the statements from.
-fn change_options(config: &ConnectionConfig, draft: Draft) -> Result<TableStructureSqlOptions, String> {
+pub(crate) fn change_options(config: &ConnectionConfig, draft: Draft) -> Result<TableStructureSqlOptions, String> {
     let (mut columns, mut indexes) = (draft.columns, draft.indexes);
     if let Some(table) = &draft.mysql {
         table.keep_directions(&mut indexes);
@@ -324,7 +352,7 @@ fn change_options(config: &ConnectionConfig, draft: Draft) -> Result<TableStruct
     let engine =
         draft.mysql.as_ref().zip(draft.options.as_ref()).and_then(|(table, options)| table.new_engine(options));
     serde_json::from_value(json!({
-        "databaseType": config.db_type,
+        "databaseType": table_structure_rules::followed(config),
         "driverProfile": config.driver_profile,
         "schema": statement_schema(config, &draft.object.target),
         "tableName": draft.object.name,
@@ -353,16 +381,16 @@ fn changes_type(columns: &[EditableStructureColumn]) -> bool {
     columns.iter().any(changed)
 }
 
-fn trigger_draft(trigger: TriggerInfo) -> Result<EditableStructureTrigger, String> {
-    serde_json::from_value(json!({
+fn trigger_draft(trigger: TriggerInfo) -> Value {
+    json!({
         "id": format!("existing:{}", trigger.name),
         "name": trigger.name,
         "timing": trigger.timing,
         "event": trigger.event,
         "statement": trigger.statement,
+        "enabled": trigger.enabled,
         "original": trigger,
-    }))
-    .map_err(|error| error.to_string())
+    })
 }
 
 /// An index whose concurrent build was stopped is left behind, invalid, and has the name
@@ -439,7 +467,8 @@ fn column_draft(
     if matches!(
         database_type,
         DatabaseType::Oracle | DatabaseType::Dameng | DatabaseType::Kingbase | DatabaseType::SqlServer
-    ) {
+    ) || table_structure_rules::of(database_type).is_some()
+    {
         column.data_type = agents::whole_type(database_type, &column); // also what a change is told from
     }
     Ok(EditableStructureColumn {
@@ -673,6 +702,9 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
         let names = ["integer", "real", "text", "blob", "numeric"];
         return names.into_iter().map(|name| DataType { name: name.into(), length: Some("") }).collect();
     }
+    if let Some(rules) = table_structure_rules::of(database_type) {
+        return ruled_types(database_type, rules, listed);
+    }
     let own: Option<(&[&str], StartingLength)> = match database_type {
         DatabaseType::DuckDb => Some((DUCKDB_TYPES, duckdb_length)),
         DatabaseType::ClickHouse => Some((CLICKHOUSE_TYPES, |name| Some(if name == "decimal" { "10,0" } else { "" }))),
@@ -700,6 +732,28 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
         .map(|name| DataType { length: starting_length(&name.to_lowercase()), name })
+        .collect()
+}
+
+/// The types of the server and then those of the rules, as getDataTypeOptions of the web client.
+fn ruled_types(
+    database_type: DatabaseType,
+    rules: &'static table_structure_rules::Rules,
+    listed: Vec<String>,
+) -> Vec<DataType> {
+    let length = |name: &str| {
+        let known = rules.types.iter().find(|(known, _)| known.eq_ignore_ascii_case(name));
+        known.map_or(Some(""), |(_, length)| length.as_deref())
+    };
+    // StarRocks advertises types of MySQL that it does not have.
+    let listed = if database_type == DatabaseType::StarRocks { Vec::new() } else { listed };
+    let mut seen = HashSet::new();
+    listed
+        .into_iter()
+        .chain(rules.types.iter().map(|(name, _)| name.clone()))
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+        .map(|name| DataType { length: length(&name), name })
         .collect()
 }
 

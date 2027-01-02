@@ -364,7 +364,7 @@ func (v *graphView) declareCanvas(p *resultPane, current *statementResult) {
 		}
 		v.tellChoice()
 		v.diagram.View(diagram.Spec{
-			Label: tr("Graph"), Nodes: v.boxes, Edges: v.lines, Free: true, Straight: true, Margin: v.margin,
+			Label: tr("Graph"), Nodes: v.boxes, Edges: v.lines, Free: true, Straight: true, TurnLabels: true, Margin: v.margin,
 			MinZoom: graphLeastZoom, MaxZoom: graphMostZoom,
 			EdgeColor: graphEdgeInk, ChosenColor: graphChosenInk, LabelColor: graphCaptionInk, BadgeFill: paper,
 			Node: func(i int, zoom float32, box ui.Box) {
@@ -391,10 +391,8 @@ func (v *graphView) declareCanvas(p *resultPane, current *statementResult) {
 					v.places[id] = to
 				}
 			},
-			Open: func(i int) {
-				node := v.nodes[i]
-				ui.After(func() { v.expand(p, current, node) })
-			},
+			// It is an event, outside the paint that ui.After waits for.
+			Open: func(i int) { v.expand(p, current, v.nodes[i]) },
 		}).Fill()
 	})
 }

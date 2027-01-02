@@ -17,10 +17,11 @@ import (
 // happens to the table before the statements are applied.
 type tableStructure struct {
 	page        *tablePage
-	creating    bool            // there is no such table yet
-	keyed       bool            // a new table starts with a key column
-	applied     func()          // the statements ran; nil where the page goes on with the table
-	keep        func()          // keeps the drafts for later; nil where they can only be applied
+	creating    bool   // there is no such table yet
+	keyed       bool   // a new table starts with a key column
+	applied     func() // the statements ran; nil where the page goes on with the table
+	keep        func() // keeps the drafts for later; nil where they can only be applied
+	oracle      oracleParts
 	resumed     json.RawMessage // the drafts that were kept before, which it starts from
 	restored    string          // the draft as it was then
 	was         *structureInfo  // nil until it was read
@@ -144,7 +145,7 @@ type structureLimits struct {
 var limitsOf = map[string]*structureLimits{
 	"postgres": {name: "PostgreSQL", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, concurrent: true, indexFilter: true, presets: defaultPresets},
 	"mysql":    {name: "MySQL", columns: true, comments: true, moves: true, foreignKeys: true, triggers: true, indexTypes: mysqlIndexTypes, presets: timePresets},
-	"oracle": {name: "Oracle", columns: true, comments: true, constraints: true, indexTypes: oracleIndexTypes, presets: oraclePresets, column: "varchar2(255)",
+	"oracle": {name: "Oracle", columns: true, comments: true, foreignKeys: true, triggers: true, constraints: true, indexTypes: oracleIndexTypes, presets: oraclePresets, column: "varchar2(255)",
 		noExtended: true},
 	"clickhouse": {name: "ClickHouse", columns: true, comments: true, moves: true, presets: clickhousePresets, column: "String",
 		noExtended: true, noIndexing: true},
@@ -226,7 +227,8 @@ type changePlan struct {
 	Statements []string `json:"statements"`
 	Warnings   []string `json:"warnings"`
 	// Rebuilds is set when SQLite makes the table anew, which takes the drafts.
-	Rebuilds string `json:"rebuilds"`
+	Rebuilds string      `json:"rebuilds"`
+	oracle   *oraclePlan // instead of running the statements as they are
 }
 
 // changesStructure reports whether the structure of the table can be changed here.
@@ -234,9 +236,14 @@ func (t *tablePage) changesStructure() bool {
 	return t.tab.workspace.changesTables(t.object.target) && t.object.Kind == "TABLE"
 }
 
-func (s *tableStructure) limits() *structureLimits { return limitsOf[s.page.tab.databaseType()] }
+func (s *tableStructure) limits() *structureLimits { return limitsOf[s.databaseType()] }
 
-func (s *tableStructure) mysql() bool { return s.page.tab.databaseType() == "mysql" }
+func (s *tableStructure) mysql() bool { return s.databaseType() == "mysql" }
+
+// databaseType is the type whose table rules the connection follows.
+func (s *tableStructure) databaseType() string {
+	return s.page.tab.workspace.structureType(s.page.object.target)
+}
 
 func (t *tablePage) openStructure() { t.tab.workspace.openStructure(t.object) }
 
@@ -267,7 +274,7 @@ func (w *workspace) structureTab(title string, object objectRequest, creating bo
 
 // changesTables reports whether tables of a database can be made and changed here.
 func (w *workspace) changesTables(at target) bool {
-	return limitsOf[w.databaseType(at)] != nil && !at.isLinked()
+	return limitsOf[w.structureType(at)] != nil && !at.isLinked()
 }
 
 func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t, lists: lists{font: 11}} }
@@ -323,6 +330,7 @@ func (s *tableStructure) take(info *structureInfo) {
 	s.was, s.columns, s.indexes, s.foreignKeys, s.comment = info, info.Columns, info.Indexes, info.ForeignKeys, info.Comment
 	s.options, s.triggers = info.Options, info.Triggers
 	s.plan, s.chosen, s.lists.open = changePlan{}, 0, ""
+	s.oracle = oracleParts{}
 	if s.resumed != nil && !s.restore(s.resumed) {
 		s.resumed, s.problem = nil, trf(changedSinceDraft, s.page.object.Name)
 	}
@@ -375,7 +383,8 @@ func (s *tableStructure) draft() string {
 		Options         tableOptions       `json:"options"`
 		Triggers        []*triggerDraft    `json:"triggers"`
 		Creating        bool               `json:"creating,omitempty"`
-	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign, s.was.Mysql, s.options, s.triggers, s.creating})
+		Constraint      *constraintEdit    `json:"constraint,omitempty"` // of Oracle
+	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign, s.was.Mysql, s.options, s.triggers, s.creating, s.oracle.constraint.edit()})
 	return string(draft)
 }
 
@@ -390,10 +399,15 @@ func (s *tableStructure) keepPlan() {
 		return
 	}
 	s.planning = true
-	was, core := s.was, s.page.tab.workspace.core
+	was, core, oracle := s.was, s.page.tab.workspace.core, s.oracleRequest(draft)
 	s.page.tab.workspace.background.run(func() func() {
 		var plan changePlan
-		err := core.call("table.planChange", json.RawMessage(draft), &plan)
+		var err error
+		if oracle != nil {
+			plan, err = core.planOracle(oracle)
+		} else {
+			err = core.call("table.planChange", json.RawMessage(draft), &plan)
+		}
 		return func() {
 			s.planning = false
 			if s.was != was {
@@ -441,19 +455,24 @@ func (s *tableStructure) apply(done func(applied bool)) {
 // run changes the table and reads it again.
 func (s *tableStructure) run(plan changePlan, draft string, done func(applied bool)) {
 	s.saving, s.problem = true, ""
-	w, object := s.page.tab.workspace, s.page.object
+	w, object, creating := s.page.tab.workspace, s.page.object, s.creating
 	w.background.run(func() func() {
 		var nothing any
 		var source json.RawMessage
 		if plan.Rebuilds != "" {
 			source = json.RawMessage(draft)
 		}
-		err := w.core.call("table.alter", struct {
-			objectRequest
-			Statements []string        `json:"statements"`
-			Rebuilds   string          `json:"rebuilds,omitempty"`
-			Draft      json.RawMessage `json:"draft,omitempty"`
-		}{object, plan.Statements, plan.Rebuilds, source}, &nothing)
+		var err error
+		if plan.oracle != nil {
+			err = w.core.applyOracle(object, plan.oracle, creating)
+		} else {
+			err = w.core.call("table.alter", struct {
+				objectRequest
+				Statements []string        `json:"statements"`
+				Rebuilds   string          `json:"rebuilds,omitempty"`
+				Draft      json.RawMessage `json:"draft,omitempty"`
+			}{object, plan.Statements, plan.Rebuilds, source}, &nothing)
+		}
 		return func() {
 			s.saving = false
 			w.historyChanged()
@@ -554,7 +573,7 @@ func (s *tableStructure) insertColumn(at int, c *columnDraft) {
 	c.number = s.number()
 	c.ID = "new:" + strconv.Itoa(c.number)
 	s.columns = slices.Insert(s.columns, at, c)
-	s.chosen, s.focus = c.number, c.number
+	s.chosen, s.focus, s.reveal = c.number, c.number, c.number // it takes the keyboard once it is drawn
 }
 
 // columnAt is the place of the column with a number, or -1.
@@ -697,7 +716,8 @@ func (s *tableStructure) moveColumn(source, target gfx.ID) {
 func splitType(name string) (base, length string) {
 	name = strings.TrimSpace(name)
 	open, end := strings.IndexByte(name, '('), strings.LastIndexByte(name, ')')
-	if open < 0 || end < open {
+	// Parentheses inside <> belong to the element of a nested type, not to the column.
+	if open < 0 || end < open || strings.Contains(name[:open], "<") {
 		return name, ""
 	}
 	base, length = strings.TrimSpace(name[:open]), strings.TrimSpace(name[open+1:end])

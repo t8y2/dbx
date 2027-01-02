@@ -52,19 +52,23 @@ func newVectorPage(w *workspace, object objectRequest) *vectorPage {
 	p.about = vectorCollection{databaseType: w.databaseType(object.target), database: object.Database, id: firstText(object.Signature, object.Name)}
 	p.rows = newQueryTab(w, p.id, object.Name, object.target)
 	p.rows.asker, p.rows.output = p, true
-	p.rows.results.init(p.rows)
+	pane := &p.rows.results
+	pane.init(p.rows)
+	// As in the web client, a collection without rows on screen has the bar of an empty
+	// result below it.
+	pane.results = []*statementResult{pane.newResult(p.at, statementRun{ran: true, result: queryResult{ExecutionMS: -1}}, true)}
 	p.reset()
 	return p
 }
 
 func (*vectorPage) kind() tabKind       { return vectorsKind }
-func (p *vectorPage) baseTitle() string { return cmp.Or(p.title, p.object.Name) }
+func (p *vectorPage) baseTitle() string { return cmp.Or(p.title, p.about.id) } // as the web client names it
 func (*vectorPage) icon() (gfx.Icon, gfx.Color) {
 	return *vectorIcon.icon, vectorIcon.color
 }
 
 func (p *vectorPage) facts() [][2]string {
-	return append(p.serverPage.facts()[:2], [2]string{"Collection:", p.object.Name})
+	return append(p.serverPage.facts()[:2], [2]string{"Collection:", p.about.id})
 }
 
 func (p *vectorPage) closed() { p.rows.closed() }
@@ -171,33 +175,53 @@ func (p *vectorPage) refresh() {
 
 // send sends a request and shows what comes back; after a change, the collection.
 func (p *vectorPage) send(text string, changes bool) {
-	pane, core, at := &p.rows.results, p.workspace.core, p.at
+	tab, pane, core, at := p.rows, &p.rows.results, p.workspace.core, p.at
 	again := p.about.request(vectorBrowse, "", 0, true)
 	p.done, pane.problem.message = false, ""
+	where := tab.begin(at)
 	pane.load(func() func() {
-		reply, err := core.runQuery(at, place{}, text, resultPage{}, nil)
+		reply, err := core.runQuery(at, where, text, resultPage{}, nil)
 		if err == nil && changes {
 			text = again
-			reply, err = core.runQuery(at, place{}, text, resultPage{}, nil)
+			reply, err = core.runQuery(at, where, text, resultPage{}, nil)
 		}
+		tab.workspace.background.post(func() { tab.ended(where, reply.aftermath) })
 		return func() {
 			if err != nil {
 				pane.report("Query Error", err)
 				return
 			}
 			pane.show(at, text, reply)
-			wholeNumbers(pane.current())
+			asTheWebShows(pane.current())
 			pane.view, p.done = tableData, changes
 		}
 	})
 }
 
-// wholeNumbers writes the numbers of a result as the web client reads them, which has no
-// 3.0. The server's are floats where its fields are.
-func wholeNumbers(shown *statementResult) {
+// cancel gives the request up as the web client does: nothing waits for it any more, and
+// what was on screen stays.
+func (p *vectorPage) cancel() {
+	tab, w := p.rows, p.workspace
+	execution := tab.session.execution
+	if !tab.busy || execution == "" {
+		return
+	}
+	tab.runs++
+	tab.busy, tab.results.loading, tab.session.execution = false, false, ""
+	w.background.run(func() func() {
+		err := w.core.call("query.cancel", map[string]string{"execution": execution}, new(bool))
+		return func() { w.report(err) }
+	})
+}
+
+// asTheWebShows writes the numbers of a result as the web client reads them, which has no
+// 3.0: the server's are floats where its fields are. It does not tell how long a request
+// took either.
+func asTheWebShows(shown *statementResult) {
 	if shown == nil {
 		return
 	}
+	shown.result.ExecutionMS = -1
 	for _, row := range shown.result.Rows {
 		for i := range row {
 			if row[i].kind == numberValue {
@@ -258,8 +282,22 @@ func (p *vectorPage) declare() {
 				ui.Text(tr("Operation completed. The collection preview has been refreshed.")).FontSize(12).Color(emeraldInk).Ellipsis()
 			})
 		}
-		pane.declareAnswer()
+		p.declareResult()
 	})
+}
+
+// declareResult is what came back. The bar of the web client shows the request as it is
+// typed, whatever was sent last, and is below a result without rows too.
+func (p *vectorPage) declareResult() {
+	pane := &p.rows.results
+	current := pane.current()
+	if current != nil {
+		current.ExecutedSQL = p.request.Text()
+	}
+	pane.declareAnswer()
+	if current != nil && current == pane.current() && !current.hasRows() && !pane.loading {
+		pane.declareStatus(current)
+	}
 }
 
 // declareAnswer is the grid and the bar below it, without the bars for a query.

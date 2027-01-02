@@ -43,6 +43,11 @@ pub(crate) enum Event {
     Backup(bool),
     /// A connection ended, which the user did not do.
     Closed(Closed),
+    /// What the MCP bridge did or asks, as the web client's events of the same names.
+    Mcp {
+        event: &'static str,
+        payload: serde_json::Value,
+    },
     End,
 }
 
@@ -106,7 +111,13 @@ impl Session {
 
     /// Wait for the next question. It returns `End` once `end_prompts` was called.
     pub(crate) fn next_prompt(&self) -> Result<Event, String> {
-        Ok(self.wait(self.prompts.next()))
+        Ok(self.wait(async {
+            let mut event = self.prompts.next().await;
+            if let Event::Mcp { event, payload } = &mut event {
+                crate::mcp::prepare(&self.state, &self.mcp, event, payload).await;
+            }
+            event
+        }))
     }
 
     /// Answer a question. One the core gave up on is gone, which is not an error.

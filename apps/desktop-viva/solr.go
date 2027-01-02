@@ -492,7 +492,7 @@ func (a *solrActions) declareCommand(p *solrPage) {
 	cancelID := dialogPart("solr command", "cancel")
 	needs := a.action == solrRename || a.action == solrSwap
 	usable := !a.busy && (!needs || strings.TrimSpace(a.other) != "")
-	shown := dialog{name: "solr command", title: a.action.name(), icon: &lucide.TriangleAlert, width: 384, fills: needs}
+	shown := dialog{name: "solr command", title: a.action.name(), icon: &lucide.TriangleAlert, tint: danger, width: 384, fills: needs}
 	if !needs {
 		shown.focus = cancelID // the others begin with what is asked for
 	}
@@ -506,9 +506,9 @@ func (a *solrActions) declareCommand(p *solrPage) {
 					agreed = ui.TextField(&a.other, tr("New core name"), a.core).FillWidth().Height(32).Mono().FontSize(12).Submitted()
 				}).FillWidth()
 			case solrSwap:
-				names := slices.DeleteFunc(p.names(a.other), func(name string) bool { return name == a.core })
+				names := slices.DeleteFunc(p.names("-"), func(name string) bool { return name == a.core })
 				titled("Swap with core", func() {
-					ui.Select(&a.other, names, func(name string) string { return firstText(name, tr("Select core")) }).Label(tr("Swap with core")).FillWidth().Height(32)
+					choice("Swap with core", "Select core", &a.other, names, func(name string) string { return name })
 				}).FillWidth()
 			}
 			a.declareFailure()

@@ -178,7 +178,12 @@ func (t *meiliTasks) request(task *meiliTask, cancels bool) {
 		question.title, question.action = "Cancel tasks", "Cancel tasks"
 		action, message = "cancelTasks", "Cancel active tasks matching this selector (%d current matches)?"
 	}
-	selector := t.within(map[string]any{"uids": []uint64{task.UID}, "statuses": statuses})
+	// The question shows it, in the order of the web client.
+	selector := requestBody{{"uids", []uint64{task.UID}}}
+	if t.index != "" {
+		selector = append(selector, requestMember{"indexUids", []string{t.index}})
+	}
+	selector = append(selector, requestMember{"statuses", statuses})
 	t.counting = true
 	askMeili(w, t.connectionID, "tasks", map[string]any{"selector": selector, "limit": 1}, func(page meiliTaskReply, err error) {
 		if t.counting = false; err != nil {

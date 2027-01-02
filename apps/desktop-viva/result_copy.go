@@ -275,6 +275,9 @@ func (p *resultPane) declareCopyFormat() {
 		label = chosen.label
 	}
 	button := p.actionButton(label, lucide.Copy, ink).Tooltip(tr("Default copy behavior"))
+	if !p.tight {
+		button.Children(func() { ui.Icon(ChevronDown).Size(12, 12).Color(mutedInk) })
+	}
 	if button.Clicked() {
 		p.copying = !p.copying
 	}

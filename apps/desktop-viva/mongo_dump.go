@@ -262,7 +262,9 @@ func (d *mongoDump) declare(w *workspace) {
 	}
 	running := d.task != nil && d.task.running()
 	hidden, closed := workDialog{title: title, icon: lucide.DatabaseBackup, width: 860, busy: false, page: d.step, compact: true}.declare(func() {
-		ui.Text(w.connectionName(d.at.ConnectionID) + " / " + d.at.Database).FontSize(14).Weight(gfx.WeightMedium).Ellipsis()
+		ui.Row().FillWidth().PadBottom(8).DrawOver(drawLowerEdge).Children(func() {
+			ui.Text(w.connectionName(d.at.ConnectionID) + " / " + d.at.Database).FontSize(14).Weight(gfx.WeightMedium).Ellipsis()
+		})
 		switch d.step {
 		case 0:
 			d.declareForm(w)
@@ -272,7 +274,7 @@ func (d *mongoDump) declare(w *workspace) {
 			d.declareRun()
 		}
 		if d.failure != "" {
-			failureLine(d.failure, &d.text)
+			d.declareFailure()
 		}
 	}, func() {
 		ui.Spacer()
@@ -313,8 +315,8 @@ func (d *mongoDump) declareForm(w *workspace) {
 	ui.Row().FillWidth().Gap(12).Items(ui.End).Children(func() {
 		titled("Format", func() {
 			names := map[string]string{dumpArchive: "MongoDB archive", dumpDirectory: "MongoDB dump directory"}
-			ui.Select(&d.format, []string{dumpArchive, dumpDirectory}, func(f string) string { return tr(names[f]) }).Label(tr("Format")).FillWidth().Height(32)
-		}).Basis(0).Grow(1)
+			ui.Select(&d.format, []string{dumpArchive, dumpDirectory}, func(f string) string { return tr(names[f]) }).Label(tr("Format")).Height(32)
+		}).Basis(0).Grow(1).Items(ui.Start)
 		ui.Row().Basis(0).Grow(1).Height(32).Items(ui.Center).Children(func() { checkLine(&d.gzip, "Gzip") })
 	})
 	if (format != d.format || gzip != d.gzip) && !d.loading {
@@ -330,7 +332,13 @@ func (d *mongoDump) declareForm(w *workspace) {
 	}
 	titled(label, func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.Row().Basis(0).Grow(1).Children(func() { shownValue(cmp.Or(d.path, tr("No file selected"))) })
+			ui.Row().Basis(0).Grow(1).Children(func() {
+				if d.restoring {
+					ui.Text(cmp.Or(d.path, tr("No file selected"))).FontSize(12).Color(ink).Ellipsis()
+				} else {
+					shownValue(cmp.Or(d.path, tr("No file selected")))
+				}
+			})
 			if d.restoring {
 				if enabled(textButton("Select File", outlineButton, &lucide.FolderOpen), !d.loading).Clicked() {
 					ui.After(func() { d.choose(w) })
@@ -393,37 +401,58 @@ func (d *mongoDump) declareForm(w *workspace) {
 
 func (d *mongoDump) declareCollections() {
 	smallText(trf("%d collections selected", len(d.chosen())))
-	ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip().Children(func() {
-		line := func(name, kind, documents, indexes string, color gfx.Color, tick func()) {
-			ui.Row().FillWidth().Height(30).PadX(8).Gap(8).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
+	// Lines between the rows and none at the sides, as the table of the web client.
+	ui.Column().FillWidth().DrawOver(drawLowerEdge).Children(func() {
+		line := func(name, kind, documents, indexes string, weight float32, tick func()) {
+			ui.Row().FillWidth().Height(34).PadX(8).Gap(8).Items(ui.Center).Draw(func(c *ui.DrawContext) {
+				top := c.Rect
+				top.Height = 1
+				c.Canvas.Fill(top, hairline)
+			}).Children(func() {
 				tick()
-				ui.Text(name).FontSize(12).Color(color).Ellipsis().Basis(0).Grow(2)
-				ui.Text(kind).FontSize(12).Color(color).Ellipsis().Basis(0).Grow(1)
-				ui.Row().Width(100).Justify(ui.End).Children(func() { ui.Text(documents).FontSize(12).Color(color) })
-				ui.Row().Width(70).Justify(ui.End).Children(func() { ui.Text(indexes).FontSize(12).Color(color) })
+				ui.Text(name).FontSize(12).Weight(weight).Ellipsis().Basis(0).Grow(2)
+				ui.Text(kind).FontSize(12).Weight(weight).Ellipsis().Basis(0).Grow(1)
+				ui.Row().Width(100).Justify(ui.End).Children(func() { ui.Text(documents).FontSize(12).Weight(weight) })
+				ui.Row().Width(70).Justify(ui.End).Children(func() { ui.Text(indexes).FontSize(12).Weight(weight) })
 			})
 		}
-		line(tr("Collection"), tr("Type"), tr("Documents"), tr("Indexes"), mutedInk, func() {
+		line(tr("Collection"), tr("Type"), tr("Documents"), tr("Indexes"), gfx.WeightBold, func() {
 			all := len(d.picked) > 0 && !slices.Contains(d.picked, false)
-			if ui.Checkbox(&all, tr("Select all collections")).Size(14, 14).Shrink(0).Changed() {
+			if nativeTick(&all, tr("Select all collections")).Changed() {
 				for i := range d.picked {
 					d.picked[i] = all
 				}
 			}
 		})
-		ui.Scroll().FillWidth().MaxHeight(226).Lazy().Children(func() {
+		ui.Scroll().FillWidth().MaxHeight(238).Lazy().Children(func() {
 			for i, entry := range d.entries {
 				documents := "-"
 				if entry.Documents != nil {
 					documents = grouped(*entry.Documents)
 				}
 				ui.KeyInt(i)
-				line(entry.Name, entry.Kind, documents, fmt.Sprint(entry.Indexes), ink, func() { ui.Checkbox(&d.picked[i], entry.Name).Size(14, 14).Shrink(0) })
+				line(entry.Name, entry.Kind, documents, fmt.Sprint(entry.Indexes), gfx.WeightRegular, func() { nativeTick(&d.picked[i], entry.Name) })
 			}
 		})
 		if len(d.entries) == 0 {
 			ui.Row().FillWidth().Pad(16).Justify(ui.Center).Children(func() { smallText(tr("No collections")) })
 		}
+	})
+}
+
+// nativeTick ticks a row of the table.
+func nativeTick(value *bool, name string) ui.Box {
+	return ui.ToggleBase(value, name).Row().Size(16, 16).Shrink(0).Focus(focusLook()).Children(func() { nativeBox(*value) })
+}
+
+// declareFailure is what went wrong, marked at its side as in the web client.
+func (d *mongoDump) declareFailure() {
+	ui.TextSelectionArea(&d.text).FillWidth().PadLeft(14).Draw(func(c *ui.DrawContext) {
+		bar := c.Rect
+		bar.Width = 2
+		c.Canvas.Fill(bar, danger)
+	}).Children(func() {
+		ui.Wrap(said(d.failure)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 	})
 }
 

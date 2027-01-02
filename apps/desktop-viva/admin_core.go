@@ -46,6 +46,8 @@ type planStep struct {
 }
 
 // stepNames say what steps do, with a %s for each of their values.
+const namedStep = "named" // its value is its name
+
 var stepNames = map[string]string{
 	"createUser":     "Create user or role",
 	"grantAdmin":     "Grant administrative privileges to %s",
@@ -60,6 +62,9 @@ var stepNames = map[string]string{
 }
 
 func (s planStep) label() string {
+	if s.Does == namedStep {
+		return s.Values[0]
+	}
 	values := make([]any, len(s.Values))
 	for i, value := range s.Values {
 		values[i] = value
@@ -148,12 +153,36 @@ type roleRequest struct {
 
 // roleAbilities is what can be done with the users of a server.
 type roleAbilities struct {
-	Accounts        bool     `json:"accounts"` // they are those of MySQL
-	Status          bool     `json:"status"`   // the server tells whether one is locked
-	Limits          bool     `json:"limits"`   // the host and the limits can be changed
-	Privileges      []string `json:"privileges"`
-	TablePrivileges []string `json:"tablePrivileges"`
+	Accounts         bool        `json:"accounts"`    // they are named with a host, as those of MySQL
+	Status           bool        `json:"status"`      // the server tells whether one is locked
+	Limits           bool        `json:"limits"`      // the host and the limits can be changed
+	Lock             bool        `json:"lock"`        // logging in can be turned off
+	OldPassword      bool        `json:"oldPassword"` // one's own password is changed with the current one
+	TableScope       bool        `json:"tableScope"`  // access can be for single tables
+	Editor           accessStyle `json:"editor"`
+	DefaultPrivilege string      `json:"defaultPrivilege"`
+	Privileges       []string    `json:"privileges"`
+	TablePrivileges  []string    `json:"tablePrivileges"`
+	ViewPrivileges   []string    `json:"viewPrivileges"`             // of StarRocks
+	MaterializedView []string    `json:"materializedViewPrivileges"` // of StarRocks
 }
+
+// accessStyle is how the privileges of an existing user are edited.
+type accessStyle string
+
+const (
+	scopedAccess        accessStyle = "scope"  // a database, a schema, tables or a role of PostgreSQL
+	databaseAccessStyle accessStyle = "access" // chosen databases and their tables
+	fieldAccess         accessStyle = "fields" // a database and a table that are typed
+)
+
+// mysql reports whether the accounts are those of MySQL, whose grants are added to what is
+// there and can be for all databases. Those of Doris and StarRocks cannot be locked.
+func (a roleAbilities) mysql() bool { return a.Accounts && a.Lock }
+
+// starrocks reports whether the editor starts from what was granted and writes only what
+// differs from it.
+func (a roleAbilities) starrocks() bool { return a.Editor == databaseAccessStyle && !a.Lock }
 
 // roleChange is what roles.change writes the statement for.
 type roleChange struct {
@@ -161,6 +190,7 @@ type roleChange struct {
 	roleID
 	Change   string `json:"change"` // password, login, drop, grant, revoke, move or limits
 	Password string `json:"password,omitempty"`
+	Old      string `json:"oldPassword,omitempty"`
 	Allowed  bool   `json:"allowed"`      // to log in
 	To       string `json:"to,omitempty"` // the host it moves to
 

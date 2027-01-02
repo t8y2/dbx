@@ -15,9 +15,22 @@ func (w *workspace) declareWelcome() {
 	ui.Scroll().Basis(0).Grow(1).FillWidth().Background(paper).Children(func() {
 		ui.Column().FillWidth().MaxWidth(1024).Self(ui.Center).Grow(1).Shrink(0).Justify(ui.Center).PadX(32).PadY(40).Gap(24).Children(func() {
 			w.declareCounts()
-			ui.Row().FillWidth().Gap(16).Items(ui.Stretch).Children(func() {
-				w.declareQuickStart()
-				w.declareStartActions()
+			// As in the web client, the two cards are below each other in a window narrower
+			// than 1024.
+			narrow := ui.PageBounds().Width < 1024
+			cards := ui.Row().Items(ui.Stretch)
+			if narrow {
+				cards = ui.Column()
+			}
+			cards.FillWidth().Shrink(0).Gap(16).Children(func() {
+				quick, actions := w.declareQuickStart(), w.declareStartActions()
+				if narrow {
+					quick.FillWidth().Shrink(0)
+					actions.FillWidth().Shrink(0)
+				} else {
+					quick.Basis(0).Grow(1.2).Shrink(1)
+					actions.Basis(0).Grow(0.8).Shrink(1)
+				}
 			})
 			w.declareUsedQueries()
 			declareAgentHint()
@@ -44,7 +57,7 @@ func (w *workspace) declareCounts() {
 			startCard().Basis(0).Grow(1).PadX(16).PadY(12).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 				ui.Row().Height(16).Gap(8).Items(ui.Center).Children(func() {
 					ui.Icon(count.icon).Size(14, 14).Color(mutedInk)
-					ui.Text(tr(count.label)).FontSize(12).Color(mutedInk)
+					ui.Text(tr(count.label)).FontSize(12).Color(mutedInk).MinWidth(0).Ellipsis()
 				})
 				ui.Text(strconv.Itoa(count.n)).FontSize(24).LineHeight(32).Weight(gfx.WeightSemibold).Color(ink).MarginTop(8)
 			})
@@ -64,8 +77,8 @@ func cardTitle(title string) {
 }
 
 // declareQuickStart lists the first connections, each of which opens a query.
-func (w *workspace) declareQuickStart() {
-	startCard().Basis(0).Grow(1.2).Shrink(1).Children(func() {
+func (w *workspace) declareQuickStart() ui.Box {
+	return startCard().Children(func() {
 		cardTitle(tr("Quick Start"))
 		if len(w.connections) == 0 {
 			ui.Text(tr("No connections yet")).FontSize(14).Color(mutedInk).MarginSides(32, 16, 32, 16)
@@ -98,8 +111,8 @@ func (w *workspace) declareQuickStart() {
 	})
 }
 
-func (w *workspace) declareStartActions() {
-	startCard().Basis(0).Grow(0.8).Shrink(1).Children(func() {
+func (w *workspace) declareStartActions() ui.Box {
+	return startCard().Children(func() {
 		cardTitle(trIn("welcome.shortcuts", "Shortcuts"))
 		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
 			if startAction("New Connection", lucide.Plus) {

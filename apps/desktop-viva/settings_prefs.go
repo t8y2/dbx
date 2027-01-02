@@ -97,9 +97,22 @@ type preferences struct {
 	PluginShortcuts rawSetting `json:"pluginShortcuts"` // see plugin_shortcuts.go
 	// The columns of the keys and the tasks of Meilisearch that are shown. They are
 	// all shown when there is nothing.
-	MeiliKeyColumns  string `json:"meilisearchKeyColumns,omitempty"`
-	HBaseRows        int    `json:"hbaseRowLimit,omitempty"` // that are read at most
-	MeiliTaskColumns string `json:"meilisearchTaskColumns,omitempty"`
+	MeiliKeyColumns string `json:"meilisearchKeyColumns,omitempty"`
+	HBaseRows       int    `json:"hbaseRowLimit,omitempty"` // that are read at most
+
+	// Where DDL and sources are opened, and which DDL is shown first; see ddl_dialog.go.
+	DDLOpenMode    string `json:"ddlOpenMode"`
+	DDLDisplayMode string `json:"ddlDisplayMode"`
+	SourceOpenMode string `json:"routineSourceOpenMode"`
+	RefreshDDL     bool   `json:"refreshDdlOnOpen"`
+
+	// The layout of the menus of the sidebar, and by the kind of row what was chosen for
+	// the grouped one; see sidebar_layout.go.
+	MenuLayout       string     `json:"sidebarMenuLayout"`
+	MenuPinned       rawSetting `json:"sidebarMenuPinnedActions"`
+	MenuHidden       rawSetting `json:"sidebarMenuHiddenPrimaryActions"`
+	MenuOrder        rawSetting `json:"sidebarMenuOrder"`
+	MeiliTaskColumns string     `json:"meilisearchTaskColumns,omitempty"`
 }
 
 const (
@@ -133,7 +146,8 @@ var defaultPreferences = preferences{
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, TransactionMode: automaticTransactions, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, BlockRedis: true, RedisPreview: 1024, Substitution: true, SavedTarget: savedTarget, AssistantTab: currentTab, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, SearchMode: filterRows, CopyFormat: smartCopy, PlanView: string(planCanvas),
-	ObjectView: listView, ObjectDetails: true, SnippetKey: "tab", DriverNews: true, UpdateChannel: "stable", DownloadSource: "official",
+	ObjectView: listView, ObjectDetails: true, MenuLayout: groupedMenu,
+	DDLOpenMode: openInDialog, DDLDisplayMode: ddlFormatted, SourceOpenMode: openInQuery, SnippetKey: "tab", DriverNews: true, UpdateChannel: "stable", DownloadSource: "official",
 }
 
 // The least and most of the settings that are numbers.
@@ -181,6 +195,18 @@ func (p preferences) normal() preferences {
 	case planCanvas, planTree, planSummary, planRaw, planTable:
 	default:
 		p.PlanView = string(planCanvas)
+	}
+	if p.DDLOpenMode != openInTab {
+		p.DDLOpenMode = openInDialog
+	}
+	if p.DDLDisplayMode != ddlOriginal {
+		p.DDLDisplayMode = ddlFormatted
+	}
+	if p.SourceOpenMode != openInDialog {
+		p.SourceOpenMode = openInQuery
+	}
+	if p.MenuLayout != fullMenu {
+		p.MenuLayout = groupedMenu
 	}
 	p.WindowTitle = windowTitle(p.WindowTitle)
 	p.BlockDDL = p.BlockDDL && p.ConfirmDangerous

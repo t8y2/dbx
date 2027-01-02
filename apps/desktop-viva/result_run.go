@@ -310,9 +310,10 @@ func (p *resultPane) goToLast() {
 const loadedAtOnce = 100_000
 
 // canLoadAll reports whether the rows that are not here can be read. It reads all of
-// them again, which would drop changes.
+// them again, which would drop changes and repeat what a statement writes. A whole result
+// is only shown to its end.
 func (r *statementResult) canLoadAll() bool {
-	return (r.Cursors == nil || r.Items) && !r.Writes && len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
+	return (r.Cursors == nil || r.Items) && len(r.result.Rows) > 0 && (r.whole() || !r.Writes && r.grid.set.pending() == 0)
 }
 
 // loadAll reads every row of the result in place of a page, up to the limit when nobody
@@ -349,7 +350,9 @@ func (p *resultPane) loadAll() {
 // resize changes how many rows a page has, from the first page on.
 func (p *resultPane) resize(size int) {
 	p.size = min(max(size, minPageSize), maxPageSize)
-	if result := p.current(); result.page.Size != p.size {
+	if result := p.current(); result.CountSQL == "" {
+		result.page.Size, result.counted = p.size, false // all of its rows are here
+	} else if result.page.Size != p.size {
 		result.counted = false
 		p.readAgain(result, nil)
 	}

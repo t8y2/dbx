@@ -194,5 +194,6 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 		w.openDock(libraryDock)
 	}
 	w.restoreSession(stateDir)
+	w.mcp.dir = stateDir
 	return nil
 }

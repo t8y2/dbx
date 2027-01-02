@@ -33,6 +33,9 @@ type tablePage struct {
 	key    virtualKey
 	// structure is set when the tab changes the table in place of showing its rows.
 	structure *tableStructure
+
+	bookmarking bool // the menu of the saved conditions is open
+	trying      bool // the table is being opened with them
 }
 
 // openTable opens a tab on the rows of a table that where finds, and shows it.
@@ -40,6 +43,9 @@ func (w *workspace) openTable(object objectRequest, where string) *queryTab {
 	tab := w.newTab(object.Name, object.target, "")
 	tab.showTable(object)
 	tab.table.where.set(where)
+	if where == "" {
+		tab.table.useDefaults()
+	}
 	w.insertTab(len(w.tabs), tab)
 	tab.table.open()
 	return tab
@@ -81,13 +87,20 @@ func (t *tablePage) read(query tableQuery, page resultPage, again bool, then fun
 			info, err = core.openTable(t.object, identifier)
 		}
 		var reply queryPageReply
+		refused := false
 		if err == nil {
 			reply, err = core.tableRows(at, info.Table, query, page)
+			refused = err != nil
 		}
 		return func() {
 			if then != nil {
 				defer then()
 			}
+			if refused && t.trying {
+				t.dropDefaults()
+				return
+			}
+			t.trying = false
 			if err != nil {
 				t.fail(query, err)
 				t.tab.workspace.noteQueryFailed(t.object.ConnectionID)
@@ -185,6 +198,7 @@ func (t *tablePage) sortBy(by *columnSort) {
 		order = t.info.order(by)
 	}
 	t.order.set(order)
+	t.sort.follow(by, order)
 	t.read(tableQuery{t.query.Where, order}, t.firstPage(), false, nil)
 }
 
@@ -355,6 +369,10 @@ func (t *tablePage) declareConditions() {
 			ui.SplitterBase(&t.split).Mins(90, 90).Label(tr("Resize WHERE and ORDER BY")).SplitterThickness(8).Draw(drawConditionSplitter)
 			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(t.order.declare)
 		})
+		if t.takesConditions() {
+			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
+			t.declareQueryButtons()
+		}
 		if !below {
 			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
 			commands()

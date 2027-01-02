@@ -17,11 +17,8 @@ import (
 // pane of SqlEditorWorkspace.vue as shares of the room below the toolbar.
 const (
 	sidebarMin, sidebarMax, sidebarDefault = 240, 800, 260
-	resultMin, resultMax                   = 0.12, 0.80
-	// The web client starts at 0.32. This keeps the editor as tall as before the
-	// splitter was there.
-	resultDefault     = 0.6513
-	splitterThickness = 3
+	resultMin, resultDefault, resultMax    = 0.12, 0.32, 0.80
+	splitterThickness                      = 3
 )
 
 // layout is how the user arranged the window. It is kept between runs.
@@ -58,6 +55,9 @@ type layout struct {
 	PluginOrder     string `json:"pluginOrder,omitempty"`
 	PluginList      bool   `json:"pluginList,omitempty"` // in place of cards
 	UnsignedPlugins bool   `json:"unsignedPlugins,omitempty"`
+
+	// TableDefaults are the conditions tables open with, by rowKeyOf.
+	TableDefaults map[string]tableQuery `json:"tableQueryDefaults,omitempty"`
 
 	// LibraryFolders are the IDs of the open folders between spaces, so layouts compare.
 	LibraryFolders string `json:"libraryFolders"`

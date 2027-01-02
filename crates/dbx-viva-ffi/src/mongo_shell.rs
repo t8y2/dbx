@@ -431,6 +431,7 @@ impl Session {
                 writes,
                 query: None,
                 error: None,
+                error_stage: None,
                 mongo: Some(MongoRun { database: ran_on, ..MongoRun::default() }),
                 elastic: None,
                 graph: None,

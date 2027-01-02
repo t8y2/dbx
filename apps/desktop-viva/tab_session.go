@@ -230,6 +230,10 @@ func (tab *queryTab) setManual(manual bool) {
 // stop interrupts the run. Its reply tells how it ended, but what cannot be interrupted is
 // given up at once.
 func (tab *queryTab) stop() {
+	if page, ok := tab.asker.(*vectorPage); ok {
+		page.cancel()
+		return
+	}
 	s, w := &tab.session, tab.workspace
 	if !tab.busy || s.execution == "" || s.stopping {
 		return
@@ -252,6 +256,12 @@ func (tab *queryTab) stop() {
 			}
 		}
 	})
+}
+
+// vectors reports whether the tab is the result area of a page of vectors.
+func (tab *queryTab) vectors() bool {
+	_, ok := tab.asker.(*vectorPage)
+	return ok
 }
 
 // stoppable reports whether there is a run to stop.
@@ -381,7 +391,9 @@ func (tab *queryTab) declareBusy() {
 		ui.Row().PadX(12).PadY(6).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(paper).Children(func() {
 			ui.Spinner().Size(14, 14).Color(mutedInk)
 			ui.Text(tab.session.elapsed()).FontSize(12).Color(mutedInk)
-			tab.declareStop(24)
+			if !tab.vectors() { // whose request the web client only stops before there are rows
+				tab.declareStop(24)
+			}
 		})
 	})
 }

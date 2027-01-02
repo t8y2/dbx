@@ -108,7 +108,7 @@ func (s *tableStructure) declareHeading() {
 		ui.Icon(lucide.Database).Size(14, 14).Color(mutedInk)
 		ui.Text(strings.Join(path, " / ")).FontSize(11).Weight(gfx.WeightMedium).Ellipsis().Basis(0).Grow(1)
 		ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
-			ui.Text(tr(s.limits().name)).FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(s.limits().name).FontSize(12).Weight(gfx.WeightMedium)
 		})
 		if s.creating {
 			return // there is nothing to read again
@@ -268,7 +268,7 @@ func (s *tableStructure) declareBar() {
 			s.declareBarTools()
 		}
 	})
-	if about := structureTabs[s.tab]; narrow && about.hint+about.add != "" {
+	if about := structureTabs[s.tab]; narrow && (about.hint+about.add != "" || s.tab == structureConstraints && s.page.tab.databaseType() == "oracle") {
 		bar().Height(34).PadBottom(8).Justify(ui.End).Children(s.declareBarTools)
 	}
 }
@@ -288,6 +288,10 @@ func (s *tableStructure) declareBarTools() {
 		able = s.limits().triggers
 	case structureIndexes:
 		able = !s.limits().noIndexing
+	case structureConstraints:
+		if s.page.tab.databaseType() == "oracle" {
+			s.constraintTools()
+		}
 	}
 	if about.add != "" && structureButton(about.add, lucide.Plus, s.was != nil && !s.saving && able).Clicked() {
 		s.search.SetText("")
@@ -317,6 +321,8 @@ func (s *tableStructure) declareTab() {
 		s.declareIndexes()
 	case s.tab == structureForeignKeys:
 		s.declareForeignKeys()
+	case s.tab == structureConstraints && s.page.tab.databaseType() == "oracle":
+		s.declareConstraints()
 	case s.tab == structureConstraints:
 		s.declareSeen(constraintsTab)
 	case s.tab == structureTriggers && s.limits().triggers:

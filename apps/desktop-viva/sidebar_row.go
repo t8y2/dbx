@@ -195,6 +195,8 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 		return nodeIcon{&lucide.Gauge, emerald}
 	case usersNode:
 		return nodeIcon{&lucide.Users, ink}
+	case linksNode, linkNode:
+		return nodeIcon{&lucide.Link2, sky}
 	case extensionNode, eventTriggerNode:
 		return nodeIcon{&lucide.Package, violet400}
 	}
@@ -311,6 +313,9 @@ func (s *sidebar) declareContent(row treeRow) {
 		}
 		s.declareLabel(n)
 		s.declareState(n)
+		if n.kind == linksNode {
+			s.declareManageLinks(n)
+		}
 	})
 }
 

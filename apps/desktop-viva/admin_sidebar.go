@@ -314,7 +314,7 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 		item(menu, "Open Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })
 		return
 	}
-	if n.kind == connectionNode && s.connected(n) && slices.Contains([]string{"mysql", "postgres"}, w.databaseType(at)) {
+	if n.kind == connectionNode && s.connected(n) && w.hasServerPages(at) {
 		server()
 	}
 	if n.kind == detailGroupNode {

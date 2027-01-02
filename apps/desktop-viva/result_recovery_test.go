@@ -51,3 +51,15 @@ func TestTheDelimiterThatHolds(t *testing.T) {
 		}
 	}
 }
+
+// A failed statement counts the row that holds its message, as in the web client.
+func TestTheSummaryOfAFailedStatement(t *testing.T) {
+	refused := &statementResult{statementRun: statementRun{Error: "no such column", ErrorStage: "execute"}}
+	if want := "Database returned an SQL error (stage: execute).\n\nno such column"; refused.summaryError() != want || refused.rowCount() != 1 {
+		t.Errorf("%d rows, %q", refused.rowCount(), refused.summaryError())
+	}
+	lost := &statementResult{statementRun: statementRun{Error: "connection lost"}}
+	if lost.summaryError() != "connection lost" {
+		t.Errorf("%q", lost.summaryError())
+	}
+}

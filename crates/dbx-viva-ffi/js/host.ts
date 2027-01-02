@@ -12,7 +12,7 @@ let open: Question[] = [];
 let asked = 0;
 const waiting = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
 
-const ask =
+export const ask =
   (method: string) =>
   (...args: unknown[]): Promise<any> =>
     new Promise((resolve, reject) => {

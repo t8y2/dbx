@@ -62,6 +62,7 @@ type resultPane struct {
 	tight     bool    // nor for the names of the commands
 	fields    fieldDialog
 	batch     batchActions
+	list      resultList
 	lookup    cellLookup
 	archiving bool // the results go to a file
 	stopped   bool // the user does not go on with a script that failed
@@ -283,6 +284,9 @@ func (p *resultPane) describe(source resultSource, err error) {
 		current.grid.set.editable = current.grid.set.editable && !current.Writes
 		// As in the web client, what a command of the shell found is changed and not added to.
 		current.grid.set.full = current.grid.set.full || current.Cells != nil
+		if current.Cells != nil {
+			delete(current.grid.set.indexes, "_id") // which the web client marks with no key
+		}
 	}
 }
 
@@ -388,7 +392,7 @@ func (p *resultPane) declareGrid(current *statementResult) {
 			ui.After(func() { current.grid.askToDelete(current.grid.targetRows()) })
 		}
 		if current.grid.set.rows() == 0 {
-			declareEmpty(current.grid.set.view.filtered())
+			declareEmpty(current.grid.set.view.filtered(), p.tab.awaitsCondition())
 		}
 		if c := p.tab.workspace.connection(current.at.ConnectionID); c != nil {
 			c.watermark(current.at.Database).declare()

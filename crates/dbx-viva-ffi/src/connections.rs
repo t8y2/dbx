@@ -15,6 +15,7 @@ use dbx_core::query::mysql_data_charset_policy;
 use dbx_core::runtime_config::TEST_PROBE_ID_PREFIX;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::sync::RwLockWriteGuard;
 use uuid::Uuid;
 
 use crate::session::{Session, Target, configured};
@@ -88,6 +89,7 @@ pub(crate) struct ConnectionSummary {
     shown: String,
     /// The users of the server are not in the tree.
     hides_users: bool,
+    hides_links: bool,
     /// All tables of a database are listed at once, and not a page of them.
     loads_all: bool,
     /// What is written over its results, as JSON.
@@ -210,10 +212,12 @@ impl From<&ConnectionConfig> for ConnectionSummary {
                 config.visible_schemas.iter().flatten().collect::<BTreeMap<_, _>>(),
                 config.show_system_schemas,
                 config.show_user_admin,
+                config.show_database_links,
                 config.sidebar_auto_load_all_tables,
             ])
             .to_string(),
             hides_users: config.show_user_admin == Some(false),
+            hides_links: config.show_database_links == Some(false),
             loads_all: config.sidebar_auto_load_all_tables,
             watermark: config.watermark.as_ref().and_then(|watermark| serde_json::to_string(watermark).ok()),
         }
@@ -362,9 +366,18 @@ pub(crate) fn runtime_config(config: &ConnectionConfig) -> (ConnectionConfig, St
 /// Save connections and put them to use. What is open to one that now goes elsewhere is
 /// closed.
 pub(crate) async fn store(state: &AppState, configs: &[ConnectionConfig]) -> Result<(), String> {
-    let mut changed = Vec::new();
-    let mut current = state.configs.write().await;
+    let current = state.configs.write().await;
     state.storage.save_connections(configs).await?;
+    take(state, current, configs).await
+}
+
+/// Put stored connections to use. current is held from before they are read or written.
+pub(crate) async fn take(
+    state: &AppState,
+    mut current: RwLockWriteGuard<'_, HashMap<String, ConnectionConfig>>,
+    configs: &[ConnectionConfig],
+) -> Result<(), String> {
+    let mut changed = Vec::new();
     for config in configs {
         let (runtime, password) = runtime_config(config);
         if let Some(previous) = current.insert(config.id.clone(), runtime.clone()) {
@@ -505,7 +518,7 @@ impl Session {
         })
     }
 
-    fn change_saved(
+    pub(crate) fn change_saved(
         &self,
         id: String,
         change: impl FnOnce(&mut ConnectionConfig) + Send + 'static,
@@ -517,6 +530,18 @@ impl Session {
             change(saved.first_mut().ok_or("Connection config not found")?);
             store(&state, &saved).await?;
             Ok(ConnectionSummary::from(&saved[0]))
+        })
+    }
+
+    /// Drop the password of a connection that no longer is the server's, and what is open with it.
+    pub(crate) fn forget_password(&self, request: ConnectionId) -> Result<(), String> {
+        self.change_saved(request.id.clone(), |config| {
+            config.password.clear();
+            config.save_password = false;
+        })?;
+        self.run(move |state| async move {
+            state.session_credentials.clear_connection(&request.id);
+            state.remove_connection_pools_detached_checked(&request.id).await
         })
     }
 

@@ -196,17 +196,29 @@ func (b *mongoFilter) declareRule(rule *mongoRule, fields mongoFilterFields) (re
 					rule.Field, b.focus = field, rule.number
 				}
 			}
-		})
+		}).Height(ruleHeight)
 		b.declareMode(rule, name("mode"), 110)
 		b.declareValues(rule)
-		removed = builderIcon("Remove", lucide.Trash2, len(b.rules) > 1).Clicked()
+		removed = ruleRemover(lucide.Trash2, len(b.rules) > 1).Size(ruleHeight, ruleHeight).Clicked()
 	})
 	return removed
 }
 
+// ruleHeight is how high the controls of a rule are, which are larger than those of the
+// builder over a table.
+const ruleHeight = 32
+
+// ruleRemover is the button that takes a rule away, quieter than the others of a builder.
+func ruleRemover(icon gfx.Icon, enabled bool) ui.Box {
+	return ui.ButtonBase(tr("Remove")).Size(builderControl, builderControl).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr("Remove")).Disabled(!enabled).Children(func() {
+		ui.Icon(icon).Size(14, 14).Color(faint(mutedInk, enabled))
+	})
+}
+
 func (b *mongoFilter) declareMode(rule *mongoRule, name string, width float32) {
+	// All comparisons are in sight, as in the web client.
 	b.lists.choice(name, "Comparison", tr(filterModes[rule.Mode]), "", width, true, ui.PopoverSpec{Width: 220, Align: ui.Start, Padding: 4}, func() {
-		ui.Scroll().FillWidth().MaxHeight(320).Children(func() {
+		ui.Scroll().FillWidth().MaxHeight(480).Children(func() {
 			for i, mode := range mongoModes {
 				if b.plain && slices.Contains(mongoOnlyModes, mode) {
 					continue
@@ -218,12 +230,12 @@ func (b *mongoFilter) declareMode(rule *mongoRule, name string, width float32) {
 				}
 			}
 		})
-	})
+	}).Height(ruleHeight)
 }
 
 func (b *mongoFilter) declareValues(rule *mongoRule) {
 	value := func(text *string, label string, first bool) {
-		field := ui.TextFieldBase(text, tr(label), tr(label)).Basis(0).Grow(1).MinWidth(0).Height(builderControl).PadX(10).Radius(6).FontSize(12).
+		field := ui.TextFieldBase(text, tr(label), tr(label)).Basis(0).Grow(1).MinWidth(0).Height(ruleHeight).PadX(10).Radius(6).FontSize(12).
 			Border(1, hairline).Focused(ui.Look{}.Border(ring)).OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 			if event.Key != gfx.KeyEnter || event.Release {
 				return gfx.EventResult{}

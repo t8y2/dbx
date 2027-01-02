@@ -287,7 +287,7 @@ func (b *indexRules) clear(p *documentsPage) {
 func (b *indexRules) declare(p *documentsPage) {
 	paths := &p.builders.paths
 	first := func() mongoPath { return paths.find(p.builders.first()) }
-	button := builderButton("Filter", lucide.Funnel, b.count).Disabled(p.shown == nil)
+	button := builderButton("Filter", lucide.Funnel, b.count, false).Disabled(p.shown == nil)
 	if button.Clicked() {
 		if b.open = !b.open; b.open && len(b.rules) == 0 {
 			b.add(first())

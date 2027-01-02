@@ -69,6 +69,7 @@ func (w *workspace) listen() {
 				Password *passwordQuestion `json:"password"`
 				Backup   *bool             `json:"backup"`
 				Closed   *closedConnection `json:"closed"`
+				MCP      *mcpEvent         `json:"mcp"`
 			}
 			if w.core.call("prompts.next", struct{}{}, &reply) != nil || json.Unmarshal(reply, &event) != nil {
 				return // the end is a word and not an object
@@ -87,6 +88,9 @@ func (w *workspace) listen() {
 					}
 					if event.Closed != nil {
 						w.noteClosed(*event.Closed)
+					}
+					if event.MCP != nil {
+						w.mcpEvent(*event.MCP)
 					}
 					if event.Notice != nil {
 						w.toaster.Show(event.Notice.text(), "", ui.ToastWarning)

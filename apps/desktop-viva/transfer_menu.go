@@ -92,7 +92,7 @@ func (s *sidebar) connectionTools(menu *ui.MenuItems, n *treeNode) {
 		tools.FontSize(13)
 		s.askItem(tools, n, nil)
 		s.historyItems(tools, n)
-		if s.connected(n) && (c.DatabaseType == "mysql" || c.DatabaseType == "postgres") {
+		if s.connected(n) && hasUserEntry(effectiveType(c.DatabaseType, c.DriverProfile)) {
 			menuItem(tools, "Users & Privileges", lucide.Users, func() { w.openUsers(id) })
 		}
 		menuItem(tools, "Execute SQL File", lucide.FileCode, func() { w.runSQLFile(n.at, "") })

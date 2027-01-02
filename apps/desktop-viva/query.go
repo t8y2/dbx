@@ -18,6 +18,8 @@ type statementRun struct {
 	// Query is its QueryResult, null when a statement before it failed.
 	Query json.RawMessage `json:"query"`
 	Error string          `json:"error"`
+	// ErrorStage is set when the database refused the statement.
+	ErrorStage string `json:"errorStage"`
 	rowsOfTable
 	mongoRun
 	elasticRun

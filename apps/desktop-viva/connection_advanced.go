@@ -100,7 +100,7 @@ func (w *workspace) declareAdvanced() {
 	})
 	if d.kind.isRedis() {
 		section("Object browsing", w.declareRedisBrowsing)
-	} else if d.kind.hidesSystem() || d.kind.showsUsers() || d.pagesTables() || d.hasNotesFile() {
+	} else if d.kind.hidesSystem() || d.kind.showsUsers() || hasLinks(d.config.DatabaseType) || d.pagesTables() || d.hasNotesFile() {
 		section("Object browsing", func() {
 			defer d.declareTree()
 			if !d.kind.hidesSystem() {
@@ -139,6 +139,16 @@ func (d *connectionDialog) declareNotesFile() {
 // declareTree is what the sidebar has of the server.
 func (d *connectionDialog) declareTree() {
 	config := &d.config
+	if hasLinks(config.DatabaseType) {
+		advancedGrid.row(tr("Show Database Links"), func() {
+			shows := config.ShowLinks == nil || *config.ShowLinks
+			if checkRow(&shows, "Show Database Links", "Show the database links entry in the sidebar for this connection.").Changed() {
+				if config.ShowLinks = &shows; shows {
+					config.ShowLinks = nil
+				}
+			}
+		})
+	}
 	if d.kind.showsUsers() {
 		advancedGrid.row(tr("Show Users & Privileges"), func() {
 			shows := config.ShowUsers == nil || *config.ShowUsers

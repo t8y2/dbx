@@ -35,6 +35,10 @@ type sourceEditor struct {
 	input     window.TextInput
 	highlight highlighter
 	confirm   sourceQuestion
+	unwrapped bool      // long lines scroll
+	find      *textFind // the bar that finds in it, where it has one
+	reading   bool      // the source is only read, and laid out
+	mayEdit   bool      // it can be edited once it is not only read
 }
 
 // show reads the source of an object, in place of the one before.
@@ -61,6 +65,10 @@ func (e *sourceEditor) load() {
 	e.loads++
 	e.loading, e.failure, e.refused = true, "", ""
 	w, object, load := e.workspace, e.object, e.loads
+	// The web client lays a source out to be read. The definition of a view of MySQL is one
+	// line as the server has it, so that one is edited laid out too.
+	reading, settings := e.reading, w.editorSettings()
+	laidOut := reading || object.Kind == viewKind && w.databaseType(object.target) == "mysql"
 	w.background.run(func() func() {
 		var source objectSource
 		var err error
@@ -69,6 +77,13 @@ func (e *sourceEditor) load() {
 			source.Source = withoutOwnSchema(source.Source, object.Schema, object.Name)
 		} else {
 			err = w.core.call("source.read", object, &source)
+		}
+		if err == nil && laidOut {
+			var laid generatedSQL
+			request := map[string]any{"connectionId": object.ConnectionID, "action": "layout", "settings": settings, "sql": source.Source}
+			if w.core.call("tables.write", request, &laid) == nil {
+				source.Source = laid.SQL
+			}
 		}
 		return func() {
 			if e.loads != load {
@@ -79,7 +94,8 @@ func (e *sourceEditor) load() {
 				e.failure = err.Error()
 				return
 			}
-			e.stored, e.editable = source.Source, source.Editable
+			e.mayEdit = source.Editable
+			e.stored, e.editable = source.Source, source.Editable && !reading
 			e.setText(source.Source)
 			e.stored = e.text() // as the editor keeps line ends
 		}
@@ -162,6 +178,9 @@ func (e *sourceEditor) declare() {
 			ui.Wrap(e.refused).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 		})
 	}
+	if e.find != nil {
+		e.find.declareFind(&e.view, e.view.Document, false)
+	}
 	e.highlight.update(dialectFor(e.workspace.databaseType(e.object.target)), e.text())
 	if e.view.Snapshot.Style == nil {
 		e.view.Key, e.input.OnEvent = e.key, e.textEvent
@@ -170,7 +189,7 @@ func (e *sourceEditor) declare() {
 			return &e.input
 		}
 		e.view.Snapshot = components.CodeEditorSnapshot{
-			Style: &codeStyle, Gutter: &sourceGutter, TabWidth: 4, LineNumbers: true, FoldGutter: true, MatchBrackets: true, Wrap: true,
+			Style: &codeStyle, Gutter: &sourceGutter, TabWidth: 4, LineNumbers: true, FoldGutter: true, MatchBrackets: true, Wrap: !e.unwrapped,
 			HighlightLine: e.highlight.line, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
 		}
 	}
@@ -179,6 +198,9 @@ func (e *sourceEditor) declare() {
 	snapshot.ReadOnly, snapshot.ShowCaret, snapshot.CurrentLine = !e.editable, e.editable, e.editable
 	ui.Column().FillWidth().Basis(0).Grow(1).Children(func() {
 		box := codeeditor.View("Source", &e.view).Fill()
+		if e.find != nil {
+			e.find.keyboard(box)
+		}
 		if e.editable && box.Shortcut(ui.Primary, "s") {
 			ui.After(func() { e.save(nil) })
 		}

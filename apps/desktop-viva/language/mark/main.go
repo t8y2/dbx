@@ -25,6 +25,8 @@ import (
 // translate: labels that are kept longer than a paint, which what draws them translates,
 // SQL, and what is translated where it is made.
 var keptInEnglish = []string{
+	"mcp_http.go code", "mcp_http.go problem", "mcp_http.go failure", "mcp_http.go Bearer Token", // names, and what is translated where it is made
+	"mcp_page.go curl -fsSL https://dbxio.com/install-mcp | sh", `mcp_page.go powershell -NoProfile -Command "irm https://dbxio.com/install-mcp.ps1 | iex"`, // commands
 	// What codemirror-vim says in the web client, which translates none of it.
 	"editor_vim.go Mark not set", "editor_vim.go Pattern not found: %s", "editor_vim.go Already at oldest change", "editor_vim.go Already at newest change",
 	"editor_vim_ex.go Mark not set", "editor_vim_ex.go Pattern not found: %s", "editor_vim_ex.go Usage: :dbx <action>",
@@ -34,6 +36,7 @@ var keptInEnglish = []string{
 	"connection_copy.go name", "connection_copy.go driver", "connection_copy.go jdbc:%s://%s/%s%s", "connection_failure.go route", "connection_driver.go projects/%s/instances/%s/databases/%s",
 	"connection_driver_form.go SQL Server", "mongo_connection.go MongoDB (Legacy)", "connection_gaussdb.go GaussDB", "connection_driver_form.go SQL Server legacy compatibility component", "driver_agents.go → v", "driver_jdbc.go → v",
 	"connection_kv.go v2 (etcd 2.x)", "connection_kv.go v3 (etcd 3.x)", "connection_kv.go zookeeperExample", "kv_dialogs.go %s · TTL %ds", `kv_files.go "[base64:" + v.Data + "]"`, "kv_find.go format.kind", `kv_find.go "rev " + factText(one.key.Modified)`, "kv_lease.go TTL %ds", "kv_lease.go TTL %ds / %s", "kv_page.go row[0]", "kv_transfer.go t.progress", "etcd_dashboard.go card.name", "etcd_users.go done", "kv_page.go name",
+	"oracle_users.go oracleProfile", "oracle_users.go oraclePasswordRequired",
 	"connection_kinds.go label", "connection_kinds.go urlExample", "connection_kinds.go defaultDatabase", "connection_kinds.go Custom",
 	"connection_kinds.go name", "connection_params.go name", "connection_params.go fallback",
 	"diagram_sync.go %s (DROP TABLE)", "diagram_sync.go %s (ALTER)", "diagram_sync.go %s (%d cols, CREATE)", "diagram_sync.go %s (%s cols, ALTER)", // as the web client writes them
@@ -71,6 +74,9 @@ var keptInEnglish = []string{
 // sameEverywhere are texts that are written so in every language. Texts without a small
 // letter, such as SQL, need no line here.
 var sameEverywhere = []string{
+	"Bearer Token", "Authorization: Bearer",
+	"curl -fsSL https://dbxio.com/install-mcp | sh", `powershell -NoProfile -Command "irm https://dbxio.com/install-mcp.ps1 | iex"`,
+	"Antigravity", "Cherry Studio", "CodeBuddy Code CLI", "Codex", "DeepSeek Harness", "OpenCode", "Pi", "Qoder", "Windsurf", "WorkBuddy", "ZCode",
 	"Meilisearch", "HBase", "solr-spec", "solr-impl", "lucene-spec", "lucene-impl", "replication enable:", "replicateAfter:",
 	"$.user.name", "$name", "${name}", "#{name}", "&name", "<foreach>", "@name", "[${name}]", "@set …;", "ID-${value}", `{"0":"Pending","1":"Paid"}`,
 	"#2563eb", "#7c3aed", "#db2777", "#dc2626",

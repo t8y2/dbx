@@ -1,16 +1,18 @@
 //! What the dashboard of a server and the list of its sessions show, and ending a session.
 //!
-//! It follows `postgresServerStatus.ts` and `postgresProcessList.ts` for PostgreSQL, and
-//! `mysqlServerStatus.ts` and `mysqlProcessList.ts` for MySQL. Change both sides together.
+//! It follows `postgresServerStatus.ts` and `postgresProcessList.ts` for PostgreSQL, openGauss
+//! and KingbaseES, and `mysqlServerStatus.ts` and `mysqlProcessList.ts` for MySQL. Change both
+//! sides together.
 
 use std::collections::HashMap;
 
-use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
+use dbx_core::models::connection::ConnectionConfig;
 use dbx_core::types::QueryResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::session::{Session, Target};
+use crate::tree::database_type;
 
 /// One scan of each view, because it runs every few seconds. It leaves out itself, and
 /// sessions the user may not look into. A standby has no current WAL position.
@@ -44,20 +46,105 @@ const SESSIONS: &str = "SELECT pid, coalesce(usename, '') AS \"user\", datname, 
 FROM pg_stat_activity
 ORDER BY time DESC NULLS LAST";
 
+/// openGauss has the names PostgreSQL had before 10, and no detail of what a session waits
+/// for. Where it is a standby, the replayed position is a record, or on some builds a text.
+const OPENGAUSS_STATUS: &str = "WITH db_stats AS (
+  SELECT coalesce(sum(xact_commit),0) AS xact_commit, coalesce(sum(xact_rollback),0) AS xact_rollback,
+    coalesce(sum(blks_hit),0) AS blks_hit, coalesce(sum(blks_read),0) AS blks_read,
+    coalesce(sum(tup_returned),0) AS tup_returned, coalesce(sum(tup_fetched),0) AS tup_fetched,
+    coalesce(sum(tup_inserted),0) AS tup_inserted, coalesce(sum(tup_updated),0) AS tup_updated,
+    coalesce(sum(tup_deleted),0) AS tup_deleted, coalesce(sum(deadlocks),0) AS deadlocks,
+    coalesce(sum(temp_files),0) AS temp_files
+  FROM pg_catalog.pg_stat_database
+), activity_stats AS (
+  SELECT coalesce(sum(CASE WHEN state IS NOT NULL THEN 1 ELSE 0 END),0) AS connections,
+    coalesce(sum(CASE WHEN state = 'active' THEN 1 ELSE 0 END),0) AS active_connections,
+    coalesce(sum(CASE WHEN state = 'idle' THEN 1 ELSE 0 END),0) AS idle_connections
+  FROM pg_catalog.pg_stat_activity
+  WHERE pid <> pg_backend_pid()
+)
+SELECT db_stats.*, activity_stats.*,
+  coalesce(CASE WHEN pg_is_in_recovery()
+    THEN pg_xlog_location_diff(CAST((pg_last_xlog_replay_location()).lsn AS text), CAST('0/0' AS text))
+    ELSE pg_xlog_location_diff(CAST(pg_current_xlog_location() AS text), CAST('0/0' AS text))
+  END, 0) AS wal_bytes,
+  CAST(floor(extract(epoch FROM (CURRENT_TIMESTAMP - pg_postmaster_start_time()))) AS BIGINT) AS uptime_seconds,
+  CAST(current_setting('max_connections') AS BIGINT) AS max_connections
+FROM db_stats CROSS JOIN activity_stats";
+
+const OPENGAUSS_SESSIONS: &str = "SELECT pid, coalesce(usename, '') AS \"user\", datname,
+  coalesce(host(client_addr), client_hostname, 'local'), application_name, state,
+  CASE WHEN waiting THEN 'Lock' END,
+  CAST(floor(extract(epoch FROM (CURRENT_TIMESTAMP - coalesce(query_start, xact_start, backend_start)))) AS BIGINT) AS time,
+  query, pid = pg_backend_pid()
+FROM pg_catalog.pg_stat_activity
+ORDER BY time DESC NULLS LAST";
+
+/// KingbaseES has its views and functions under `sys`, and under `pg` in some modes. Epochs are
+/// subtracted as numbers, because MySQL mode types the times differently.
+const KINGBASE_STATUS: &str = "WITH db_stats AS (
+  SELECT coalesce(sum(xact_commit),0) AS xact_commit, coalesce(sum(xact_rollback),0) AS xact_rollback,
+    coalesce(sum(blks_hit),0) AS blks_hit, coalesce(sum(blks_read),0) AS blks_read,
+    coalesce(sum(tup_returned),0) AS tup_returned, coalesce(sum(tup_fetched),0) AS tup_fetched,
+    coalesce(sum(tup_inserted),0) AS tup_inserted, coalesce(sum(tup_updated),0) AS tup_updated,
+    coalesce(sum(tup_deleted),0) AS tup_deleted, coalesce(sum(deadlocks),0) AS deadlocks,
+    coalesce(sum(temp_files),0) AS temp_files
+  FROM sys_catalog.sys_stat_database
+), activity_stats AS (
+  SELECT coalesce(sum(CASE WHEN state IS NOT NULL THEN 1 ELSE 0 END),0) AS connections,
+    coalesce(sum(CASE WHEN state = 'active' THEN 1 ELSE 0 END),0) AS active_connections,
+    coalesce(sum(CASE WHEN state = 'idle' THEN 1 ELSE 0 END),0) AS idle_connections
+  FROM sys_catalog.sys_stat_activity
+  WHERE pid <> sys_backend_pid()
+)
+SELECT db_stats.*, activity_stats.*,
+  coalesce(CASE WHEN sys_is_in_recovery() THEN sys_wal_lsn_diff(sys_last_wal_replay_lsn(), '0/0')
+    ELSE sys_wal_lsn_diff(sys_current_wal_lsn(), '0/0') END, 0) AS wal_bytes,
+  CAST(floor(extract(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP))
+    - extract(epoch FROM CAST(sys_postmaster_start_time() AS TIMESTAMP))) AS BIGINT) AS uptime_seconds,
+  CAST(current_setting('max_connections') AS BIGINT) AS max_connections
+FROM db_stats CROSS JOIN activity_stats";
+
+const KINGBASE_SESSIONS: &str = "SELECT pid, coalesce(usename, '') AS \"user\", datname,
+  coalesce(CAST(client_addr AS VARCHAR), client_hostname, 'local'), application_name, state,
+  coalesce(nullif(concat_ws(':', wait_event_type, wait_event), ''), ''),
+  CAST(floor(extract(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP))
+    - extract(epoch FROM CAST(coalesce(query_start, xact_start, backend_start) AS TIMESTAMP))) AS BIGINT) AS time,
+  query, pid = sys_backend_pid()
+FROM sys_catalog.sys_stat_activity
+ORDER BY time DESC NULLS LAST";
+
+/// The names under `pg` of what KingbaseES has under `sys`.
+fn kingbase_pg(sql: &str) -> String {
+    sql.replace("sys_", "pg_")
+}
+
+/// Whether KingbaseES lacks the `sys` name that was asked for.
+fn lacks_sys(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("sys_")
+        && ["does not exist", "not found", "undefined", "42p01", "42883"].iter().any(|sign| error.contains(sign))
+}
+
 /// The servers these pages are for.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Postgres,
+    OpenGauss,
+    Kingbase,
     /// Also MariaDB, TiDB and OceanBase, which have the same commands.
     MySql,
 }
 
 impl Kind {
     fn of(config: &ConnectionConfig) -> Result<Self, String> {
-        match config.db_type {
-            DatabaseType::Postgres => Ok(Self::Postgres),
-            DatabaseType::Mysql => Ok(Self::MySql),
-            _ => Err("This page supports PostgreSQL and MySQL connections only.".into()),
+        let profile = config.driver_profile.as_deref().unwrap_or_default().to_lowercase();
+        match (database_type(config).as_str(), profile.as_str()) {
+            ("postgres", _) => Ok(Self::Postgres),
+            ("opengauss", _) | ("gaussdb", "opengauss") => Ok(Self::OpenGauss),
+            ("kingbase", _) => Ok(Self::Kingbase),
+            ("mysql", _) => Ok(Self::MySql),
+            _ => Err("This server has no dashboard and no list of sessions.".into()),
         }
     }
 }
@@ -124,8 +211,9 @@ fn stop_statement(kind: Kind, session: Ending) -> Result<String, String> {
     if kind == Kind::MySql {
         return Ok(format!("KILL {}{}", if session.terminate { "" } else { "QUERY " }, session.pid));
     }
-    let function = if session.terminate { "pg_terminate_backend" } else { "pg_cancel_backend" };
-    Ok(format!("SELECT {function}({})", session.pid))
+    let prefix = if kind == Kind::Kingbase { "sys" } else { "pg" };
+    let function = if session.terminate { "terminate_backend" } else { "cancel_backend" };
+    Ok(format!("SELECT {prefix}_{function}({})", session.pid))
 }
 
 fn number(value: Option<&Value>) -> f64 {
@@ -224,11 +312,25 @@ impl Session {
             let counter = |(name, value): &(String, String)| Some((name.clone(), value.parse().ok()?));
             return Ok(ServerStatus { counters: variables.iter().filter_map(counter).collect(), variables });
         }
-        let result = match self.rows(target.clone(), STATUS.into()) {
-            Err(error) if error.contains("does not exist") && error.contains("wal") => {
-                self.rows(target, before_10(STATUS))?
-            }
-            result => result?,
+        let result = match kind {
+            Kind::OpenGauss => match self.rows(target.clone(), OPENGAUSS_STATUS.into()) {
+                Err(error) if error.contains("lsn") || error.contains("42809") => {
+                    let text = OPENGAUSS_STATUS
+                        .replace("(pg_last_xlog_replay_location()).lsn", "pg_last_xlog_replay_location()");
+                    self.rows(target, text)?
+                }
+                result => result?,
+            },
+            Kind::Kingbase => match self.rows(target.clone(), KINGBASE_STATUS.into()) {
+                Err(error) if lacks_sys(&error) => self.rows(target, kingbase_pg(KINGBASE_STATUS))?,
+                result => result?,
+            },
+            _ => match self.rows(target.clone(), STATUS.into()) {
+                Err(error) if error.contains("does not exist") && error.contains("wal") => {
+                    self.rows(target, before_10(STATUS))?
+                }
+                result => result?,
+            },
         };
         let row = result.rows.first().ok_or("The server returned no status.")?;
         let counters = result.columns.iter().cloned().zip(row.iter().map(|value| number(Some(value)))).collect();
@@ -238,10 +340,15 @@ impl Session {
     pub(crate) fn server_version(&self, target: Target) -> Result<ServerVersion, String> {
         let profile = self.connection(&target.connection_id)?.driver_profile.unwrap_or_default().to_lowercase();
         let (target, kind) = self.server(&target)?;
-        if kind == Kind::Postgres {
-            let rows = self.rows(target, "SELECT current_setting('server_version')".into())?;
+        if kind != Kind::MySql {
+            let (product, sql) = match kind {
+                Kind::OpenGauss => ("openGauss", "SELECT version()"),
+                Kind::Kingbase => ("KingbaseES", "SELECT version()"),
+                _ => ("PostgreSQL", "SELECT current_setting('server_version')"),
+            };
+            let rows = self.rows(target, sql.into())?;
             let version = text(rows.rows.first().and_then(|row| row.first()));
-            return Ok(ServerVersion { product: "PostgreSQL", version, max_connections: 0.0 });
+            return Ok(ServerVersion { product, version, max_connections: 0.0 });
         }
         let rows = self.rows(target, "SELECT @@GLOBAL.version, @@GLOBAL.max_connections".into())?;
         let row = rows.rows.first().ok_or("The server returned no version.")?;
@@ -261,11 +368,18 @@ impl Session {
         if kind == Kind::MySql {
             return self.processes(target);
         }
-        let result = match self.rows(target.clone(), SESSIONS.into()) {
-            Err(error) if error.contains("does not exist") && error.contains("wait_event") => {
-                self.rows(target, before_9_6(SESSIONS))?
-            }
-            result => result?,
+        let result = match kind {
+            Kind::OpenGauss => self.rows(target, OPENGAUSS_SESSIONS.into())?,
+            Kind::Kingbase => match self.rows(target.clone(), KINGBASE_SESSIONS.into()) {
+                Err(error) if lacks_sys(&error) => self.rows(target, kingbase_pg(KINGBASE_SESSIONS))?,
+                result => result?,
+            },
+            _ => match self.rows(target.clone(), SESSIONS.into()) {
+                Err(error) if error.contains("does not exist") && error.contains("wait_event") => {
+                    self.rows(target, before_9_6(SESSIONS))?
+                }
+                result => result?,
+            },
         };
         Ok(result
             .rows
@@ -312,20 +426,28 @@ impl Session {
 
     /// End a session or what it runs. PostgreSQL also answers when it did not.
     pub(crate) fn stop_session(&self, stop: Stop) -> Result<(), String> {
-        let failure = if stop.session.terminate {
-            "pg_terminate_backend did not terminate the session"
-        } else {
-            "pg_cancel_backend did not cancel a running query"
-        };
         let (target, kind) = self.server(&stop.target)?;
-        let result = self.rows(target, stop_statement(kind, stop.session)?)?;
+        let statement = stop_statement(kind, stop.session)?;
+        let (result, statement) = match self.rows(target.clone(), statement.clone()) {
+            Err(error) if kind == Kind::Kingbase && lacks_sys(&error) => {
+                let statement = kingbase_pg(&statement);
+                (self.rows(target, statement.clone())?, statement)
+            }
+            result => (result?, statement),
+        };
         if kind == Kind::MySql {
             return Ok(());
         }
         match result.rows.first().and_then(|row| row.first()) {
             Some(Value::Bool(true)) => Ok(()),
             Some(Value::String(done)) if done == "t" || done == "true" => Ok(()),
-            _ => Err(failure.into()),
+            _ => {
+                let function = statement.trim_start_matches("SELECT ").split('(').next().unwrap_or_default();
+                Err(match stop.session.terminate {
+                    true => format!("{function} did not terminate the session"),
+                    false => format!("{function} did not cancel a running query"),
+                })
+            }
         }
     }
 }
@@ -340,6 +462,11 @@ mod tests {
         assert_eq!(stop(42, true).unwrap(), "SELECT pg_terminate_backend(42)");
         assert_eq!(stop(42, false).unwrap(), "SELECT pg_cancel_backend(42)");
         assert!(stop(0, true).is_err() && stop(-1, true).is_err());
+        let kingbase = stop_statement(Kind::Kingbase, Ending { pid: 42, terminate: true }).unwrap();
+        assert_eq!(kingbase, "SELECT sys_terminate_backend(42)");
+        assert_eq!(kingbase_pg(&kingbase), "SELECT pg_terminate_backend(42)");
+        assert!(lacks_sys("ERROR: relation \"sys_catalog.sys_stat_activity\" does not exist"));
+        assert!(!lacks_sys("ERROR: permission denied for sys_stat_activity"));
         let stop = |terminate| stop_statement(Kind::MySql, Ending { pid: 42, terminate }).unwrap();
         assert_eq!((stop(true), stop(false)), ("KILL 42".into(), "KILL QUERY 42".into()));
     }

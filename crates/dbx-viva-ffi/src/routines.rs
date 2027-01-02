@@ -1,8 +1,8 @@
 //! The parameters of a procedure and the statement that calls it.
 //!
 //! It follows `routineParameters.ts` and `routineExecutionSql.ts` for PostgreSQL and the
-//! databases that call procedures as it does, MySQL, SQL Server and Dameng. Change both
-//! sides together.
+//! databases that call procedures as it does, MySQL, SQL Server, Oracle and Dameng. Change
+//! both sides together.
 
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::sql_dialect::quote_table_identifier;
@@ -87,6 +87,10 @@ fn call_statement(database_type: DatabaseType, schema: Option<&str>, name: &str,
         let routine = schema.map(|schema| quote(schema) + ".").unwrap_or_default() + &quote(name);
         return call_with_output(database_type, &routine, parameters);
     }
+    if matches!(database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+        let schema = schema.filter(|schema| !schema.is_empty()).map(|schema| quote(schema) + ".").unwrap_or_default();
+        return oracle_block(database_type, &(schema + &quote(name)), parameters);
+    }
     let given: Vec<_> =
         parameters.iter().filter(|parameter| parameter.accepts_input() && !parameter.is_omitted()).collect();
     // What comes after an argument that is left out has to be named.
@@ -105,6 +109,81 @@ fn call_statement(database_type: DatabaseType, schema: Option<&str>, name: &str,
     let schema = schema.filter(|schema| !schema.is_empty()).map(|schema| quote(schema) + ".").unwrap_or_default();
     let call = format!("{schema}{}({});", quote(name), arguments.join(", "));
     if database_type == DatabaseType::Dameng { format!("BEGIN\n  {call}\nEND;") } else { format!("CALL {call}") }
+}
+
+/// The PL/SQL block that calls a procedure of Oracle. What comes out goes to variables and is
+/// printed, as far as PL/SQL can print it.
+fn oracle_block(database_type: DatabaseType, routine: &str, parameters: &[Parameter]) -> String {
+    let quote = |name: &str| quote_table_identifier(Some(database_type), name);
+    // What comes after an argument that is left out has to be named. An argument that gives
+    // something out is never left out.
+    let left_out = |parameter: &Parameter| !parameter.gives_output() && parameter.is_omitted();
+    let named = parameters
+        .iter()
+        .skip_while(|parameter| !(left_out(parameter) && parameter.accepts_input()))
+        .any(|parameter| parameter.gives_output() || parameter.accepts_input() && !parameter.is_omitted())
+        && parameters.iter().all(|parameter| !parameter.name.is_empty());
+    let (mut declarations, mut arguments, mut prints) = (Vec::new(), Vec::new(), Vec::new());
+    for (index, parameter) in parameters.iter().enumerate() {
+        let value = if parameter.gives_output() {
+            let variable = format!("dbx_output_{}", index + 1);
+            let initial = match parameter.mode.as_str() {
+                "INOUT" => format!(" := {}", parameter.sql(database_type)),
+                _ => String::new(),
+            };
+            declarations.push(format!("  {variable} {}{initial};", oracle_variable_type(&parameter.data_type)));
+            if let Some(printable) = oracle_printable(&parameter.data_type, &variable) {
+                let label = literal(&format!("{} = ", parameter.name));
+                prints.push(format!("  DBMS_OUTPUT.PUT_LINE({label} || {printable});"));
+            }
+            variable
+        } else if parameter.accepts_input() && !parameter.is_omitted() {
+            parameter.sql(database_type)
+        } else {
+            continue;
+        };
+        arguments.push(if named { format!("{} => {value}", quote(&parameter.name)) } else { value });
+    }
+    let call = format!("  {routine}({});", arguments.join(", "));
+    if declarations.is_empty() {
+        return format!("BEGIN\n{call}\nEND;");
+    }
+    let mut lines = vec!["DECLARE".to_string()];
+    lines.append(&mut declarations);
+    lines.extend(["BEGIN".into(), call]);
+    lines.append(&mut prints);
+    lines.push("END;".into());
+    lines.join("\n")
+}
+
+/// `ALL_ARGUMENTS` tells no length, and PL/SQL wants one for a variable of text. CHAR is
+/// padded to the length of the variable, so it gets that of a column.
+fn oracle_variable_type(data_type: &str) -> String {
+    let declared = data_type.trim();
+    if declared.contains('(') {
+        return declared.into();
+    }
+    match declared.to_uppercase().as_str() {
+        name @ ("VARCHAR2" | "VARCHAR" | "RAW") => format!("{name}(32767)"),
+        "NVARCHAR2" => "NVARCHAR2(10922)".into(),
+        "CHAR" => "CHAR(2000)".into(),
+        "NCHAR" => "NCHAR(1000)".into(),
+        "REF CURSOR" => "SYS_REFCURSOR".into(),
+        "PL/SQL BOOLEAN" => "BOOLEAN".into(),
+        _ => declared.into(),
+    }
+}
+
+/// What `DBMS_OUTPUT.PUT_LINE` can be given for a variable. It fails above 32767 bytes, and
+/// would then fail the block after the procedure has run.
+fn oracle_printable(data_type: &str, variable: &str) -> Option<String> {
+    let name = data_type.split('(').next().unwrap_or_default().trim().to_uppercase();
+    match name.split_whitespace().next().unwrap_or_default() {
+        "VARCHAR2" | "VARCHAR" | "NVARCHAR2" | "CHAR" | "NCHAR" => Some(format!("SUBSTR({variable}, 1, 4000)")),
+        "NUMBER" | "FLOAT" | "INTEGER" | "BINARY_INTEGER" | "PLS_INTEGER" | "BINARY_FLOAT" | "BINARY_DOUBLE"
+        | "DATE" | "ROWID" | "UROWID" | "TIMESTAMP" | "INTERVAL" => Some(variable.into()),
+        _ => None,
+    }
 }
 
 /// A call of MySQL or SQL Server, which give what comes out to variables. They are selected
@@ -179,7 +258,7 @@ JOIN sys.types t ON t.user_type_id = p.user_type_id
 WHERE o.type IN ('P', 'PC') AND s.name = $schema AND o.name = $name
 ORDER BY p.parameter_id";
 
-const DAMENG_PARAMETERS: &str = "\
+const ORACLE_PARAMETERS: &str = "\
 SELECT ARGUMENT_NAME, DATA_TYPE, IN_OUT, POSITION, DEFAULTED
 FROM ALL_ARGUMENTS
 WHERE OWNER = UPPER($schema) AND OBJECT_NAME = UPPER($name) AND POSITION > 0
@@ -217,7 +296,9 @@ impl Session {
             DatabaseType::Postgres => (PARAMETERS, "public"),
             DatabaseType::Mysql => (MYSQL_PARAMETERS, object.target.database.as_str()),
             DatabaseType::SqlServer => (SQLSERVER_PARAMETERS, "dbo"),
-            DatabaseType::Dameng => (DAMENG_PARAMETERS, object.target.database.as_str()),
+            DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng => {
+                (ORACLE_PARAMETERS, object.target.database.as_str())
+            }
             _ => return Ok(Vec::new()), // as the web client, which then calls it as it is
         };
         let schema = object.target.schema.clone().filter(|schema| !schema.is_empty()).unwrap_or_else(|| usual.into());
@@ -226,7 +307,13 @@ impl Session {
             _ => literal(text),
         };
         let sql = sql.replace("$schema", &literal(&schema)).replace("$name", &literal(&object.name));
-        let result = self.rows(object.target, sql)?;
+        let result = match self.rows(object.target.clone(), sql.clone()) {
+            // Older versions of Oracle do not tell which parameters have a default.
+            Err(error) if database_type == DatabaseType::Oracle && error.contains("ORA-00904") => {
+                self.rows(object.target, sql.replace("DEFAULTED", "NULL"))?
+            }
+            result => result?,
+        };
         let text = |value: Option<&Value>| match value {
             Some(Value::String(text)) => text.clone(),
             None | Some(Value::Null) => String::new(),
@@ -321,6 +408,24 @@ mod tests {
         );
         assert_eq!(call_statement(DatabaseType::SqlServer, Some("dbo"), "p", &[]), "EXEC [dbo].[p];");
         assert_eq!(call_statement(DatabaseType::Dameng, Some("S"), "P", &[]), "BEGIN\n  \"S\".\"P\"();\nEND;");
+    }
+
+    #[test]
+    fn oracle_calls_in_a_block_and_prints_what_comes_out() {
+        let block = |parameters: &[Parameter]| call_statement(DatabaseType::Oracle, Some("S"), "P", parameters);
+        assert_eq!(block(&[]), "BEGIN\n  \"S\".\"P\"();\nEND;");
+        let total = Parameter { mode: "OUT".into(), ..parameter("TOTAL", "NUMBER", "") };
+        let note = Parameter { mode: "INOUT".into(), ..parameter("NOTE", "VARCHAR2", "a'b") };
+        let cursor = Parameter { mode: "OUT".into(), ..parameter("ROWS", "REF CURSOR", "") };
+        assert_eq!(
+            block(&[parameter("ID", "NUMBER", "7"), total, note, cursor]),
+            "DECLARE\n  dbx_output_2 NUMBER;\n  dbx_output_3 VARCHAR2(32767) := 'a''b';\n  dbx_output_4 SYS_REFCURSOR;\n\
+             BEGIN\n  \"S\".\"P\"(7, dbx_output_2, dbx_output_3, dbx_output_4);\n  \
+             DBMS_OUTPUT.PUT_LINE('TOTAL = ' || dbx_output_2);\n  \
+             DBMS_OUTPUT.PUT_LINE('NOTE = ' || SUBSTR(dbx_output_3, 1, 4000));\nEND;"
+        );
+        let omitted = Parameter { has_default: true, use_default: true, ..parameter("A", "NUMBER", "1") };
+        assert_eq!(block(&[omitted, parameter("B", "DATE", "x")]), "BEGIN\n  \"S\".\"P\"(\"B\" => 'x');\nEND;");
     }
 
     #[test]

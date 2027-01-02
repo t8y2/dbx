@@ -188,9 +188,10 @@ func updateCard(content func()) {
 
 func updateHeading(title, about string, buttons func()) {
 	ui.Flow().FillWidth().Gap(12).Items(ui.Center).Justify(ui.Between).Children(func() {
-		ui.Column().Gap(4).MinWidth(0).Children(func() {
+		// A text that is too long for its line breaks, and the buttons go below it.
+		ui.Column().Basis(320).Grow(1).Gap(4).MinWidth(0).Children(func() {
 			settingLabel(title)
-			ui.Text(tr(about)).FontSize(14).Color(mutedInk)
+			ui.Wrap(tr(about)).FontSize(14).LineHeight(20).Color(mutedInk)
 		})
 		ui.Row().Gap(8).Shrink(0).Children(buttons)
 	})

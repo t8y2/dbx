@@ -60,6 +60,7 @@ impl Session {
             writes: false,
             query,
             error,
+            error_stage: None,
             mongo: None,
             elastic,
         };

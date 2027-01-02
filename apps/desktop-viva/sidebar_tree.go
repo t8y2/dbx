@@ -213,7 +213,14 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		if profile.RootSchemas {
 			var schemas []treeSchema
 			err := t.call("tree.schemas", n.at, &schemas)
-			return schemaNodes(n.at, schemas, true), err
+			nodes := schemaNodes(n.at, schemas, true)
+			if hasLinks(databaseType) && !t.look(n).HidesLinks {
+				nodes = append(nodes, &treeNode{kind: linksNode, label: "Database Links", at: n.at})
+			}
+			if hasUserEntry(databaseType) && !t.look(n).HidesUsers {
+				nodes = append(nodes, &treeNode{kind: usersNode, label: "Users & Privileges", at: n.at})
+			}
+			return nodes, err
 		}
 		var databases []treeDatabase
 		err := t.call("tree.databases", n.at, &databases)
@@ -233,7 +240,7 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			}
 			nodes = append(nodes, linked)
 		}
-		if hasUserEntry(databaseType) && !t.look(n).HidesUsers {
+		if look := t.look(n); hasUserEntry(effectiveType(databaseType, look.DriverProfile)) && !look.HidesUsers {
 			nodes = append(nodes, &treeNode{kind: usersNode, label: "Users & Privileges", at: n.at})
 		}
 		return nodes, err
@@ -264,6 +271,8 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		return t.fetchLinked(n)
 	case queriesNode:
 		return t.fetchQueries(n)
+	case linksNode:
+		return t.fetchLinks(n)
 	case schemaNode:
 		return groupNodes(n.at, profile.Groups), nil
 	case groupNode:

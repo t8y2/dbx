@@ -24,6 +24,7 @@ cbc = "0.1"
 chrono = "0.4"
 chrono-tz = "0.10"
 dbx-core = { path = "../dbx-core", default-features = false, features = ["duckdb-sidecar", "dynamodb", "mq-admin"] }
+dbx-mcp = { path = "../dbx-mcp", default-features = false, features = ["duckdb-sidecar", "mq-admin"] }
 encoding_rs = "0.8"
 fs2 = "0.4"
 futures = "0.3"

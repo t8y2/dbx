@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -185,7 +186,7 @@ type databaseForm struct {
 	at        target // the connection
 	name      string
 	encoding  string
-	charsets  tableChoices // of MySQL
+	charsets  tableChoices // of the MySQL family
 	collation string
 	loading   bool
 	loads     int
@@ -193,17 +194,28 @@ type databaseForm struct {
 	chosen    map[roleID]bool
 }
 
+// takesCharset reports whether a new database of a connection can be told how it stores
+// text, as supportsCreateDatabaseCharset has it.
+func takesCharset(c *connection) bool {
+	return slices.Contains([]string{"mysql", "doris", "starrocks", "goldendb"}, c.DatabaseType) ||
+		slices.Contains([]string{"mysql", "mariadb", "tidb", "oceanbase", "doris", "starrocks", "custom_mysql"}, strings.ToLower(c.DriverProfile))
+}
+
 // createDatabase asks for a new database on a connection.
 func (w *workspace) createDatabase(connectionID string) {
 	f := &w.admin.database
 	*f = databaseForm{open: true, at: target{ConnectionID: connectionID}, loads: f.loads + 1, chosen: map[roleID]bool{}}
 	load := f.loads
-	switch w.databaseType(f.at) {
-	case "mysql":
+	connection := w.connection(connectionID)
+	if connection == nil {
+		return
+	}
+	if takesCharset(connection) {
+		f.encoding, f.collation = "utf8mb4", "utf8mb4_unicode_ci"
 		f.loadCharsets(w)
-	case "postgres":
-	default:
-		return // the accounts of other servers are not managed here
+	}
+	if !hasUserEntry(w.effectiveType(f.at)) {
+		return // its users are not managed here
 	}
 	f.loading = true
 	w.background.run(func() func() {
@@ -223,12 +235,12 @@ func (w *workspace) createDatabase(connectionID string) {
 	})
 }
 
-// loadCharsets reads what MySQL can write text in.
+// loadCharsets reads what the server can write text in.
 func (f *databaseForm) loadCharsets(w *workspace) {
 	load, at := f.loads, f.at
 	w.background.run(func() func() {
-		info := new(structureInfo)
-		err := w.core.call("table.newStructure", at, info)
+		var choices tableChoices
+		err := w.core.call("admin.charsets", at, &choices)
 		return func() {
 			if f.loads != load {
 				return
@@ -237,27 +249,51 @@ func (f *databaseForm) loadCharsets(w *workspace) {
 				w.reportOperation(err)
 				return
 			}
-			f.charsets = info.Choices
+			f.charsets = choices
+			if names := choices.charsets(); len(names) > 0 && !slices.Contains(names, f.encoding) {
+				f.chooseCharset(names[0])
+			}
 		}
 	})
 }
 
-func (f *databaseForm) declareCharsets() {
-	named := func(name string) string {
-		if name == "" {
-			return tr("Default")
+// chooseCharset keeps the collation if the character set has it, and else takes its default.
+func (f *databaseForm) chooseCharset(name string) {
+	f.encoding = name
+	if collations := f.charsets.collations(name); !slices.Contains(collations, f.collation) {
+		f.collation = ""
+		if len(collations) > 0 {
+			f.collation = collations[0]
 		}
-		return name
 	}
-	ui.Column().FillWidth().Gap(6).Children(func() {
-		formLabel("Character set")
-		if ui.Select(&f.encoding, append([]string{""}, f.charsets.charsets()...), named).Label(tr("Character set")).FillWidth().Height(36).Changed() {
-			f.collation = ""
+}
+
+func (f *databaseForm) declareCharsets() {
+	ui.Column().FillWidth().Gap(8).Children(func() {
+		ui.Column().FillWidth().Gap(6).Children(func() {
+			formLabel("Character set")
+			chosen := f.encoding
+			names := f.charsets.charsets()
+			if len(names) == 0 { // they are still being read
+				names = []string{chosen}
+			}
+			ui.Select(&chosen, names, func(name string) string { return name }).Label(tr("Character set")).FillWidth().Height(36)
+			if chosen != f.encoding {
+				f.chooseCharset(chosen)
+			}
+		})
+		collations := f.charsets.collations(f.encoding)
+		if len(collations) == 0 {
+			return
 		}
-	})
-	ui.Column().FillWidth().Gap(6).Children(func() {
-		formLabel("Collation")
-		ui.Select(&f.collation, append([]string{""}, f.charsets.collations(f.encoding)...), named).Label(tr("Collation")).FillWidth().Height(36).Disabled(f.encoding == "")
+		// A server can lack the one that is chosen at first, which stays as the web client has it.
+		if f.collation != "" && !slices.Contains(collations, f.collation) {
+			collations = append([]string{f.collation}, collations...)
+		}
+		ui.Column().FillWidth().Gap(6).Children(func() {
+			formLabel("Collation")
+			ui.Select(&f.collation, collations, func(name string) string { return name }).Label(tr("Collation")).FillWidth().Height(36)
+		})
 	})
 }
 
@@ -283,7 +319,7 @@ func (f *databaseForm) declare(w *workspace) {
 					ui.Wrap(tr("An explicit encoding uses template0 and must be compatible with its locale.")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 				})
 			}
-			if w.databaseType(f.at) == "mysql" {
+			if c := w.connection(f.at.ConnectionID); c != nil && takesCharset(c) {
 				f.declareCharsets()
 			}
 			if f.loading || len(f.roles) > 0 {
@@ -329,7 +365,7 @@ func (f *databaseForm) declareRoles() {
 						row.DrawOver(drawLowerEdge)
 					}
 					row.Children(func() {
-						checkMark(f.chosen[role])
+						userMark(f.chosen[role])
 						ui.Text(role.label()).FontSize(12).Color(ink).Ellipsis()
 					})
 					if row.Clicked() {
@@ -347,10 +383,6 @@ func (f *databaseForm) selected() []roleID {
 
 func (f *databaseForm) preview(w *workspace, name string) {
 	form, chosen := *f, f.selected()
-	action := "Create Database"
-	if len(chosen) > 0 {
-		action = "Create and Grant"
-	}
 	roles := make([]string, len(chosen)) // PostgreSQL has no hosts
 	for i, role := range chosen {
 		roles[i] = role.Name
@@ -372,7 +404,7 @@ func (f *databaseForm) preview(w *workspace, name string) {
 			}
 			f.open = false
 			w.admin.plan.show(w, planDialog{
-				at: form.at, source: fromSidebar, title: "Create Database SQL Preview", action: action, plan: plan, subject: name,
+				at: form.at, source: fromSidebar, title: "Create Database SQL Preview", action: "Create and Grant", fixed: 0.48, plan: plan, subject: name,
 				done: func(results []stepResult) {
 					message, kind := trf(`Database "%s" created`, name), ui.ToastDefault
 					switch created, failed := planOutcome(results); {
@@ -406,11 +438,15 @@ type planDialog struct {
 	note          string // above the statements
 	danger        bool
 	brief         bool // one short statement in a small dialog
-	quiet         bool // closes once a single statement was run instead of telling how it went
-	preview       sqlPreview
-	busy          bool
-	results       []stepResult
-	done          func(results []stepResult)
+	// The height of the SQL as a part of the window's, for a dialog of the web client that
+	// does not follow its text.
+	fixed   float32
+	width   float32 // 720 when not told
+	quiet   bool    // closes once a single statement was run instead of telling how it went
+	preview sqlPreview
+	busy    bool
+	results []stepResult
+	done    func(results []stepResult)
 }
 
 func (p *planDialog) show(w *workspace, dialog planDialog) {
@@ -455,11 +491,11 @@ func (p *planDialog) declare(w *workspace) {
 	}
 	cancelID := dialogPart("plan", "cancel")
 	cancel, agreed := false, false
-	height := w.height * 0.48
+	height := w.height * cmp.Or(p.fixed, 0.48)
 	if p.results != nil {
 		height = (w.height*0.7 - 12) / 2
 	}
-	question := dialog{name: "plan", title: tr(p.title), width: 720, focus: cancelID}
+	question := dialog{name: "plan", title: tr(p.title), width: cmp.Or(p.width, 720), focus: cancelID}
 	if p.brief {
 		question.width, height = 520, 96
 	}
@@ -472,7 +508,11 @@ func (p *planDialog) declare(w *workspace) {
 			if p.note != "" {
 				ui.Wrap(p.note).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			}
-			p.preview.declareText(true, height)
+			if p.fixed > 0 {
+				p.preview.declareBox(true, height)
+			} else {
+				p.preview.declareText(true, height)
+			}
 			if p.results != nil {
 				p.declareResults(height)
 			}
@@ -533,5 +573,19 @@ func (p *sqlPreview) fill(background gfx.Color, lineHeight float32) {
 	p.style.LineHeight, p.style.Background = lineHeight, background
 	ui.Column().FillWidth().Basis(0).Grow(1).Pad(12).Children(func() {
 		codeeditor.View("SQL", p.view).Fill()
+	})
+}
+
+// userMark ticks a user of the new database. The web client draws these itself, fainter and
+// rounder than its check boxes.
+func userMark(on bool) {
+	box := ui.Row().Size(14, 14).Shrink(0).Radius(6).Border(1, hairline).Center()
+	if on {
+		box.Border(1, primaryInk).Background(primaryInk)
+	}
+	box.Children(func() {
+		if on {
+			ui.Icon(lucide.Check).Size(10, 10).Color(onPrimary)
+		}
 	})
 }

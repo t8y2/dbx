@@ -11,7 +11,8 @@ import (
 )
 
 // usersPage shows the users of a server and what they may use, and changes both. Those of
-// PostgreSQL are roles and those of MySQL accounts. It follows DatabaseUserAdmin.vue.
+// PostgreSQL and its relatives are roles, those of the MySQL family, Doris and StarRocks
+// accounts. It follows DatabaseUserAdmin.vue.
 type usersPage struct {
 	serverPage
 
@@ -43,7 +44,12 @@ type usersPage struct {
 	grantable  bool
 
 	access   accessEditor // of an account, in place of the scope
+	editing  roleID       // whom access was chosen for
 	limiting bool         // the limits of the account are being read
+
+	oracle oracleUsers
+	// The password of the connection was changed here, and it is closed since.
+	retired string
 }
 
 // lockFilter narrows the list to the accounts that are locked, or are not.
@@ -69,7 +75,7 @@ func (w *workspace) openUsers(connectionID string) {
 
 func newUsersPage(w *workspace, at target) *usersPage {
 	page := &usersPage{serverPage: w.serverPage(at)}
-	page.list.Label = func(i int) string { return page.shown[i].label() }
+	page.list.Label = func(i int) string { return page.nameOf(&page.shown[i]) }
 	page.chooseScope(databaseScope)
 	return page
 }
@@ -80,6 +86,10 @@ func (p *usersPage) load() { p.read(roleID{}) }
 
 // read lists the roles and selects one, when named, or the one that was.
 func (p *usersPage) read(chosen roleID) {
+	if p.isOracle() {
+		p.readOracle()
+		return
+	}
 	p.asked = true
 	p.loads++
 	p.loading, p.failure = true, ""
@@ -104,8 +114,12 @@ func (p *usersPage) read(chosen roleID) {
 				return
 			}
 			if first {
-				if p.abilities = abilities; abilities.Accounts {
+				p.abilities = abilities
+				switch abilities.Editor {
+				case databaseAccessStyle:
 					p.access.start(p, true)
+				case fieldAccess:
+					p.chooseScope(tableScope)
 				}
 			}
 			p.roles, p.stale = roles, true
@@ -130,6 +144,10 @@ func (p *usersPage) role() *role {
 func (p *usersPage) selectRole(chosen roleID) {
 	if p.selected != chosen {
 		p.selected, p.grantable = chosen, false
+		if p.isOracle() {
+			p.loadPrincipal()
+			return
+		}
 		p.loadGrants()
 	}
 }
@@ -138,9 +156,18 @@ func (p *usersPage) loadGrants() {
 	p.grantLoads++
 	load, w, chosen := p.grantLoads, p.workspace, p.selected
 	p.granting, p.grantsFailure = true, ""
+	if p.editing != chosen { // what was chosen for one user is not for the next
+		p.editing = chosen
+		p.access.clear()
+	}
+	starrocks := p.abilities.starrocks()
 	w.background.run(func() func() {
 		var lines []string
+		var granted *grantedAccess
 		err := w.core.call("roles.grants", roleRequest{p.at, chosen}, &lines)
+		if err == nil && starrocks {
+			err = w.core.call("roles.granted", roleRequest{p.at, chosen}, &granted)
+		}
 		return func() {
 			if p.grantLoads != load {
 				return
@@ -150,10 +177,12 @@ func (p *usersPage) loadGrants() {
 				p.grantsFailure = err.Error()
 				return
 			}
+			p.access.granted = granted
+			p.access.adopt()
 			if len(lines) == 0 {
 				lines = []string{tr("No grants found")}
 			}
-			if p.abilities.Accounts { // they are statements
+			if p.abilities.mysql() { // they are statements
 				for i := range lines {
 					lines[i] = strings.TrimSuffix(lines[i], ";") + ";"
 				}
@@ -180,10 +209,14 @@ func (p *usersPage) declare() {
 	p.follow()
 	ui.Key("users")
 	ui.Column().Fill().Background(paper).Children(func() {
-		if ui.Shortcut(0, "f5") {
+		if ui.Shortcut(0, "f5") && p.retired == "" {
 			p.load()
 		}
 		p.declareBar()
+		if p.retired != "" {
+			p.declareRetired()
+			return
+		}
 		list := float32(280)
 		if p.slim {
 			list = 160
@@ -202,13 +235,43 @@ func (p *usersPage) declare() {
 			side.DrawOver(drawRightEdge)
 			side.Children(p.declareList)
 			ui.Column().Basis(0).Grow(1).FillHeight().Children(func() {
-				if role := p.role(); role != nil {
+				if role := p.role(); role != nil && p.isOracle() {
+					p.declarePrincipal(role)
+				} else if role != nil {
 					p.declareRole(role)
 				} else if !p.loading {
 					declareNotice(tr("No users found, or the current account cannot read the user list."), mutedInk, false)
 				}
 			})
 		})
+	})
+}
+
+// retire closes the connection whose password was just changed and forgets the old one, so
+// that it is not tried again.
+func (p *usersPage) retire() {
+	w := p.workspace
+	w.background.run(func() func() {
+		err := w.core.call("connections.forgetPassword", connectionRef{p.at.ConnectionID}, new(any))
+		return func() {
+			p.retired = "Password changed. This connection is disconnected and its old password has been cleared. To reconnect, use Save & Connect in connection settings and enter the new password."
+			if err != nil {
+				p.retired = "Password changed, but connection cleanup failed. Automatic reconnection is blocked. Edit this connection to clear the old password before restarting DBX."
+			}
+			w.toaster.Show(tr(p.retired), "", ui.ToastWarning)
+		}
+	})
+}
+
+func (p *usersPage) declareRetired() {
+	ui.Column().FillWidth().Basis(0).Grow(1).PadX(24).Gap(12).Items(ui.Center).Justify(ui.Center).Children(func() {
+		ui.Wrap(tr(p.retired)).FontSize(14).Color(mutedInk).MaxWidth(720)
+		if textButton(tr("Open Connection"), primaryButton, nil).Clicked() {
+			ui.After(func() {
+				p.retired = ""
+				p.load()
+			})
+		}
 	})
 }
 
@@ -269,10 +332,10 @@ func (p *usersPage) declareBar() {
 		ui.Text(tr("Users & Privileges")).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
 		p.workspace.connectionBadge(p.at)
 		ui.Spacer()
-		if enabled(pageButton("Refresh", &lucide.RefreshCw, outlineButton), !p.loading).Clicked() {
+		if enabled(pageButton("Refresh", &lucide.RefreshCw, outlineButton), !p.loading && p.retired == "").Clicked() {
 			ui.After(p.load)
 		}
-		if pageButton("New User", &lucide.Plus, primaryButton).Clicked() {
+		if !p.isOracle() && enabled(pageButton("New User", &lucide.Plus, primaryButton), p.retired == "").Clicked() {
 			ui.After(func() { p.workspace.admin.role.show(p) })
 		}
 	})
@@ -286,7 +349,11 @@ func (p *usersPage) declareList() {
 		bar = ui.Column()
 	}
 	bar.FillWidth().MinHeight(48).Shrink(0).PadX(8).PadY(8).PadBottom(9).Gap(6).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
-		search := ui.TextFieldBase(&p.search, tr("Search user or host"), tr("Search user or host")).Icon(lucide.Search).FillWidth().Height(32).FontSize(12).
+		hint := "Search user or host"
+		if p.isOracle() {
+			hint = "Filter principal names"
+		}
+		search := ui.TextFieldBase(&p.search, tr(hint), tr(hint)).Icon(lucide.Search).FillWidth().Height(32).FontSize(12).
 			Radius(6).Border(1, hairline).Background(raised).PlaceholderColor(mutedInk)
 		if p.searching {
 			p.searching = false
@@ -316,7 +383,12 @@ func (p *usersPage) declareList() {
 	}
 	ui.List(&p.list, len(p.shown), func(listed ui.ListRow) {
 		role := &p.shown[listed.Index]
-		row := listed.Element.FillWidth().Height(53).PadX(12).PadBottom(1).Gap(8).Items(ui.Center).
+		isLocked := role.Locked != nil && *role.Locked
+		height := float32(33)
+		if role.Detail != "" || isLocked { // there is a second line
+			height = 53
+		}
+		row := listed.Element.FillWidth().Height(height).PadX(12).PadBottom(1).Gap(8).Items(ui.Center).
 			Hover(ui.Look{}.Background(accent)).DrawOver(drawLowerEdge)
 		if role.roleID == p.selected {
 			row.Background(primaryInk.WithAlpha(0.1))
@@ -324,12 +396,15 @@ func (p *usersPage) declareList() {
 		row.Children(func() {
 			ui.Row().Width(24).Shrink(0).Children(func() { ui.Icon(lucide.UserRound).Size(16, 16).Color(ink) })
 			ui.Column().Basis(0).Grow(1).Gap(4).Items(ui.Start).Children(func() {
-				ui.Text(role.label()).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis().EllipsisTooltip(true).FillWidth()
+				ui.Text(p.nameOf(role)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis().EllipsisTooltip(true).FillWidth()
+				if height == 33 {
+					return
+				}
 				ui.Row().FillWidth().Gap(4).Children(func() {
 					if role.Detail != "" {
 						roleBadge(role.Detail, 16)
 					}
-					if role.Locked != nil && *role.Locked {
+					if isLocked {
 						ui.Row().Height(16).Shrink(0).PadX(6).Gap(4).Radius(8).Border(1, danger.WithAlpha(0.3)).Background(danger.WithAlpha(0.1)).Items(ui.Center).Children(func() {
 							ui.Icon(lucide.Lock).Size(10, 10).Color(danger)
 							ui.Text(tr("Locked")).FontSize(10).Color(danger)
@@ -383,11 +458,13 @@ func (p *usersPage) declareRole(role *role) {
 			if foldingButton("Change Password", &lucide.KeyRound, outlineButton, p.narrow).Clicked() {
 				w.admin.password = passwordForm{open: true, page: p, role: role.roleID}
 			}
-			if foldingButton(disable, &lucide.Lock, outlineButton, p.narrow).Clicked() {
-				p.change(roleChange{Change: "login"}, true)
-			}
-			if foldingButton(enable, &lucide.LockOpen, outlineButton, p.narrow).Clicked() {
-				p.change(roleChange{Change: "login", Allowed: true}, true)
+			if p.abilities.Lock {
+				if foldingButton(disable, &lucide.Lock, outlineButton, p.narrow).Clicked() {
+					p.change(roleChange{Change: "login"}, true)
+				}
+				if foldingButton(enable, &lucide.LockOpen, outlineButton, p.narrow).Clicked() {
+					p.change(roleChange{Change: "login", Allowed: true}, true)
+				}
 			}
 			if foldingButton("Drop User", &lucide.Trash2, dangerButton, p.narrow).Clicked() {
 				p.change(roleChange{Change: "drop"}, true)
@@ -463,6 +540,14 @@ var scopeNames = map[privilegeScope]string{databaseScope: "Database", schemaScop
 // chooseScope starts the editor over with what is usual for a scope.
 func (p *usersPage) chooseScope(scope privilegeScope) {
 	p.scope, p.table, p.privileges = scope, "*", map[string]bool{}
+	if p.abilities.Editor == fieldAccess {
+		p.on = "*"
+		if connection := p.workspace.connection(p.at.ConnectionID); connection != nil && connection.Database != "" {
+			p.on = connection.Database
+		}
+		p.privileges[p.abilities.DefaultPrivilege] = true
+		return
+	}
 	switch scope {
 	case databaseScope:
 		p.on = "postgres"
@@ -483,32 +568,30 @@ func (p *usersPage) chooseScope(scope privilegeScope) {
 
 func (p *usersPage) declareEditor() {
 	about := "Choose privileges, database, and table, then preview SQL before applying. * means global or all tables."
-	if p.abilities.Accounts {
+	if p.abilities.mysql() {
 		about = "Choose databases and specify table scope, then configure privileges per database. Grants are additive and never revoke existing privileges."
 	}
 	ui.Column().FillWidth().Shrink(0).Pad(12).PadBottom(13).Gap(4).DrawOver(drawLowerEdge).Children(func() {
 		ui.Text(tr("Privilege Editor")).FontSize(12).LineHeight(16).Weight(gfx.WeightSemibold).Color(ink)
 		ui.Wrap(tr(about)).FontSize(11).LineHeight(16).Color(mutedInk).FillWidth()
 	})
-	if p.abilities.Accounts {
+	switch p.abilities.Editor {
+	case databaseAccessStyle:
 		ui.Column().FillWidth().Basis(0).Grow(1).Pad(12).Children(p.access.declare)
-	} else {
+	case fieldAccess:
+		p.declareFields()
+	default:
 		p.declareScope()
 	}
 	option, hint := "Allow further grants (WITH GRANT OPTION)", "Applies to GRANT statements only; REVOKE ignores it."
 	if p.scope == roleScope {
 		option, hint = "Allow membership management (WITH ADMIN OPTION)", ""
 	}
-	ui.Column().FillWidth().Shrink(0).PadX(12).PadTop(9).PadBottom(8).Gap(2).DrawOver(drawUpperEdge).Children(func() {
-		ui.Checkbox(&p.grantable, tr(option)).FontSize(12).Weight(gfx.WeightRegular).Gap(8)
-		if hint != "" {
-			ui.Wrap(tr(hint)).FontSize(10).LineHeight(16).Color(mutedInk).FillWidth().PadLeft(22)
-		}
-	})
+	p.declareFurther(option, hint)
 	ui.Row().FillWidth().Height(53).Shrink(0).PadX(12).PadTop(1).Gap(8).Items(ui.Center).DrawOver(drawUpperEdge).Children(func() {
 		ready := p.scope != roleScope || strings.TrimSpace(p.on) != ""
-		if p.abilities.Accounts {
-			ready = len(p.access.chosen) > 0 && p.access.ready()
+		if p.abilities.Editor == databaseAccessStyle {
+			ready = len(p.access.chosen) > 0 && p.access.ready() && (!p.abilities.starrocks() || p.access.granted != nil)
 		}
 		ui.Spacer()
 		if enabled(pageButton("Revoke", nil, outlineButton), ready).Clicked() {
@@ -520,18 +603,32 @@ func (p *usersPage) declareEditor() {
 	})
 }
 
-// declareScope chooses what of PostgreSQL privileges are for.
-func (p *usersPage) declareScope() {
-	label := func(text string) {
-		ui.Text(tr(text)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).MarginBottom(8)
-	}
-	field := func(name string, value *string, hint string) {
-		label(name)
-		ui.TextField(value, tr(name), tr(hint)).FillWidth().Height(32).FontSize(14).MarginBottom(12)
-	}
+// declareFields types what privileges of Doris are for.
+func (p *usersPage) declareFields() {
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().FillWidth().Pad(12).Children(func() {
-			label("Grant scope")
+			privilegeField("Database", &p.on, "*")
+			privilegeField("Table", &p.table, "*")
+			privilegeLabel("Privileges")
+			privilegeChips(p.abilities.Privileges, 2, true, func(name string) bool { return p.privileges[name] }, func(name string, on bool) { p.privileges[name] = on })
+		})
+	})
+}
+
+func privilegeLabel(text string) {
+	ui.Text(tr(text)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).MarginBottom(8)
+}
+
+func privilegeField(name string, value *string, hint string) {
+	privilegeLabel(name)
+	ui.TextField(value, tr(name), tr(hint)).FillWidth().Height(32).FontSize(14).MarginBottom(12)
+}
+
+// declareScope chooses what of PostgreSQL privileges are for.
+func (p *usersPage) declareScope() {
+	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
+		ui.Column().FillWidth().Pad(12).Children(func() {
+			privilegeLabel("Grant scope")
 			scope := p.scope
 			chosen := ui.Select(&scope, []privilegeScope{databaseScope, schemaScope, tableScope, roleScope}, func(s privilegeScope) string { return tr(scopeNames[s]) }).
 				Label(tr("Grant scope")).FillWidth().Height(32).FontSize(12).MarginBottom(12)
@@ -540,18 +637,18 @@ func (p *usersPage) declareScope() {
 			}
 			switch p.scope {
 			case roleScope:
-				field("Member role", &p.on, "Member role")
+				privilegeField("Member role", &p.on, "Member role")
 			case databaseScope:
-				field("Database", &p.on, "public")
+				privilegeField("Database", &p.on, "public")
 			default:
-				field("Schema", &p.on, "public")
+				privilegeField("Schema", &p.on, "public")
 			}
 			if p.scope == tableScope {
-				field("Table", &p.table, "*")
+				privilegeField("Table", &p.table, "*")
 			}
 			if p.scope != roleScope {
-				label("Privileges")
-				privilegeChips(scopePrivileges[p.scope], 2, func(name string) bool { return p.privileges[name] }, func(name string, on bool) { p.privileges[name] = on })
+				privilegeLabel("Privileges")
+				privilegeChips(scopePrivileges[p.scope], 2, true, func(name string) bool { return p.privileges[name] }, func(name string, on bool) { p.privileges[name] = on })
 			}
 		})
 	})
@@ -564,7 +661,7 @@ func drawUpperEdge(d *ui.DrawContext) {
 // edit grants what is chosen in the editor, or takes it back.
 func (p *usersPage) edit(grant bool) {
 	change := map[bool]string{true: "grant", false: "revoke"}[grant]
-	if !p.abilities.Accounts {
+	if p.abilities.Editor != databaseAccessStyle {
 		p.change(p.edited(change), !grant)
 		return
 	}
@@ -583,8 +680,11 @@ func (p *usersPage) edit(grant bool) {
 				w.toaster.Show(trf("Could not prepare database authorization: %s", err.Error()), "", ui.ToastError)
 				return
 			}
+			if len(plan.Steps) == 0 { // the user has all of it already, or none
+				return
+			}
 			w.admin.plan.show(w, planDialog{
-				at: p.at, source: fromAdmin, title: "SQL Preview", action: "Apply SQL", danger: !grant, subject: chosen.label(), plan: plan,
+				at: p.at, source: fromAdmin, title: "SQL Preview", action: "Apply SQL", danger: !grant, fixed: 0.5, width: 672, subject: chosen.label(), plan: plan,
 				done: func(results []stepResult) {
 					if _, failed := planOutcome(results); !failed {
 						w.toast(tr("User privileges updated"))
@@ -610,8 +710,11 @@ func (p *usersPage) changeHost() {
 
 // edited is what the editor grants or revokes.
 func (p *usersPage) edited(change string) roleChange {
-	privileges := []string{}
-	for _, name := range scopePrivileges[p.scope] {
+	privileges, known := []string{}, scopePrivileges[p.scope]
+	if p.abilities.Editor == fieldAccess {
+		known = p.abilities.Privileges
+	}
+	for _, name := range known {
 		if p.privileges[name] {
 			privileges = append(privileges, name)
 		}
@@ -626,15 +729,19 @@ func (p *usersPage) change(change roleChange, danger bool) { p.changeTo(change, 
 func (p *usersPage) changeTo(change roleChange, danger bool, moved roleID) {
 	w := p.workspace
 	change.roleID = p.selected
-	w.reviewRole(change, planDialog{at: p.at, title: "SQL Preview", action: "Apply SQL", danger: danger, done: func(results []stepResult) {
+	w.reviewRole(change, planDialog{at: p.at, title: "SQL Preview", action: "Apply SQL", danger: danger, fixed: 0.5, width: 672, done: func(results []stepResult) {
 		if results[0].state != stepDone {
-			w.toaster.Show(trf("Execution failed: %s", results[0].message), "", ui.ToastError)
+			w.toaster.Show(trf("Execution failed: %s", withoutSecret(results[0].message, change.Old)), "", ui.ToastError)
 			return
 		}
 		w.toast(tr("User privileges updated"))
 		w.admin.password.open, w.admin.limits.open = false, false
 		if moved != (roleID{}) {
 			w.admin.name.open = false
+		}
+		if c := w.connection(p.at.ConnectionID); change.Change == "password" && p.abilities.OldPassword && c != nil && c.Username == change.Name {
+			p.retire()
+			return
 		}
 		p.read(moved)
 	}})
@@ -760,7 +867,9 @@ func (f *roleForm) declareLimits() {
 	})
 }
 
-func formHeading(text string) { ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium).Color(ink) }
+func formHeading(text string) {
+	ui.Text(tr(text)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
+}
 
 func (f *roleForm) declareKind(admin bool, title, hint string) {
 	choice := ui.ButtonBase(tr(title)).Basis(0).Grow(1).Height(82).Pad(12).Radius(6).Border(1, hairline).Justify(ui.Start).Items(ui.Center).
@@ -826,7 +935,7 @@ func (f *roleForm) preview(w *workspace, name string) {
 				return
 			}
 			w.admin.plan.show(w, planDialog{
-				at: page.at, source: fromAdmin, title: "SQL Preview", action: "Apply SQL", danger: admin, secret: secret, subject: request.label(), plan: plan,
+				at: page.at, source: fromAdmin, title: "SQL Preview", action: "Apply SQL", danger: admin, fixed: 0.5, width: 672, secret: secret, subject: request.label(), plan: plan,
 				done: func(results []stepResult) {
 					switch created, failed := planOutcome(results); {
 					case !created:
@@ -852,6 +961,8 @@ type passwordForm struct {
 	role   roleID
 	value  string
 	reveal bool
+	old    string // the current password, which Vastbase and Oracle can ask for
+	shows  bool   // the old one
 }
 
 func (f *passwordForm) declare(*workspace) {
@@ -861,8 +972,18 @@ func (f *passwordForm) declare(*workspace) {
 	ui.Key("password form")
 	cancel, agreed := false, false
 	dismissed, closed := dialog{title: tr("Change Password"), width: 384, fills: true}.declare(func() {
-		field := passwordField(&f.value, &f.reveal, "New password", "New password").FillWidth().AutoFocus()
-		agreed = field.Submitted()
+		ui.Column().FillWidth().Gap(16).Children(func() {
+			old := f.page.abilities.OldPassword || f.page.isOracle() && f.page.oracle.principal.OldPassword
+			if old {
+				passwordField(&f.old, &f.shows, "Current password (optional)", "Current password (optional)").FillWidth().AutoFocus()
+				ui.Wrap(tr("For Vastbase, changing your own password requires the current password, except for the initial user. Authorized resets of another user may leave it empty.")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+			}
+			field := passwordField(&f.value, &f.reveal, "New password", "New password").FillWidth()
+			if !old {
+				field.AutoFocus()
+			}
+			agreed = field.Submitted()
+		})
 	}, func() {
 		ui.Spacer()
 		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
@@ -870,8 +991,30 @@ func (f *passwordForm) declare(*workspace) {
 	})
 	switch {
 	case agreed && f.value != "" && f.page.selected == f.role:
-		ui.After(func() { f.page.change(roleChange{Change: "password", Password: f.value}, true) })
+		change, old := roleChange{Change: "password", Password: f.value, Old: f.old}, f.old
+		ui.After(func() {
+			if f.page.isOracle() {
+				f.page.reviewOracle(oracleUserChange{Kind: "password", Password: change.Password, OldPassword: old}, true)
+				return
+			}
+			f.page.change(change, true)
+		})
 	case cancel || dismissed || closed:
 		*f = passwordForm{}
 	}
+}
+
+// declareFurther is the choice to let whoever is granted something grant it on.
+func (p *usersPage) declareFurther(option, hint string) {
+	ui.Column().FillWidth().Shrink(0).PadX(12).PadTop(9).PadBottom(8).Gap(2).DrawOver(drawUpperEdge).Children(func() {
+		// A checkbox of its own words, which can take two lines.
+		box := ui.ToggleBase(&p.grantable, tr(option)).Row().FillWidth().Gap(8).Items(ui.Start).Justify(ui.Start).Focus(focusLook())
+		box.Children(func() {
+			tickBox(p.grantable)
+			ui.Wrap(tr(option)).FontSize(12).LineHeight(16).Color(ink).Basis(0).Grow(1)
+		})
+		if hint != "" {
+			ui.Wrap(tr(hint)).FontSize(10).LineHeight(16).Color(mutedInk).FillWidth().PadLeft(22)
+		}
+	})
 }

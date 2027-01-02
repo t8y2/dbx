@@ -129,7 +129,8 @@ func keysButton(label string, icon *gfx.Icon) ui.Box {
 
 // pill is a short fact in a rounded frame. The text is translated already.
 func pill(text string, color gfx.Color) {
-	ui.Row().Height(20).Shrink(0).PadX(8).Items(ui.Center).Radius(10).Border(1, hairline).Children(func() {
-		ui.Text(text).FontSize(11).Color(color)
+	// One with a long address is cut where its card ends.
+	ui.Row().Height(20).MinWidth(0).MaxWidthPercent(100).PadX(8).Items(ui.Center).Radius(10).Border(1, hairline).Children(func() {
+		ui.Text(text).FontSize(11).Color(color).MinWidth(0).Ellipsis()
 	})
 }

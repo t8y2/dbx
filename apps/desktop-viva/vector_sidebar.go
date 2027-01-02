@@ -44,14 +44,14 @@ func (s *sidebar) declareVectorMenu(row ui.Box, n *treeNode) bool {
 		s.pinItem(menu, n)
 		name := "Drop Database"
 		if n.kind == databaseNode {
-			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+			showKeys(item("New Query", lucide.FilePlus2, func() { s.newQuery(n) }), "newQuery")
 			s.defaultItem(menu, n)
 		} else {
 			name = "Drop Collection"
 			item("Copy Name", lucide.Copy, func() { _ = app.SetClipboardText(n.copyName()) }).Keys(ui.Primary, "c")
 			menu.Separator()
 			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
-			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+			showKeys(item("New Query", lucide.FilePlus2, func() { s.newQuery(n) }), "newQuery")
 			if s.vectorsDroppable(n) {
 				item("Rename", lucide.Pencil, func() { w.renameVectors(n.request()) }).Keys(0, "f2")
 			}

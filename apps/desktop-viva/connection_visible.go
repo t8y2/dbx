@@ -47,6 +47,7 @@ func (v *visiblePicker) ask(w *workspace, at target) {
 			}
 			v.dialog = dialog
 			v.dialog.databases.beginSchemas(&v.dialog.config, at.Database, names)
+			v.dialog.databases.offersOthers = at.Database != ""
 			if err != nil {
 				v.dialog.databases.failure = said(err.Error())
 			}
@@ -88,14 +89,40 @@ func (v *visiblePicker) declare(s *sidebar) {
 	}
 	ui.Key("visible objects")
 	v.dialog.databases.declare(&v.dialog)
-	config := &v.dialog.config
-	if v.dialog.databases.open || config.visible() == v.before {
+	config, picker := &v.dialog.config, &v.dialog.databases
+	if picker.open {
+		return
+	}
+	if picker.saved && picker.others {
+		picker.saved = false
+		v.applyToOthers(s, config, picker.database, picker.chosen())
+		return
+	}
+	if config.visible() == v.before {
 		return
 	}
 	request := map[string]any{"id": config.ID, "databases": config.VisibleDatabases, "patterns": config.VisiblePatterns, "schemas": config.VisibleSchemas}
 	ui.After(func() {
 		s.changeConnection("connections.setVisible", request, func() {
 			if root := s.connectionRoot(config.ID); root != nil && root.loaded {
+				s.contents.refresh(root)
+			}
+		})
+	})
+}
+
+// applyToOthers keeps the choice of the schemas of a database and gives it to the other
+// databases that show.
+func (v *visiblePicker) applyToOthers(s *sidebar, config *connectionConfig, database string, schemas []string) {
+	own := "none"
+	if config.visible() != v.before {
+		own = "set"
+		v.before = config.visible() // it is on its way
+	}
+	request := map[string]any{"id": config.ID, "database": database, "schemas": schemas, "own": own}
+	ui.After(func() {
+		s.changeConnection("connections.applyVisibleSchemas", request, func() {
+			if root := s.connectionRoot(request["id"].(string)); root != nil && root.loaded {
 				s.contents.refresh(root)
 			}
 		})

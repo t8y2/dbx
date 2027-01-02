@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::session::{Session, Target};
+use crate::table_structure_mysql::Choices;
 use crate::tree::ObjectRequest;
 
 #[derive(Deserialize)]
@@ -86,6 +87,20 @@ pub(crate) struct DatabaseEncoding {
 
 /// What a tab starts with that makes a routine or a trigger of MySQL, as in
 /// `mysqlObjectTemplates.ts`.
+/// What the web client offers when a server does not tell its character sets, each with its
+/// collations, the default one first.
+const CHARSETS: [(&str, &str); 9] = [
+    ("utf8mb4", "utf8mb4_unicode_ci utf8mb4_general_ci utf8mb4_bin"),
+    ("utf8", "utf8mb3_general_ci utf8mb3_unicode_ci utf8mb3_bin"),
+    ("gbk", "gbk_chinese_ci gbk_bin"),
+    ("latin1", "latin1_swedish_ci latin1_general_ci latin1_bin"),
+    ("ascii", "ascii_general_ci ascii_bin"),
+    ("big5", "big5_chinese_ci big5_bin"),
+    ("gb2312", "gb2312_chinese_ci gb2312_bin"),
+    ("utf16", "utf16_general_ci utf16_unicode_ci utf16_bin"),
+    ("utf32", "utf32_general_ci utf32_unicode_ci utf32_bin"),
+];
+
 fn mysql_template(what: &str, database: &str, after: &str) -> String {
     let name = quote_table_identifier(Some(DatabaseType::Mysql), &format!("new_{}", what.to_lowercase()));
     let database = quote_table_identifier(Some(DatabaseType::Mysql), database);
@@ -251,6 +266,17 @@ impl Session {
                 ))
             }
         }
+    }
+
+    /// The character sets a new database of the MySQL family can have.
+    pub(crate) fn database_charsets(&self, target: Target) -> Result<Value, String> {
+        let choices = self.run(move |state| async move { Ok(Choices::read(&state, &target).await) })?;
+        let mut choices = serde_json::to_value(choices).map_err(|error| error.to_string())?;
+        if choices["charsets"].as_array().is_none_or(Vec::is_empty) {
+            let charset = |(name, collations): (&str, &str)| serde_json::json!({ "name": name, "collations": collations.split(' ').collect::<Vec<_>>() });
+            choices["charsets"] = CHARSETS.into_iter().map(charset).collect();
+        }
+        Ok(choices)
     }
 
     pub(crate) fn trigger_state(&self, request: TriggerState) -> Result<String, String> {

@@ -44,11 +44,17 @@ func (w *workspace) declarePackageForm() {
 		if enabled(driverButton("Install .dbxp", outlineButton, &lucide.FileUp, 32), free).Clicked() {
 			ui.After(w.choosePackage)
 		}
-		ui.Text(tr("Signatures are verified automatically")).FontSize(11).Color(mutedInk)
-		ui.Text(tr("You can also drop a .dbxp file onto this page")).FontSize(11).Color(mutedInk)
+		packageHint(lucide.ShieldCheck, verifiedInk, "Signatures are verified automatically")
+		packageHint(lucide.FileUp, mutedInk, "You can also drop a .dbxp file onto this page")
 	})
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		field := ui.TextField(&form.url, tr("Install from URL"), "https://example.com/plugin.dbxp").Basis(0).Grow(1).MaxWidth(448).Height(32).FontSize(12)
+		var field ui.Box
+		box := ui.Row().HitWith(ui.ID(), "", gfx.HitOptions{Presentational: true}).Basis(0).Grow(1).MaxWidth(448).Height(32).PadX(10).Gap(8).Items(ui.Center).
+			Radius(6).Border(1, fieldLine).Focused(ui.Look{}.Ring(1, ring))
+		box.StateFrom(box).Children(func() {
+			ui.Icon(lucide.Link2).Size(14, 14).Shrink(0).Color(mutedInk)
+			field = ui.TextFieldBase(&form.url, tr("Install from URL"), "https://example.com/plugin.dbxp").Basis(0).Grow(1).FillHeight().FontSize(12).Mono().PlaceholderColor(mutedInk)
+		})
 		address := strings.TrimSpace(form.url)
 		icon := &lucide.Download
 		if s.busy == address && address != "" {
@@ -72,6 +78,31 @@ func (w *workspace) declarePackageForm() {
 	}
 }
 
+// verifiedInk is the web client's emerald-600, and emerald-400 in the dark.
+var verifiedInk gfx.Color
+
+var _ = themed(func(pick shades) { verifiedInk = pick(gfx.RGB(0, 153, 102), gfx.RGB(0, 212, 146)) })
+
+// packageHint is what is said beside the button that installs a package.
+func packageHint(icon gfx.Icon, tint gfx.Color, text string) {
+	ui.Key(text)
+	ui.Row().Gap(6).Items(ui.Center).Children(func() {
+		ui.Icon(icon).Size(14, 14).Shrink(0).Color(tint)
+		ui.Text(tr(text)).FontSize(11).Color(mutedInk)
+	})
+}
+
+// enabledBadge says whether a repository is in use.
+func enabledBadge(enabled bool) {
+	if !enabled {
+		pluginBadge(trIn("pluginPlatform.disabled", "Disabled"), ink)
+		return
+	}
+	ui.Row().Height(20).PadX(6).Shrink(0).Radius(10).Center().Background(muted).Children(func() {
+		ui.Text(trIn("pluginPlatform.enabled", "Enabled")).FontSize(10).Weight(gfx.WeightMedium).Color(ink)
+	})
+}
+
 func repositoryKind(kind string) string {
 	switch kind {
 	case "official":
@@ -91,10 +122,11 @@ func (w *workspace) declareRepositories() {
 			ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row().Gap(8).Items(ui.Center).Children(func() {
 					ui.Text(repository.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
-					pluginBadge(repositoryKind(repository.Kind), mutedInk)
+					pluginBadge(repositoryKind(repository.Kind), mutedInk).Height(16)
 				})
 				ui.Text(firstText(repository.Catalog, tr("Catalog URL is not configured in this build"))).FontSize(10).Mono().Color(mutedInk).Ellipsis()
 			})
+			enabledBadge(repository.Enabled)
 			if repository.Managed {
 				return
 			}

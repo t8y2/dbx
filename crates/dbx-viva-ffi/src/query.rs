@@ -1,5 +1,6 @@
 //! Running queries and what a result grid needs around them.
 
+use dbx_core::backend_error::BackendError;
 use dbx_core::data::grid_clipboard_guard::neutralize_spreadsheet_formulas;
 use dbx_core::data_grid_extractors::{DataGridExtractRequest, DataGridExtractResult, extract_data_grid_selection};
 use dbx_core::db::{ColumnInfo, IndexInfo, QueryMessage, QueryResult};
@@ -101,6 +102,9 @@ pub(crate) struct StatementRun {
     /// Missing for a statement after one that failed.
     pub(crate) query: Option<QueryResult>,
     pub(crate) error: Option<String>,
+    /// The stage in which the database refused the statement. The web client's summary
+    /// says so before the message.
+    pub(crate) error_stage: Option<String>,
     #[serde(flatten)]
     pub(crate) mongo: Option<MongoRun>,
     #[serde(flatten)]
@@ -214,6 +218,7 @@ impl Session {
                 writes,
                 query: None,
                 error: None,
+                error_stage: None,
                 mongo: None,
                 elastic: None,
                 graph: None,
@@ -270,6 +275,7 @@ impl Session {
                     writes: of.writes,
                     query: None,
                     error: None,
+                    error_stage: None,
                     mongo: None,
                     elastic: None,
                     graph: None,
@@ -280,6 +286,7 @@ impl Session {
             // A failed statement comes back as a result that shows its error.
             run.error =
                 item.execution_error.then(|| statement_error(&item) + &error_marker(&item, &script, database_type));
+            run.error_stage = item.error.and_then(sql_error_stage);
             let mut result = item.result;
             drop_row_number(&mut result, &run.executed_sql, &run.sql);
             if matches!(database_type, DatabaseType::Neo4j | DatabaseType::Nebula) {
@@ -506,6 +513,13 @@ pub(crate) fn statement_error(item: &ExecuteMultiResult) -> String {
         Some(Value::String(message)) => without_marker(message).0,
         _ => "The statement failed".into(),
     }
+}
+
+/// The stage of an error that the database itself answered with.
+fn sql_error_stage(error: BackendError) -> Option<String> {
+    let error = serde_json::to_value(error).ok()?;
+    let refused = error["messageKey"] == "backendErrors.jdbc.sqlFailed";
+    refused.then(|| error["messageParams"]["stage"].as_str().unwrap_or("execute").to_string())
 }
 
 /// A message without the place that dbx-core put into it, and that place, counted from one.

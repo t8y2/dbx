@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,24 +25,53 @@ const (
 var levelNames = map[accessLevel]string{readWriteLevel: "Read/Write", readOnlyLevel: "Read Only", ddlLevel: "DDL Only", dmlLevel: "DML Only", customLevel: "Custom"}
 
 // everywhere is the name of all databases in the statements of MySQL.
-const everywhere = "*"
+var everywhere = accessDatabase{Database: "*"}
 
-// accessTable is a table a user can be let to.
+// accessDatabase is a database a user can be let to.
+type accessDatabase struct {
+	Catalog  string `json:"catalog,omitempty"` // of StarRocks
+	Database string `json:"database"`
+}
+
+func (d accessDatabase) label() string {
+	if d.Catalog == "" {
+		return d.Database
+	}
+	return d.Catalog + " / " + d.Database
+}
+
+// is reports whether both are the same database. A grant of StarRocks does not always name the
+// catalog that is there from the start.
+func (d accessDatabase) is(other accessDatabase) bool {
+	catalog := func(name string) string { return cmp.Or(name, "default_catalog") }
+	return d.Database == other.Database && catalog(d.Catalog) == catalog(other.Catalog)
+}
+
+// accessTable is a table a user can be let to, or a view of StarRocks.
 type accessTable struct {
-	Schema string `json:"schema"`
-	Name   string `json:"name"`
+	Schema     string `json:"schema"`
+	Name       string `json:"name"`
+	Type       string `json:"type,omitempty"`       // of an object of Oracle
+	ObjectType string `json:"objectType,omitempty"` // VIEW or MATERIALIZED_VIEW
 }
 
 func (t accessTable) label() string {
-	if t.Schema == "" {
-		return t.Name
+	if t.Type != "" {
+		return t.Name + " · " + t.Type
 	}
-	return t.Schema + "." + t.Name
+	name := t.Name
+	if t.Schema != "" {
+		name = t.Schema + "." + name
+	}
+	if t.ObjectType != "" {
+		name += " · " + strings.Replace(t.ObjectType, "_", " ", 1)
+	}
+	return name
 }
 
 // databaseAccess is what a user gets in a database.
 type databaseAccess struct {
-	Database   string        `json:"database"`
+	accessDatabase
 	Level      accessLevel   `json:"level"`
 	Privileges []string      `json:"privileges"`       // of customLevel
 	Tables     []accessTable `json:"tables,omitempty"` // with single, only these
@@ -69,18 +99,31 @@ type grantTables struct {
 type accessEditor struct {
 	page      *usersPage
 	narrow    bool // in the panel beside the grants, which also has all databases at once
-	databases []string
+	databases []accessDatabase
 	loading   bool
 	asked     bool
 	failure   string
 	loads     int // tells the reply of the last load from one it replaced
 	search    string
-	chosen    map[string]*databaseAccess
-	choices   map[string]*grantTables
+	chosen    map[accessDatabase]*databaseAccess
+	choices   map[accessDatabase]*grantTables
+	// What the user of StarRocks was granted, which is chosen when nothing else is.
+	granted *grantedAccess
+}
+
+// grantedAccess is the access of a user as it was granted.
+type grantedAccess struct {
+	Access []struct {
+		accessDatabase
+		Privileges []string      `json:"privileges"`
+		Tables     []accessTable `json:"tables"`
+	} `json:"access"`
+	Grantable bool `json:"grantable"` // all of it can be passed on
 }
 
 func (e *accessEditor) start(page *usersPage, narrow bool) {
-	*e = accessEditor{page: page, narrow: narrow, loads: e.loads, chosen: map[string]*databaseAccess{}, choices: map[string]*grantTables{}}
+	*e = accessEditor{page: page, narrow: narrow, loads: e.loads}
+	e.clear()
 	e.load()
 }
 
@@ -88,9 +131,27 @@ func (e *accessEditor) load() {
 	e.loads++
 	e.loading, e.asked, e.failure = true, true, ""
 	load, w, at := e.loads, e.page.workspace, e.page.at
+	objects := e.page.isOracle() // its objects are chosen by their owner
+	current := ""
+	if objects && len(e.page.roles) > 0 {
+		current = e.page.roles[0].Name
+	}
 	w.background.run(func() func() {
-		var databases []string
-		err := w.core.call("roles.databases", at, &databases)
+		var databases []accessDatabase
+		var err error
+		if objects {
+			var schemas []treeSchema
+			err = w.core.call("tree.schemas", at, &schemas)
+			for _, schema := range schemas {
+				databases = append(databases, accessDatabase{Database: schema.Name})
+			}
+			// The schema of whoever is signed in comes first, as the web client has it.
+			if i := slices.IndexFunc(databases, func(d accessDatabase) bool { return d.Database == current }); i > 0 {
+				databases = slices.Concat([]accessDatabase{databases[i]}, databases[:i], databases[i+1:])
+			}
+		} else {
+			err = w.core.call("roles.databases", at, &databases)
+		}
 		return func() {
 			if e.loads != load {
 				return
@@ -101,11 +162,38 @@ func (e *accessEditor) load() {
 				return
 			}
 			e.databases = databases
+			e.adopt()
 		}
 	})
 }
 
-func (e *accessEditor) tables(database string) *grantTables {
+// clear forgets what was chosen.
+func (e *accessEditor) clear() {
+	e.chosen, e.choices, e.granted = map[accessDatabase]*databaseAccess{}, map[accessDatabase]*grantTables{}, nil
+}
+
+// adopt chooses what was granted, once it and the databases are both there, and unless the
+// user chose something already.
+func (e *accessEditor) adopt() {
+	if e.granted == nil || len(e.chosen) > 0 {
+		return
+	}
+	for _, granted := range e.granted.Access {
+		i := slices.IndexFunc(e.databases, granted.is)
+		if i < 0 {
+			continue
+		}
+		access := &databaseAccess{accessDatabase: e.databases[i], Level: customLevel, Privileges: granted.Privileges}
+		if granted.Tables != nil {
+			access.single, access.Tables = true, granted.Tables
+			e.loadTables(access.accessDatabase)
+		}
+		e.chosen[access.accessDatabase] = access
+		e.page.grantable = e.granted.Grantable
+	}
+}
+
+func (e *accessEditor) tables(database accessDatabase) *grantTables {
 	choice := e.choices[database]
 	if choice == nil {
 		choice = new(grantTables)
@@ -114,16 +202,25 @@ func (e *accessEditor) tables(database string) *grantTables {
 	return choice
 }
 
-func (e *accessEditor) loadTables(database string) {
+func (e *accessEditor) loadTables(database accessDatabase) {
 	choice := e.tables(database)
 	if choice.read || choice.loading {
 		return
 	}
 	choice.loading, choice.failure = true, ""
-	w, at := e.page.workspace, target{ConnectionID: e.page.at.ConnectionID, Database: database}
+	w, at := e.page.workspace, target{ConnectionID: e.page.at.ConnectionID, Database: database.Database}
+	objects := e.page.isOracle()
 	w.background.run(func() func() {
 		var tables []accessTable
-		err := w.core.call("roles.tables", at, &tables)
+		var err error
+		if objects {
+			err = w.core.askOracle(e.page.at, "grantObjects", map[string]any{"owner": database.Database}, &tables)
+		} else {
+			err = w.core.call("roles.tables", struct {
+				target
+				Catalog string `json:"catalog,omitempty"`
+			}{at, database.Catalog}, &tables)
+		}
 		return func() {
 			choice.loading = false
 			if err != nil {
@@ -138,7 +235,7 @@ func (e *accessEditor) loadTables(database string) {
 // access is what was chosen, in the order of the databases.
 func (e *accessEditor) access() []databaseAccess {
 	access := []databaseAccess{}
-	for _, name := range append([]string{everywhere}, e.databases...) {
+	for _, name := range append([]accessDatabase{everywhere}, e.databases...) {
 		if chosen := e.chosen[name]; chosen != nil {
 			one := *chosen
 			if !one.single {
@@ -164,18 +261,42 @@ func (e *accessEditor) ready() bool {
 
 // privileges are what can be granted where access is for.
 func (e *accessEditor) privileges(access *databaseAccess) []string {
-	if access.single {
-		return e.page.abilities.TablePrivileges
+	abilities := e.page.abilities
+	if !access.single {
+		return abilities.Privileges
 	}
-	return e.page.abilities.Privileges
+	if !abilities.starrocks() || len(access.Tables) == 0 {
+		return abilities.TablePrivileges
+	}
+	// Views of StarRocks have other privileges than tables.
+	var names []string
+	for _, table := range access.Tables {
+		of := abilities.TablePrivileges
+		switch table.ObjectType {
+		case "VIEW":
+			of = abilities.ViewPrivileges
+		case "MATERIALIZED_VIEW":
+			of = abilities.MaterializedView
+		}
+		for _, name := range of {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
-func (e *accessEditor) toggle(database string) {
+func (e *accessEditor) toggle(database accessDatabase) {
 	if e.chosen[database] != nil {
 		delete(e.chosen, database)
 		return
 	}
-	e.chosen[database] = &databaseAccess{Database: database, Level: readOnlyLevel, Privileges: []string{"SELECT"}}
+	e.chosen[database] = &databaseAccess{accessDatabase: database, Level: readOnlyLevel, Privileges: []string{e.page.abilities.DefaultPrivilege}}
+	if e.page.isOracle() {
+		e.chosen[database].single = true
+		e.loadTables(database)
+	}
 }
 
 func (e *accessEditor) declare() {
@@ -202,11 +323,15 @@ func (e *accessEditor) declare() {
 				}
 			})
 		}
-		ui.TextField(&e.search, tr("Search databases"), tr("Search databases")).Icon(lucide.Search).FillWidth().Height(32).FontSize(12)
+		hint := "Search databases"
+		if e.page.isOracle() {
+			hint = "Search owner/schema"
+		}
+		ui.TextField(&e.search, tr(hint), tr(hint)).Icon(lucide.Search).FillWidth().Height(32).FontSize(12)
 		search := strings.ToLower(strings.TrimSpace(e.search))
-		shown := slices.DeleteFunc(slices.Clone(e.databases), func(name string) bool { return !strings.Contains(strings.ToLower(name), search) })
-		if e.narrow && e.page.abilities.Accounts {
-			shown = append([]string{everywhere}, shown...) // whatever is searched for
+		shown := slices.DeleteFunc(slices.Clone(e.databases), func(d accessDatabase) bool { return !strings.Contains(strings.ToLower(d.label()), search) })
+		if e.narrow && e.page.abilities.mysql() {
+			shown = append([]accessDatabase{everywhere}, shown...) // whatever is searched for
 		}
 		frame := ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip()
 		if e.narrow {
@@ -230,10 +355,10 @@ func (e *accessEditor) declare() {
 	})
 }
 
-func (e *accessEditor) declareDatabases(shown []string) {
+func (e *accessEditor) declareDatabases(shown []accessDatabase) {
 	ui.Column().FillWidth().Children(func() {
 		for i, name := range shown {
-			ui.Key(name)
+			ui.Key(name.label())
 			part := ui.Column().FillWidth().Shrink(0).Pad(8).Gap(8)
 			if e.narrow || i < len(shown)-1 {
 				part.DrawOver(drawLowerEdge).PadBottom(9)
@@ -243,29 +368,34 @@ func (e *accessEditor) declareDatabases(shown []string) {
 	})
 }
 
-func (e *accessEditor) declareDatabase(name string) {
+func (e *accessEditor) declareDatabase(name accessDatabase) {
 	access := e.chosen[name]
-	label := name
+	label := name.label()
 	if name == everywhere {
 		label = tr("Global (*.*)")
 	}
 	head := ui.Row().FillWidth().Gap(8).Items(ui.Center)
 	if access != nil {
-		head.MinHeight(28)
+		head.MinHeight(32)
 	}
 	head.Children(func() {
 		on := access != nil
 		line := ui.ToggleBase(&on, label).Row().Basis(0).Grow(1).MinHeight(16).Gap(8).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
 		line.Children(func() {
 			tickBox(on)
-			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+			ui.Text(label).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 		})
 		if line.Changed() {
 			ui.After(func() { e.toggle(name) })
 		}
 		if access != nil {
+			// The web's trigger keeps its default height of 32 over the h-7 it is given.
+			width := float32(128)
+			if e.narrow {
+				width = 112
+			}
 			ui.Select(&access.Level, []accessLevel{readWriteLevel, readOnlyLevel, ddlLevel, dmlLevel, customLevel}, func(l accessLevel) string { return tr(levelNames[l]) }).
-				Label(trf("Privileges on %s", label)).Width(118).Height(28).FontSize(12)
+				Label(trf("Privileges on %s", label)).Width(width).Height(32).FontSize(12)
 		}
 	})
 	if access == nil {
@@ -275,12 +405,14 @@ func (e *accessEditor) declareDatabase(name string) {
 	if e.narrow {
 		indent = 0
 	}
-	if name != everywhere {
+	if name != everywhere && e.page.abilities.TableScope {
 		ui.Flow().FillWidth().PadLeft(indent).Gap(8).Items(ui.Center).Children(func() {
 			if !e.narrow {
 				ui.Text(tr("Table scope")).FontSize(11).Color(mutedInk)
 			}
-			e.declareScope(access)
+			if !e.page.isOracle() {
+				e.declareScope(access)
+			}
 			if access.single {
 				e.declareTables(access)
 			}
@@ -289,7 +421,7 @@ func (e *accessEditor) declareDatabase(name string) {
 	warning := func(text string) {
 		ui.Wrap(tr(text)).FontSize(11).LineHeight(15).Color(danger).FillWidth().PadLeft(indent)
 	}
-	if access.single && len(access.Tables) == 0 {
+	if access.single && len(access.Tables) == 0 && !e.page.isOracle() {
 		warning("Select at least one table.")
 	}
 	if access.Level == customLevel {
@@ -298,7 +430,7 @@ func (e *accessEditor) declareDatabase(name string) {
 			columns = 2
 		}
 		ui.Column().FillWidth().PadLeft(indent).Children(func() {
-			privilegeChips(names, columns, func(name string) bool { return slices.Contains(access.Privileges, name) }, func(name string, on bool) {
+			privilegeChips(names, columns, false, func(name string) bool { return slices.Contains(access.Privileges, name) }, func(name string, on bool) {
 				access.Privileges = slices.DeleteFunc(access.Privileges, func(other string) bool { return other == name })
 				if on {
 					access.Privileges = append(access.Privileges, name)
@@ -346,23 +478,29 @@ func (e *accessEditor) narrowTo(access *databaseAccess, single bool) {
 	if access.Level == ddlLevel && !e.page.abilities.Accounts { // PostgreSQL has none for a table
 		access.Level = readOnlyLevel
 	}
-	e.loadTables(access.Database)
+	e.loadTables(access.accessDatabase)
 }
 
 func (e *accessEditor) declareTables(access *databaseAccess) {
-	choice := e.tables(access.Database)
+	choice := e.tables(access.accessDatabase)
 	text := tr("Choose tables")
 	if n := len(access.Tables); n > 0 {
 		text = trf("%d tables selected", n)
 	}
+	if e.page.isOracle() {
+		text = tr("Choose objects") + " (" + strconv.Itoa(len(access.Tables)) + ")"
+	}
 	button := ui.ButtonBase(text).Height(28).MinWidth(180).PadX(8).Gap(6).Radius(6).Border(1, hairline).Background(paper).Items(ui.Center).Justify(ui.Start).
 		Hover(ui.Look{}.Background(accent)).Focus(focusLook())
+	size := float32(11)
 	if e.narrow {
-		button.FillWidth()
+		// The web's h-9 gives way to flex-1 in its column, which leaves a line of text.
+		button.FillWidth().Height(18)
+		size = 12
 	}
 	button.Children(func() {
 		ui.Icon(lucide.Table2).Size(14, 14).Color(mutedInk)
-		ui.Text(text).FontSize(11).Color(ink).Ellipsis().Basis(0).Grow(1)
+		ui.Text(text).FontSize(size).Color(ink).Ellipsis().Basis(0).Grow(1)
 		if choice.loading {
 			ui.Spinner().Size(14, 14)
 		} else {
@@ -379,7 +517,11 @@ func (e *accessEditor) declareTableList(access *databaseAccess, choice *grantTab
 	chosen := func(table accessTable) bool { return slices.Contains(access.Tables, table) }
 	all := len(choice.tables) > 0 && !slices.ContainsFunc(choice.tables, func(table accessTable) bool { return !chosen(table) })
 	ui.Row().FillWidth().Pad(8).PadBottom(9).Gap(8).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
-		ui.TextField(&choice.search, tr("Search tables"), tr("Search tables")).Icon(lucide.Search).Basis(0).Grow(1).Height(28).FontSize(11).AutoFocus()
+		hint := "Search tables"
+		if e.page.isOracle() {
+			hint = "Search objects"
+		}
+		ui.TextField(&choice.search, tr(hint), tr(hint)).Icon(lucide.Search).Basis(0).Grow(1).Height(28).FontSize(11).AutoFocus()
 		name := "Select all"
 		if all {
 			name = "Clear"
@@ -403,7 +545,7 @@ func (e *accessEditor) declareTableList(access *databaseAccess, choice *grantTab
 		note(trf("Could not load tables: %s", choice.failure), danger)
 		ui.Row().FillWidth().PadBottom(12).Center().Children(func() {
 			if wordButton("Retry", 12).Clicked() {
-				ui.After(func() { e.loadTables(access.Database) })
+				ui.After(func() { e.loadTables(access.accessDatabase) })
 			}
 		})
 	case len(shown) == 0:
@@ -438,7 +580,7 @@ func wordButton(label string, size float32) ui.Box {
 }
 
 // privilegeChips are privileges to choose from, in columns.
-func privilegeChips(names []string, columns int, chosen func(name string) bool, choose func(name string, on bool)) {
+func privilegeChips(names []string, columns int, boxes bool, chosen func(name string) bool, choose func(name string, on bool)) {
 	ui.Column().FillWidth().Gap(6).Children(func() {
 		for i := 0; i < len(names); i += columns {
 			ui.KeyInt(i)
@@ -453,7 +595,11 @@ func privilegeChips(names []string, columns int, chosen func(name string) bool, 
 						chip.Border(1, primaryInk).Background(primaryInk.WithAlpha(0.1))
 					}
 					chip.Children(func() {
-						checkMark(on)
+						if boxes {
+							checkMark(on)
+						} else if on {
+							ui.Icon(lucide.Check).Size(12, 12).Color(primaryInk)
+						}
 						ui.Text(name).FontSize(11).Color(ink).Ellipsis().EllipsisTooltip(true)
 					})
 					if chip.Changed() {

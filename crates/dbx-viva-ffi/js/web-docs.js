@@ -1,5 +1,5 @@
 // Made by build.mjs. Includes fflate, under the MIT license.
-// sha256 f5f2a7d8baf69f593eddcf1b20f909ffdd5d9304de24f8d5fc0f12ec3fd0a9a4
+// sha256 e93dc9fd4950ec174c443d124b56be10c27a0f062b29c1fb4dad5a5084f647fd
 // apps/desktop/src/docs/annotationEdits.ts
 // apps/desktop/src/lib/common/textContentSearch.ts
 // apps/desktop/src/lib/common/utils.ts

@@ -123,7 +123,7 @@ func (a activeSessions) shows(s *serverSession) bool {
 }
 
 // sessionsPage lists the sessions of a server and ends them. It follows
-// ProcessListPanel.vue for PostgreSQL and MySQL.
+// ProcessListPanel.vue for the PostgreSQL and MySQL families.
 type sessionsPage struct {
 	serverPage
 	columns     []sessionColumn
@@ -171,7 +171,7 @@ func (w *workspace) openSessions(connectionID string) {
 
 func newSessionsPage(w *workspace, at target, state sessionsState) *sessionsPage {
 	columns := postgresSessions
-	if w.databaseType(at) == "mysql" {
+	if w.effectiveType(at) == "mysql" {
 		columns = mysqlSessions
 	}
 	if state.Column < 0 || state.Column >= len(columns) {
@@ -362,7 +362,9 @@ func (p *sessionsPage) declare() {
 			p.load()
 		}
 		p.declareBar()
-		p.declareActive()
+		if connection := p.workspace.connection(p.at.ConnectionID); connection != nil && hasActivityFilter(connection.DatabaseType, connection.DriverProfile) {
+			p.declareActive()
+		}
 		if p.failure != "" {
 			ui.Row().FillWidth().Shrink(0).PadX(12).PadY(8).Background(danger.WithAlpha(0.1)).DrawOver(drawLowerEdge).Children(func() {
 				ui.Wrap(p.failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()

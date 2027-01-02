@@ -142,7 +142,7 @@ func (p *keysPage) declareUpkeep() {
 					}
 				})
 				p.declareUpkeepPart("Reclaim disk space", defragAbout, "Each member is briefly unavailable while being defragmented. Members are processed one at a time with the current leader last; confirm the cluster is healthy first.", lucide.HardDrive, func() {
-					ui.Flow().Gap(8).Children(func() {
+					ui.Flow().FillWidth().Gap(8).Children(func() {
 						pill(trf("Process %d reachable members", len(endpoints)), mutedInk)
 						if leader != "" {
 							pill(trf("Leader last: %s", leader), mutedInk)

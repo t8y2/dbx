@@ -80,7 +80,7 @@ func runBackupWorker(library, stateDir string) error {
 	if err != nil {
 		own = stateDir
 	}
-	core, err := openCore(library, sessionOptions{StateDir: stateDir, OwnDir: own, Connections: []json.RawMessage{}})
+	core, err := openCore(library, sessionOptions{StateDir: stateDir, OwnDir: own, Connections: []json.RawMessage{}, Windowless: true})
 	if err != nil {
 		return err
 	}

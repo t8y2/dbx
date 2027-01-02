@@ -88,6 +88,17 @@ type serverVersion struct {
 	MaxConnections float64 `json:"maxConnections"`
 }
 
+// identity is the product and its version as serverIdentityLabel of the web client writes
+// them: openGauss and KingbaseES tell both in one text.
+func (v serverVersion) identity() string {
+	version := strings.TrimSpace(v.Version)
+	digits := strings.TrimPrefix(strings.ToLower(version), "v")
+	if strings.HasPrefix(strings.ToLower(version), strings.ToLower(v.Product)) || digits == "" || digits[0] < '0' || digits[0] > '9' {
+		return version
+	}
+	return v.Product + " " + version
+}
+
 func (w *workspace) openDashboard(connectionID string) {
 	at := target{ConnectionID: connectionID}
 	showPage(w, at, func() *dashboardPage { return newDashboardPage(w, at) })
@@ -180,15 +191,11 @@ var refreshNames = map[int]string{0: "Off", 1: "1s", 2: "2s", 5: "5s", 10: "10s"
 func (p *dashboardPage) declareBar() {
 	pageBar(func() {
 		w := p.workspace
-		if p.mysql() {
-			w.connectionLogo(p.at.ConnectionID, true)
-		} else {
-			ui.Icon(lucide.Gauge).Size(16, 16).Color(ink)
-		}
+		w.connectionLogo(p.at.ConnectionID, true)
 		w.connectionBadge(p.at)
 		if p.server.Version != "" {
 			ui.Row().Height(20).MaxWidth(256).PadX(7).Radius(6).Background(muted).Items(ui.Center).Children(func() {
-				ui.Text(p.server.Product + " " + p.server.Version).FontSize(11).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+				ui.Text(p.server.identity()).FontSize(11).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 			})
 		}
 		ui.Spacer()
@@ -200,7 +207,7 @@ func (p *dashboardPage) declareBar() {
 	})
 }
 
-func (p *dashboardPage) mysql() bool { return p.workspace.databaseType(p.at) == "mysql" }
+func (p *dashboardPage) mysql() bool { return p.workspace.effectiveType(p.at) == "mysql" }
 
 type metricCard struct {
 	icon        *gfx.Icon

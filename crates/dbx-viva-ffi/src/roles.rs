@@ -1,15 +1,21 @@
 //! The users of a server, and the statements that make them and what they may use. Here are
-//! the roles of PostgreSQL and what both kinds share; `accounts.rs` has the accounts of MySQL.
+//! the roles of PostgreSQL and of the servers that took them over, and what all kinds share;
+//! `accounts.rs` has the accounts of MySQL, `accounts_olap.rs` what Doris and StarRocks do
+//! differently.
 //!
 //! It follows `databaseUserAdmin.ts` and `databaseAuthorizationPlan.ts`. Change both sides
 //! together.
 
 use dbx_core::db_admin_sql::{CreateDatabaseSqlOptions, build_create_database_sql};
 use dbx_core::models::connection::DatabaseType;
-use dbx_core::schema::list_schemas_core_with_visible_filter;
+use dbx_core::schema::{
+    list_databases_core, list_doris_catalog_databases_core, list_doris_catalog_tables_core, list_doris_catalogs_core,
+    list_schemas_core_with_visible_filter, list_tables_core,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::{self, Accounts};
+use crate::accounts_olap as olap;
 use crate::session::{Session, Target};
 use crate::tree::natural_order;
 
@@ -59,9 +65,23 @@ pub(crate) struct RoleAbilities {
     status: bool,
     /// An account can have another host, and limits on what it uses.
     limits: bool,
+    /// Logging in can be turned off and on again.
+    lock: bool,
+    /// Who changes their own password gives the one they have.
+    old_password: bool,
+    /// Access can be for single tables of a database.
+    table_scope: bool,
+    /// How the privileges of an existing user are edited: by `scope` of PostgreSQL, for chosen
+    /// databases as `access`, or in `fields` for a database and a table.
+    editor: &'static str,
+    /// What is chosen at first when access is given.
+    default_privilege: &'static str,
     /// What can be chosen for a database, and for single tables of it.
     privileges: Vec<&'static str>,
     table_privileges: Vec<&'static str>,
+    /// What views have of StarRocks, which is not what its tables have.
+    view_privileges: Vec<&'static str>,
+    materialized_view_privileges: Vec<&'static str>,
 }
 
 const OF_A_DATABASE: [&str; 12] = [
@@ -131,6 +151,8 @@ pub(crate) struct RoleChange {
 pub(crate) enum Change {
     Password {
         password: String,
+        #[serde(default, rename = "oldPassword")]
+        old_password: String,
     },
     Login {
         allowed: bool,
@@ -194,6 +216,9 @@ pub(crate) struct NewRole {
 /// What a user gets in a database.
 #[derive(Deserialize)]
 pub(crate) struct Access {
+    /// Of StarRocks.
+    #[serde(default)]
+    pub(crate) catalog: String,
     /// `*` for all of them, which only MySQL has.
     pub(crate) database: String,
     pub(crate) level: Level,
@@ -208,10 +233,28 @@ pub(crate) struct Access {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AccessTable {
     #[serde(default)]
     pub(crate) schema: String,
     pub(crate) name: String,
+    /// `VIEW` or `MATERIALIZED_VIEW` of StarRocks, empty for a table.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) object_type: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DatabaseRef {
+    catalog: String,
+    database: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TablesRequest {
+    #[serde(flatten)]
+    target: Target,
+    #[serde(default)]
+    catalog: String,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -288,8 +331,33 @@ pub(crate) fn has_roles(database_type: DatabaseType) -> bool {
             | DatabaseType::OpenGauss
             | DatabaseType::Questdb
             | DatabaseType::Vastbase
+            | DatabaseType::Kingbase
     )
 }
+
+const GAUSSDB_M: &str = "gaussdb-m-jdbc";
+
+const LIST: &str = "SELECT r.rolname, concat_ws(' · ',
+  CASE WHEN r.rolcanlogin THEN 'LOGIN' ELSE 'ROLE' END,
+  NULLIF(concat_ws(', ',
+    CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
+    CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+    CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+    CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+    CASE WHEN row_to_json(r)::text LIKE '%\"rolbypassrls\":true%' THEN 'BYPASSRLS' END), ''))
+FROM pg_catalog.pg_roles r
+ORDER BY r.rolname";
+
+const LIST_KINGBASE: &str = "SELECT r.rolname, concat_ws(' · ',
+  CASE WHEN r.rolcanlogin THEN 'LOGIN' ELSE 'ROLE' END,
+  NULLIF(concat_ws(', ',
+    CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
+    CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+    CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+    CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+    CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END), ''))
+FROM sys_catalog.sys_roles r
+ORDER BY r.rolname";
 
 impl Plan {
     pub(crate) fn new(steps: Vec<Step>) -> Self {
@@ -310,34 +378,71 @@ impl Plan {
 
 impl Session {
     pub(crate) fn role_abilities(&self, target: Target) -> Result<RoleAbilities, String> {
-        let accounts = Accounts::of(&self.connection(&target.connection_id)?);
+        let config = self.connection(&target.connection_id)?;
+        let accounts = Accounts::of(&config);
         let (privileges, table_privileges) = match accounts {
+            Some(Accounts::Doris) => (olap::DORIS.to_vec(), olap::DORIS.to_vec()),
+            Some(Accounts::StarRocks) => (olap::STARROCKS.to_vec(), olap::STARROCKS.to_vec()),
             Some(_) => (accounts::privileges_of(Level::ReadWrite).to_vec(), accounts::OF_A_TABLE.to_vec()),
             None => (OF_A_DATABASE.to_vec(), OF_A_TABLE.to_vec()),
         };
+        let postgres = config.db_type == DatabaseType::Postgres;
         Ok(RoleAbilities {
             accounts: accounts.is_some(),
             status: accounts.is_some_and(|accounts| accounts.status_sql().is_some()),
             limits: accounts == Some(Accounts::MySql),
+            lock: accounts.is_none_or(Accounts::locks),
+            old_password: config.db_type == DatabaseType::Vastbase,
+            table_scope: accounts.is_some() || postgres,
+            editor: match accounts {
+                Some(Accounts::Doris) => "fields",
+                Some(_) => "access",
+                None => "scope",
+            },
+            default_privilege: match accounts {
+                Some(Accounts::Doris) => "SELECT_PRIV",
+                _ => "SELECT",
+            },
             privileges,
             table_privileges,
+            view_privileges: olap::STARROCKS_VIEW.to_vec(),
+            materialized_view_privileges: olap::STARROCKS_MATERIALIZED_VIEW.to_vec(),
         })
     }
 
-    /// All databases, also those of the server that the sidebar leaves out.
-    pub(crate) fn role_databases(&self, target: Target) -> Result<Vec<String>, String> {
-        let databases = self.run(move |state| async move {
-            dbx_core::schema::list_databases_core(&state, &target.connection_id).await
-        })?;
-        let mut names: Vec<String> = databases.into_iter().map(|database| database.name).collect();
-        names.retain(|name| !name.trim().is_empty());
-        names.sort_by(|a, b| natural_order(a, b));
-        Ok(names)
+    /// All databases, also those of the server that the sidebar leaves out. Those of StarRocks
+    /// are in catalogs.
+    pub(crate) fn role_databases(&self, target: Target) -> Result<Vec<DatabaseRef>, String> {
+        let starrocks = Accounts::of(&self.connection(&target.connection_id)?) == Some(Accounts::StarRocks);
+        self.run(move |state| async move {
+            let id = &target.connection_id;
+            let mut all = Vec::new();
+            if starrocks {
+                for catalog in list_doris_catalogs_core(&state, id).await? {
+                    for database in list_doris_catalog_databases_core(&state, id, &catalog.name).await? {
+                        all.push(DatabaseRef { catalog: catalog.name.clone(), database: database.name });
+                    }
+                }
+                if !all.is_empty() {
+                    return Ok(all);
+                }
+            }
+            let mut names: Vec<String> =
+                list_databases_core(&state, id).await?.into_iter().map(|database| database.name).collect();
+            names.retain(|name| !name.trim().is_empty());
+            names.sort_by(|a, b| natural_order(a, b));
+            Ok(names.into_iter().map(|database| DatabaseRef { catalog: String::new(), database }).collect())
+        })
     }
 
     /// The tables of a database that users can be let to.
-    pub(crate) fn role_tables(&self, target: Target) -> Result<Vec<AccessTable>, String> {
-        let sql = match Accounts::of(&self.connection(&target.connection_id)?) {
+    pub(crate) fn role_tables(&self, request: TablesRequest) -> Result<Vec<AccessTable>, String> {
+        let TablesRequest { target, catalog } = request;
+        let accounts = Accounts::of(&self.connection(&target.connection_id)?);
+        if accounts == Some(Accounts::StarRocks) {
+            return self.starrocks_tables(target, catalog);
+        }
+        let sql = match accounts {
             Some(_) => format!(
                 "SELECT '', TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = {} ORDER BY TABLE_NAME",
                 accounts::literal(&target.database)
@@ -351,7 +456,35 @@ ORDER BY 1, 2"
         let rows = self.rows(Target { schema: None, ..target }, sql)?;
         let text =
             |value: Option<&serde_json::Value>| value.and_then(|value| value.as_str()).unwrap_or_default().into();
-        Ok(rows.rows.iter().map(|row| AccessTable { schema: text(row.first()), name: text(row.get(1)) }).collect())
+        let table = |row: &Vec<serde_json::Value>| AccessTable {
+            schema: text(row.first()),
+            name: text(row.get(1)),
+            object_type: String::new(),
+        };
+        Ok(rows.rows.iter().map(table).collect())
+    }
+
+    /// Tables and, in the catalog of StarRocks itself, views, which have other privileges.
+    fn starrocks_tables(&self, target: Target, catalog: String) -> Result<Vec<AccessTable>, String> {
+        let external = !catalog.is_empty() && catalog != "default_catalog";
+        let mut tables = self.run(move |state| async move {
+            let (id, database) = (&target.connection_id, &target.database);
+            let mut kinds = vec!["TABLE".to_string()];
+            if external {
+                list_doris_catalog_tables_core(&state, id, &catalog, database, None, None, None, Some(&kinds), None)
+                    .await
+            } else {
+                kinds.extend(["VIEW".into(), "MATERIALIZED_VIEW".into()]);
+                list_tables_core(&state, id, database, "", None, None, None, Some(&kinds), None).await
+            }
+        })?;
+        tables.sort_by(|a, b| natural_order(&a.name, &b.name));
+        let table = |table: dbx_core::types::TableInfo| {
+            let kind = table.table_type.trim().to_uppercase().replace(' ', "_");
+            let object_type = if kind == "VIEW" || kind == "MATERIALIZED_VIEW" { kind } else { String::new() };
+            AccessTable { schema: String::new(), name: table.name, object_type }
+        };
+        Ok(tables.into_iter().map(table).collect())
     }
 
     pub(crate) fn roles(&self, target: Target) -> Result<Vec<Role>, String> {
@@ -363,21 +496,9 @@ ORDER BY 1, 2"
             return Ok(Vec::new());
         }
         let target = Target { database: String::new(), schema: None, ..target };
-        // Not every server has rolbypassrls, so it is looked for in the row.
-        let rows = self.rows(
-            target,
-            "SELECT r.rolname, concat_ws(' · ',
-  CASE WHEN r.rolcanlogin THEN 'LOGIN' ELSE 'ROLE' END,
-  NULLIF(concat_ws(', ',
-    CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
-    CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
-    CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
-    CASE WHEN r.rolreplication THEN 'REPLICATION' END,
-    CASE WHEN row_to_json(r)::text LIKE '%\"rolbypassrls\":true%' THEN 'BYPASSRLS' END), ''))
-FROM pg_catalog.pg_roles r
-ORDER BY r.rolname"
-                .into(),
-        )?;
+        // GaussDB in its MySQL mode is asked the same, as nothing is quoted.
+        let sql = if config.db_type == DatabaseType::Kingbase { LIST_KINGBASE } else { LIST };
+        let rows = self.rows(target, sql.into())?;
         let text =
             |value: Option<&serde_json::Value>| value.and_then(|value| value.as_str()).unwrap_or_default().into();
         Ok(rows
@@ -389,11 +510,17 @@ ORDER BY r.rolname"
 
     /// What a role is and may use, a line for each thing.
     pub(crate) fn role_grants(&self, request: RoleRequest) -> Result<Vec<String>, String> {
-        if Accounts::of(&self.connection(&request.target.connection_id)?).is_some() {
-            return self.account_grants(request);
+        let config = self.connection(&request.target.connection_id)?;
+        if let Some(accounts) = Accounts::of(&config) {
+            return self.account_grants(accounts, request);
         }
         let target = Target { database: String::new(), schema: None, ..request.target };
-        let rows = self.rows(target, GRANTS.replace("$role", &literal(&request.name)))?;
+        let sql = match (config.db_type, config.driver_profile.as_deref()) {
+            (DatabaseType::Kingbase, _) => GRANTS_KINGBASE,
+            (DatabaseType::Gaussdb, Some(GAUSSDB_M)) => GRANTS_GAUSSDB_M,
+            _ => GRANTS,
+        };
+        let rows = self.rows(target, sql.replace("$role", &literal(&request.name)))?;
         Ok(rows.rows.iter().filter_map(|row| row.first()?.as_str().map(str::to_string)).collect())
     }
 
@@ -414,8 +541,8 @@ WHERE table_schema = {} AND table_name = {} AND grantee = {} ORDER BY 1",
 
     /// Create a role with what it may use.
     pub(crate) fn plan_role(&self, mut new: NewRole) -> Result<Plan, String> {
-        if Accounts::of(&self.connection(&new.target.connection_id)?).is_some() {
-            return Ok(Plan::new(accounts::account_steps(&new)?));
+        if let Some(accounts) = Accounts::of(&self.connection(&new.target.connection_id)?) {
+            return Ok(Plan::new(accounts::account_steps(accounts, &new)?));
         }
         for access in new.access.iter_mut().filter(|access| access.tables.is_none()) {
             let (id, database) = (new.target.connection_id.clone(), access.database.clone());
@@ -447,17 +574,25 @@ WHERE table_schema = {} AND table_name = {} AND grantee = {} ORDER BY 1",
 
     /// The statement that changes a user.
     pub(crate) fn role_statement(&self, change: RoleChange) -> Result<String, String> {
-        if Accounts::of(&self.connection(&change.connection_id)?).is_some() {
-            return accounts::account_statement(change);
+        let config = self.connection(&change.connection_id)?;
+        if let Some(accounts) = Accounts::of(&config) {
+            return accounts::account_statement(accounts, change);
         }
-        role_statement(change)
+        role_statement(config.db_type, change)
     }
 }
 
-fn role_statement(RoleChange { name, change, .. }: RoleChange) -> Result<String, String> {
+fn role_statement(database: DatabaseType, RoleChange { name, change, .. }: RoleChange) -> Result<String, String> {
     let role = quote(&name);
     Ok(match change {
-        Change::Password { password } => format!("ALTER ROLE {role} PASSWORD {};", literal(&password)),
+        Change::Password { password, old_password } if database == DatabaseType::Vastbase => {
+            let replaced = match old_password.as_str() {
+                "" => String::new(),
+                old => format!(" REPLACE {}", literal(old)),
+            };
+            format!("ALTER ROLE {role} IDENTIFIED BY {}{replaced};", literal(&password))
+        }
+        Change::Password { password, .. } => format!("ALTER ROLE {role} PASSWORD {};", literal(&password)),
         Change::Login { allowed } => format!("ALTER ROLE {role} {};", if allowed { "LOGIN" } else { "NOLOGIN" }),
         Change::Drop => format!("DROP ROLE {role};"),
         Change::Move { .. } | Change::Limits { .. } => return Err("PostgreSQL has no such change.".into()),
@@ -497,6 +632,8 @@ impl Privileges {
 }
 
 const GRANTS: &str = include_str!("roles.sql");
+const GRANTS_KINGBASE: &str = include_str!("roles_kingbase.sql");
+const GRANTS_GAUSSDB_M: &str = include_str!("roles_gaussdb_m.sql");
 
 fn role_steps(new: &NewRole) -> Vec<Step> {
     let role = quote(&new.name);
@@ -688,7 +825,7 @@ mod tests {
     use super::*;
 
     fn statement(change: serde_json::Value) -> String {
-        role_statement(serde_json::from_value(change).unwrap()).unwrap()
+        role_statement(DatabaseType::Postgres, serde_json::from_value(change).unwrap()).unwrap()
     }
 
     #[test]
@@ -703,6 +840,13 @@ mod tests {
             r#"ALTER ROLE "o""x" PASSWORD 'it''s';"#
         );
         assert_eq!(role(serde_json::json!({ "change": "drop" })), r#"DROP ROLE "o""x";"#);
+        let vastbase = serde_json::json!({
+            "connectionId": "c", "name": "u", "change": "password", "password": "new", "oldPassword": "old"
+        });
+        assert_eq!(
+            role_statement(DatabaseType::Vastbase, serde_json::from_value(vastbase).unwrap()).unwrap(),
+            r#"ALTER ROLE "u" IDENTIFIED BY 'new' REPLACE 'old';"#
+        );
         let privileges = |change: &str, scope: &str, on: &str, table: &str, list: &[&str]| {
             role(serde_json::json!({
                 "change": change, "scope": scope, "on": on, "table": table, "privileges": list, "grantable": true

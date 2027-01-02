@@ -47,9 +47,12 @@ func (p *resultPane) declareTabs() {
 				ui.Row().FillHeight().Gap(4).Items(ui.Center).Children(declare)
 			})
 		}
+		p.declareAll()
 		p.declareBatch()
 		if current := p.current(); p.showsGrid(current) {
 			p.declareColumnButtons(&current.grid)
+		} else if p.showsFailure(current) && p.tab.documents == nil {
+			p.declareCopyFormat()
 		}
 		p.declareViewOptions()
 		p.declareWindowButtons()
@@ -61,6 +64,14 @@ var tableRead = regexp.MustCompile(`(?i)\bfrom\s+((?:"[^"]+"|[\w$]+)(?:\s*\.\s*(
 
 // title names the result of the statement at index: the table it reads, or its number.
 func (r *statementResult) title(index int) string {
+	if name := r.sourceName(); name != "" {
+		return name
+	}
+	return trf("Result %s", strconv.Itoa(index+1))
+}
+
+// sourceName is what the result is of, when its statement or a comment over it tells.
+func (r *statementResult) sourceName() string {
 	if r.name != "" {
 		return r.name
 	}
@@ -76,7 +87,7 @@ func (r *statementResult) title(index int) string {
 		}
 		return table
 	}
-	return trf("Result %s", strconv.Itoa(index+1))
+	return ""
 }
 
 var (
@@ -176,6 +187,11 @@ func (p *resultPane) declareToolbar() {
 			if !p.showsGrid(current) {
 				ui.Spacer()
 				ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(p.declareOutputs)
+				// A failed statement can be run again, once or from time to time.
+				if p.showsFailure(current) {
+					ui.Row().Width(1).FillHeight().Background(hairline)
+					ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(func() { p.declareActions(current) })
+				}
 				return
 			}
 			set := &current.grid.set
@@ -192,6 +208,12 @@ func (p *resultPane) declareToolbar() {
 		})
 	})
 	rule()
+}
+
+// showsFailure reports whether what is shown is why a statement failed. The buttons of
+// the web client that act on its rows are left out: they would change nothing here.
+func (p *resultPane) showsFailure(current *statementResult) bool {
+	return p.view == tableData && p.tab.table == nil && current != nil && current.Error != ""
 }
 
 // roomForIcons is how wide the bar is with nothing but icons.
@@ -332,7 +354,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 	view := &current.grid
 	set := &view.set
 	idle := !p.loading && !p.saving
-	if !set.editable && current.source != nil && p.tab.table == nil && !current.ofRequest() && current.Cells == nil {
+	if !set.editable && (current.source != nil || current.Error != "") && p.tab.table == nil && !current.ofRequest() && current.Cells == nil {
 		ui.Row().Height(20).PadX(6).Radius(6).Border(1, hairline).Background(accent).Items(ui.Center).Children(func() {
 			ui.Text(tr("Read-only result")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		})
@@ -361,12 +383,16 @@ func (p *resultPane) declareActions(current *statementResult) {
 		view.finish()
 		view.askToDelete(view.targetRows())
 	}
-	turn := p.actionButton("Transpose Row", lucide.Rows3, ink)
-	if view.turned.open {
-		turn.Background(accent)
-	}
-	if turn.Clicked() {
-		view.transpose()
+	// As in the web client, a table has it in the menu of its cells alone, until its rows
+	// are turned.
+	if p.tab.table == nil || view.turned.open {
+		turn := p.actionButton("Transpose Row", lucide.Rows3, ink)
+		if view.turned.open {
+			turn.Background(accent)
+		}
+		if turn.Clicked() {
+			view.transpose()
+		}
 	}
 	pending := set.pending()
 	if pending > 0 {

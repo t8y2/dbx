@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -31,10 +32,11 @@ const (
 	syncSettings       settingsSection = "Sync"
 	aboutSettings      settingsSection = "About"
 	aiSection          settingsSection = "AI"
+	mcpSection         settingsSection = "MCP"
 )
 
 var settingsSections = []settingsSection{
-	appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, backupSettings, tunnelSettings, shortcutSettings, snippetSettings, syncSettings, aiSection, updateSettings, aboutSettings,
+	appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, backupSettings, tunnelSettings, shortcutSettings, snippetSettings, syncSettings, aiSection, mcpSection, updateSettings, aboutSettings,
 }
 
 // settingsDraft is what the page changes: nothing of it counts before Apply.
@@ -55,6 +57,7 @@ type settingsPage struct {
 	find     settingsSearch
 	shown    settingsSection // the one that was scrolled into view
 	ai       aiPage
+	mcp      mcpPage
 	stored   storedSettings
 	window   windowChoices // those in use, as the page was opened
 	open     bool
@@ -74,7 +77,7 @@ func (p *settingsPage) current() settingsDraft {
 	return settingsDraft{prefs, p.stored.Retention, p.stored.MCPRetention, p.window}
 }
 
-func (p *settingsPage) changed() bool { return p.draft != p.current() }
+func (p *settingsPage) changed() bool { return p.draft != p.current() || p.mcp.changed() }
 
 // edit starts the page's controls from draft.
 func (p *settingsPage) edit(draft settingsDraft) {
@@ -103,6 +106,7 @@ func (p *settingsPage) reset() {
 		draft.preferences = defaults
 	case navigationSettings:
 		draft.RestoreTabs = defaults.RestoreTabs
+		draft.SourceOpenMode, draft.DDLOpenMode = defaults.SourceOpenMode, defaults.DDLOpenMode
 	case formatterSettings:
 		draft.Formatter = defaults.Formatter
 	case shortcutSettings:
@@ -138,6 +142,7 @@ func (w *workspace) openSettings() {
 	p.window = w.tray.choices
 	p.edit(p.current())
 	w.loadAI()
+	w.loadMCP()
 	w.background.run(func() func() {
 		stored, err := w.core.settings()
 		return func() {
@@ -167,6 +172,7 @@ func (w *workspace) closeSettings() {
 
 func (w *workspace) applySettings() {
 	p := &w.settings
+	w.applyMCP()
 	draft := p.draft
 	draft.preferences = draft.preferences.normal()
 	patch := settingsPatch{Editor: draft.preferences.changed(prefs)}
@@ -308,6 +314,8 @@ func (w *workspace) declareSettings() {
 						w.declareUpdateSettings()
 					case aiSection:
 						w.declareAISettings()
+					case mcpSection:
+						w.declareMCPSettings()
 					}
 				})
 			})
@@ -320,7 +328,7 @@ func (w *workspace) declareSettings() {
 			buttons = ui.Row().Height(32).Items(ui.Center)
 		}
 		buttons.FillWidth().MarginTop(12).Shrink(0).Gap(8).Children(func() {
-			if p.section != appearanceSettings && p.section != backupSettings && p.section != tunnelSettings && p.section != aiSection && p.section != syncSettings && p.section != aboutSettings && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
+			if p.section != appearanceSettings && p.section != backupSettings && p.section != tunnelSettings && p.section != aiSection && p.section != mcpSection && p.section != syncSettings && p.section != aboutSettings && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
 				p.reset()
 			}
 			if !settingsSlim {
@@ -329,6 +337,9 @@ func (w *workspace) declareSettings() {
 			conflicts := p.keysConflict()
 			if conflicts > 0 {
 				ui.Text(trf("%d conflicts", conflicts)).FontSize(12).Color(danger)
+			}
+			if p.section == mcpSection && textButton(tr("MCP guide"), outlineButton, &lucide.ExternalLink).Clicked() {
+				ui.After(func() { w.report(app.OpenURL(mcpGuideAddress)) })
 			}
 			if textButton(tr("Close"), outlineButton, nil).Clicked() {
 				w.closeSettings()
@@ -560,6 +571,18 @@ func (w *workspace) declareEditorSettings() {
 }
 
 func (p *settingsPage) declareNavigationSettings() {
+	settingRow(func() {
+		settingCard("Function / procedure / view open mode", tr("Open source in a new data tab, the same way as running SQL queries."), func() {
+			settingSelect("Function / procedure / view open mode", 192, &p.draft.SourceOpenMode, []string{openInQuery, openInDialog},
+				map[string]string{openInQuery: tr("Data tab"), openInDialog: tr("Dialog window")})
+		})
+	})
+	settingRow(func() {
+		settingCard("DDL open mode", tr("Choose whether viewing table DDL opens a dialog or a new tab by default"), func() {
+			settingSelect("DDL open mode", 192, &p.draft.DDLOpenMode, []string{openInDialog, openInTab},
+				map[string]string{openInDialog: tr("Dialog (default)"), openInTab: tr("New tab")})
+		})
+	})
 	settingRow(func() {
 		settingCard("Restore tabs on launch", tr("Choose how DBX restores tabs that were open last time."), func() {
 			settingSelect("Restore tabs on launch", 192, &p.draft.RestoreTabs, []string{restoreAll, restorePinned, restoreNone},

@@ -17,6 +17,7 @@ use crate::backups::Backups;
 use crate::compare::Comparisons;
 use crate::connections::{OWNER, runtime_config};
 use crate::file_search::FileSearches;
+use crate::mcp::Mcp;
 use crate::mongo_shell::Names;
 use crate::passwords::Passwords;
 use crate::prompts::Prompts;
@@ -34,6 +35,10 @@ pub(crate) struct OpenOptions {
     /// Connections for this run, besides the saved ones. A saved connection of the
     /// same ID wins: it is what the user made of it in the application.
     connections: Vec<ConnectionConfig>,
+    /// A process without a window serves no MCP client: it could neither show nor approve
+    /// anything, and would hold the ports of the window that opens later.
+    #[serde(default)]
+    windowless: bool,
 }
 
 /// The connection and database a request is for. Requests flatten it.
@@ -60,6 +65,7 @@ pub struct Session {
     pub(crate) data_dir: PathBuf,
     pub(crate) file_searches: FileSearches,
     pub(crate) held: Mutex<Option<Held>>,
+    pub(crate) mcp: Mcp,
 }
 
 /// The configuration of a connection, without a password the user chose not to save.
@@ -124,6 +130,7 @@ impl Session {
             return Err("DBX state directory must be an absolute path".into());
         }
         let given = options.connections;
+        let ids: Vec<String> = given.iter().map(|config| config.id.clone()).collect();
         if given.iter().any(|config| config.id.trim().is_empty()) {
             return Err("Every connection needs an ID".into());
         }
@@ -164,6 +171,13 @@ impl Session {
         let prompts = Prompts::install();
         crate::liveness::watch(&runtime, &state, prompts.events());
         let backups = Backups::start(&runtime, &state, &data_dir, prompts.events());
+        let desktop = key_policy(&data_dir) == SecretKeyPolicy::PlatformDefault;
+        let mut mcp = crate::mcp::Mcp::default();
+        if !options.windowless {
+            mcp = crate::mcp::serve(&runtime, &state, prompts.events(), &data_dir, desktop);
+            runtime.block_on(mcp.http.restore(Arc::clone(&state), data_dir.clone()));
+        }
+        mcp.keep(ids);
         Ok(Self {
             state,
             runtime,
@@ -177,6 +191,7 @@ impl Session {
             data_dir,
             file_searches: FileSearches::default(),
             held: Mutex::default(),
+            mcp,
         })
     }
 
@@ -204,7 +219,8 @@ impl Session {
 
     /// End the session as the desktop client does. What a connection leaves on its server,
     /// such as the program that reads a SQLite file there, is removed before this returns.
-    pub(crate) fn close(self) {
+    pub(crate) fn close(mut self) {
+        self.mcp.stop();
         self.tasks.cancel();
         let ended = self.wait(self.backups.end());
         self.wait(self.state.shutdown(Duration::from_secs(3)));

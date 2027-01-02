@@ -83,12 +83,12 @@ func (p *mongoPaths) parent(name string) bool {
 }
 
 // choice is the button for a field with the tree behind it.
-func (p *mongoPaths) choice(l *lists, name, chosen, hint string, width float32, enabled bool, choose func(path string)) {
+func (p *mongoPaths) choice(l *lists, name, chosen, hint string, width float32, enabled bool, choose func(path string)) ui.Box {
 	shown := ""
 	if chosen != "" {
 		shown = p.shown(chosen)
 	}
-	l.choice(name, "Column", shown, hint, width, enabled, ui.PopoverSpec{Width: 288, Align: ui.Start, NoPadding: true}, func() {
+	return l.choice(name, "Column", shown, hint, width, enabled, ui.PopoverSpec{Width: 288, Align: ui.Start, NoPadding: true}, func() {
 		ui.Row().FillWidth().PadX(8).PadY(6).Background(muted.WithAlpha(0.4 * muted.Alpha)).DrawOver(drawLowerEdge).Children(func() {
 			ui.Text(tr("Column")).FontSize(12).Weight(gfx.WeightMedium)
 		})
@@ -269,7 +269,7 @@ func (b *documentBuilders) declareFilter() {
 	if p.query.Filters && !p.find.blank() && p.find.text() == b.written && b.typed != b.written {
 		count = 1
 	}
-	button := builderButton("Filter", lucide.Funnel, count).Disabled(p.shown == nil)
+	button := builderButton("Filter", lucide.Funnel, count, false).Disabled(p.shown == nil)
 	if button.Clicked() {
 		if f.open = !f.open; f.open {
 			b.beginFilter()
@@ -326,7 +326,7 @@ func (f *mongoFilter) declareDocumentRule(b *documentBuilders, rule *mongoRule) 
 				rule.Type = "auto"
 			}
 			rule.Field, f.focus = path, rule.number
-		})
+		}).Height(ruleHeight)
 		f.declareMode(rule, name("mode"), 96)
 		label := ""
 		for _, option := range mongoValueTypes {
@@ -342,10 +342,10 @@ func (f *mongoFilter) declareDocumentRule(b *documentBuilders, rule *mongoRule) 
 						rule.Type, f.focus = option.value, rule.number
 					}
 				}
-			})
+			}).Height(ruleHeight)
 		}
 		f.declareValues(rule)
-		removed = builderIcon("Remove", lucide.X, len(f.rules) > 1).Clicked()
+		removed = ruleRemover(lucide.X, len(f.rules) > 1).Clicked()
 	})
 	return removed
 }
@@ -403,22 +403,23 @@ func (b *documentBuilders) applySort() {
 
 func (b *documentBuilders) declareSort() {
 	p := b.page
-	button := builderButton("Sort", ArrowUpDown, 0).Disabled(p.shown == nil)
+	button := builderButton("Sort", ArrowUpDown, 0, false).Disabled(p.shown == nil)
 	if button.Clicked() {
 		if b.sort = !b.sort; b.sort {
 			b.beginSort()
 		}
 	}
 	b.lists.font = 12
-	ui.Popover(button, &b.sort, ui.PopoverSpec{Width: 526, Align: ui.Start, Offset: 4, Padding: 10, Instant: true, Radius: 6}, func() {
-		ui.Column().FillWidth().Gap(8).Children(func() {
+	// The web client's builder is narrower than its popover.
+	ui.Popover(button, &b.sort, ui.PopoverSpec{Width: 640, Align: ui.Start, Offset: 4, Padding: 12, Instant: true, Radius: 6}, func() {
+		ui.Column().Width(480).Gap(8).Children(func() {
 			builderHeading("Sort", "Clear Sort", func() {
 				b.orders, b.sort, b.ordering = nil, false, ""
 				p.order.set("{}")
 				p.apply()
 			})
 			reset, applied := declareSortRules(&b.lists, &b.orders, func() { b.addOrder("", false) }, func(rule *sortRule, name string) {
-				b.paths.choice(&b.lists, name, rule.column, "Select a field", 276, !rule.off, func(path string) { rule.column = path })
+				b.paths.choice(&b.lists, name, rule.column, "Select a field", 252, !rule.off, func(path string) { rule.column = path })
 			}, b.applySort)
 			if reset {
 				b.orders = nil

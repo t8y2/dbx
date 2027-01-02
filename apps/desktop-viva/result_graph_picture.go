@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -44,10 +46,7 @@ func (v *graphView) picture(canvas *gfx.Canvas, dark bool) (*image.RGBA, error) 
 		s.line(points, 2, graphEdgeInk, false, "")
 		s.triangle(head, graphEdgeInk)
 		if label := v.lines[i].Label; label != "" {
-			at := diagram.Along(points, 0.5)
-			half := canvas.TextWidthStyle(label, gfx.TextStyle{Size: 10})/2 + 2
-			s.box(gfx.Rect{X: at.X - half, Y: at.Y - 7, Width: 2 * half, Height: 14}, 2, background, gfx.Color{})
-			s.text(label, at.X, at.Y, sheetText{size: 10, tint: caption, align: inMiddle})
+			s.alongLine(label, diagram.Along(points, 0.5), diagram.Slope(points), background, caption)
 		}
 	}
 	for i, node := range v.nodes {
@@ -57,6 +56,45 @@ func (v *graphView) picture(canvas *gfx.Canvas, dark bool) (*image.RGBA, error) 
 		s.text(node.title(), r.X+r.Width/2, r.Y+r.Height+12, sheetText{size: 11, bold: true, tint: name, align: inMiddle, room: graphLabelRoom})
 	}
 	return s.picture, s.err
+}
+
+// alongLine writes the name of a relationship along its line, as the diagram does: level
+// on a sheet of its own, which is then laid turned on the picture.
+func (s *pictureSheet) alongLine(name string, at gfx.Point, angle float32, background, tint gfx.Color) {
+	half := s.canvas.TextWidthStyle(name, gfx.TextStyle{Size: 10})/2 + 2
+	level := &pictureSheet{canvas: s.canvas, scale: s.scale, picture: image.NewRGBA(image.Rect(0, 0, int(2*half*s.scale), int(16*s.scale)))}
+	level.box(gfx.Rect{Y: 1, Width: 2 * half, Height: 14}, 2, background, gfx.Color{})
+	level.text(name, half, 8, sheetText{size: 10, tint: tint, align: inMiddle})
+	s.err = cmp.Or(s.err, level.err)
+	s.turned(level.picture, at, angle)
+}
+
+// turned lays a picture on the sheet with its middle at a point, turned clockwise by an
+// angle. Each pixel is mixed from the four of the picture around where it comes from.
+func (s *pictureSheet) turned(from *image.RGBA, at gfx.Point, angle float32) {
+	sin, cos := math.Sincos(float64(angle))
+	width, height := float64(from.Rect.Dx()), float64(from.Rect.Dy())
+	middleX, middleY := float64(at.X*s.scale), float64(at.Y*s.scale)
+	reach := math.Hypot(width, height) / 2
+	for y := int(middleY - reach); y <= int(middleY+reach); y++ {
+		for x := int(middleX - reach); x <= int(middleX+reach); x++ {
+			dx, dy := float64(x)+0.5-middleX, float64(y)+0.5-middleY
+			u, v := dx*cos+dy*sin+width/2-0.5, dy*cos-dx*sin+height/2-0.5
+			left, top := int(math.Floor(u)), int(math.Floor(v))
+			var mixed [4]float64
+			for _, p := range [4]image.Point{{X: left, Y: top}, {X: left + 1, Y: top}, {X: left, Y: top + 1}, {X: left + 1, Y: top + 1}} {
+				if !p.In(from.Rect) {
+					continue
+				}
+				share := (1 - math.Abs(u-float64(p.X))) * (1 - math.Abs(v-float64(p.Y)))
+				pixel := from.RGBAAt(p.X, p.Y)
+				for i, channel := range [4]uint8{pixel.R, pixel.G, pixel.B, pixel.A} {
+					mixed[i] += float64(channel) * share
+				}
+			}
+			s.blend(x, y, color.RGBA{R: uint8(mixed[0] + 0.5), G: uint8(mixed[1] + 0.5), B: uint8(mixed[2] + 0.5), A: uint8(mixed[3] + 0.5)}, 1)
+		}
+	}
 }
 
 // triangle fills a triangle, which the sheet of a diagram has no use for. Each pixel is

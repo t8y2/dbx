@@ -19,6 +19,9 @@ type triggerDraft struct {
 	Statement string          `json:"statement"`
 	Original  json.RawMessage `json:"original,omitempty"`
 	Dropped   bool            `json:"markedForDrop"`
+	// Enabled is told for the databases that can switch a trigger off.
+	Enabled *bool `json:"enabled,omitempty"`
+	oracleTrigger
 
 	number int
 }
@@ -29,6 +32,7 @@ func (s *tableStructure) addTrigger() {
 		trigger.Statement = "BEGIN\n  SET NOCOUNT ON;\nEND" // or the client is told of rows it did not change
 	}
 	trigger.ID = "new:" + strconv.Itoa(trigger.number)
+	s.startOracleTrigger(trigger)
 	s.triggers = append(s.triggers, trigger)
 	s.focus = trigger.number
 }
@@ -42,6 +46,7 @@ func (s *tableStructure) dropTrigger(trigger *triggerDraft) {
 }
 
 func (s *tableStructure) declareTriggers() {
+	s.readTriggers()
 	if len(s.triggers) == 0 {
 		ui.Row().FillWidth().PadY(40).Justify(ui.Center).Children(func() { ui.Text(tr("No records")).FontSize(14).Color(mutedInk) })
 		return
@@ -58,22 +63,40 @@ func (s *tableStructure) declareTriggers() {
 
 func (s *tableStructure) declareTrigger(trigger *triggerDraft) {
 	enabled := !trigger.Dropped && !s.saving
+	oracle := s.page.tab.databaseType() == "oracle"
+	// A trigger of Oracle that the form cannot write is changed in its source.
+	writes := enabled && (!oracle || trigger.Original == nil || trigger.editable)
 	card := ui.Column().FillWidth().Pad(6).Gap(6).Radius(6).Border(1, hairline)
 	if trigger.Dropped {
 		card.Background(danger.WithAlpha(0.05)).Opacity(0.6)
 	}
 	card.Children(func() {
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-			name := structureField(&trigger.Name, trIn("structureEditor.triggerName", "Trigger"), trIn("structureEditor.triggerName", "Trigger"), enabled).Mono().Border(1, hairline)
+			name := structureField(&trigger.Name, trIn("structureEditor.triggerName", "Trigger"), trIn("structureEditor.triggerName", "Trigger"), writes).Mono().Border(1, hairline)
 			if s.focus == trigger.number {
 				s.focus = 0
 				ui.Canvas().RequestFocus(name.N().ID)
+			}
+			if oracle { // which has more timings and events than a list would take
+				for i, field := range []struct {
+					label string
+					text  *string
+				}{{"Timing", &trigger.Timing}, {"Event", &trigger.Event}} {
+					ui.KeyInt(i)
+					ui.Row().Width(144).Shrink(0).Children(func() {
+						structureField(field.text, field.label, field.label, writes).Border(1, hairline)
+					})
+				}
+				s.declareOracleTriggerTools(trigger, enabled)
 			}
 			for _, choice := range []struct {
 				label   string
 				text    *string
 				options []string
 			}{{"Timing", &trigger.Timing, s.limits().triggerTimings()}, {"Event", &trigger.Event, []string{"INSERT", "UPDATE", "DELETE"}}} {
+				if oracle {
+					break
+				}
 				ui.Row().Width(96).Shrink(0).Radius(6).Border(1, hairline).Children(func() {
 					s.structureChoice(choice.label+strconv.Itoa(trigger.number), choice.label, *choice.text, "", 1, ink, enabled, ui.PopoverSpec{Width: 130, Align: ui.Start, Padding: 4}, func() {
 						for i, option := range choice.options {
@@ -97,6 +120,6 @@ func (s *tableStructure) declareTrigger(trigger *triggerDraft) {
 			}
 		})
 		ui.Text(tr("Trigger statement")).FontSize(11).Color(mutedInk)
-		ui.TextArea(&trigger.Statement, tr("Trigger statement"), "").FillWidth().Height(150).FontSize(12).Mono().Disabled(!enabled)
+		ui.TextArea(&trigger.Statement, tr("Trigger statement"), "").FillWidth().Height(150).FontSize(12).Mono().Disabled(!writes)
 	})
 }

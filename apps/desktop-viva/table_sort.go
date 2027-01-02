@@ -35,6 +35,16 @@ func (b *sortBuilder) add(column string, descending bool) {
 	b.rules = append(b.rules, &sortRule{column: column, descending: descending, number: b.made})
 }
 
+// follow has the one rule of a column that the rows were ordered by from its heading, or
+// none, as the web client does.
+func (b *sortBuilder) follow(by *columnSort, order string) {
+	b.rules, b.typed, b.written = nil, "", order
+	if by != nil {
+		b.add(b.table.info.Table.Columns[by.column].Name, by.descending)
+	}
+	b.last = order
+}
+
 // begin opens the builder with the columns that are in ORDER BY.
 func (b *sortBuilder) begin() {
 	b.open = true
@@ -127,7 +137,7 @@ func (b *sortBuilder) declareButton() {
 			}
 		}
 	}
-	button := builderButton("Sort", ArrowUpDown, count).Disabled(b.table.info == nil)
+	button := builderButton("Sort", ArrowUpDown, count, count > 0 && b.table.query.OrderBy == b.written).Disabled(b.table.info == nil)
 	if button.Clicked() {
 		if b.open {
 			b.open = false

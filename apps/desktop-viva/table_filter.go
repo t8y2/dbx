@@ -98,6 +98,14 @@ func (b *filterBuilder) begin() {
 	}
 }
 
+// filters reports whether a rule that is used is on column, as long as WHERE is what the
+// rules made of it.
+func (b *filterBuilder) filters(column string) bool {
+	return b.table.where.text() == b.written && slices.ContainsFunc(b.rules, func(r *filterRule) bool {
+		return r.Column == column && !r.off && r.complete()
+	})
+}
+
 // selectedColumn is the column the selection in the grid is in, when it is in one.
 func (t *tablePage) selectedColumn() string {
 	current := t.tab.results.current()
@@ -217,7 +225,7 @@ func (b *filterBuilder) declareButton() {
 	if b.table.where.text() == b.written {
 		count = b.count
 	}
-	button := builderButton("Filter", lucide.Funnel, count).Disabled(b.table.info == nil)
+	button := builderButton("Filter", lucide.Funnel, count, count > 0 && b.table.query.Where == b.written).Disabled(b.table.info == nil)
 	if button.Clicked() {
 		if b.open {
 			b.open = false
@@ -234,13 +242,18 @@ func (b *filterBuilder) declareButton() {
 }
 
 // builderButton is a button that opens a builder, with how many of its rules are used.
-func builderButton(label string, icon gfx.Icon, count int) ui.Box {
-	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Border(1, hairline).Center().Hover(ui.Look{}.Background(accent)).Children(func() {
-		ui.Icon(icon).Size(12, 12).Color(mutedInk)
+// applied is set while the rows on screen were read with them.
+func builderButton(label string, icon gfx.Icon, count int, applied bool) ui.Box {
+	line, fill, hover, tint := hairline, gfx.Color{}, accent, mutedInk
+	if applied {
+		line, fill, hover, tint = primaryInk.WithAlpha(0.4), primaryInk.WithAlpha(0.1), primaryInk.WithAlpha(0.15), primaryInk
+	}
+	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).MarginRight(4).Radius(6).Border(1, line).Background(fill).Center().Hover(ui.Look{}.Background(hover)).Children(func() {
+		ui.Icon(icon).Size(12, 12).Color(tint)
 	})
 	if count > 0 {
 		button.DrawOver(func(d *ui.DrawContext) {
-			spot := gfx.Rect{X: d.Rect.X + d.Rect.Width - 9, Y: d.Rect.Y - 4, Width: 14, Height: 14}
+			spot := gfx.Rect{X: d.Rect.X + d.Rect.Width - 10, Y: d.Rect.Y - 3, Width: 14, Height: 14}
 			d.Canvas.Rounded(spot, 7, primaryInk)
 			d.Canvas.LabelAligned(strconv.Itoa(count), spot, gfx.TextStyle{Size: 9, Weight: gfx.WeightMedium, Color: onPrimary}, gfx.AlignCenter)
 		})
@@ -464,7 +477,7 @@ func builderIcon(label string, icon gfx.Icon, enabled bool) ui.Box {
 }
 
 // choice is a button of a builder with a list behind it. It shows text, or a hint.
-func (l *lists) choice(name, label, text, hint string, width float32, enabled bool, spec ui.PopoverSpec, body func()) {
+func (l *lists) choice(name, label, text, hint string, width float32, enabled bool, spec ui.PopoverSpec, body func()) ui.Box {
 	button := ui.ButtonBase(tr(label)).Width(width).Shrink(0).Height(builderControl).PadX(9).Gap(4).Radius(6).Border(1, hairline).Items(ui.Center).Justify(ui.Start).
 		Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Disabled(!enabled)
 	button.Children(func() {
@@ -476,6 +489,7 @@ func (l *lists) choice(name, label, text, hint string, width float32, enabled bo
 		ui.Icon(lucide.ChevronDown).Size(14, 14).Color(faint(mutedInk, enabled))
 	})
 	l.declareList(button, name, spec, body)
+	return button
 }
 
 // columnChoice chooses a column of the table, which can be searched for by its name or

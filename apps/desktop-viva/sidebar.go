@@ -49,6 +49,12 @@ type sidebar struct {
 	visible     visiblePicker
 	slow        map[ui.ToastID]string     // the connections that took too long, by what was said of them
 	indices     map[string]*indicesFilter // of the Elasticsearch connections, by their ID
+	customizer  menuCustomizer
+	ddl         ddlDialog
+	ddlRead     ddlCache
+	source      sourceDialog
+	// viewTransfers is by the type of database whether its views can be pasted elsewhere.
+	viewTransfers map[string]bool
 }
 
 type connectionOrder uint8
@@ -425,7 +431,7 @@ func (s *sidebar) shortcuts(area ui.Box) {
 		s.stale = true
 	}
 	if pressedIn(area, "viewTableDdl") && n.kind == objectNode && n.of.opensData() && n.of != collectionKind {
-		s.openSource(n)
+		s.viewDDL(n)
 	}
 	if pressedIn(area, "copySidebarSelection") {
 		s.copyNames(n)
@@ -571,6 +577,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.workspace.openMeiliServer(n.at.ConnectionID)
 	case n.kind == usersNode:
 		s.workspace.openUsers(n.at.ConnectionID)
+	case n.kind == linkNode:
+		s.workspace.openLinks(n.at, n.label, n.object.Schema)
 	case n.kind == extensionNode || n.kind == eventTriggerNode:
 		s.workspace.openDetails(n)
 	case n.branch():
@@ -597,7 +605,7 @@ func (s *sidebar) refresh(n *treeNode) {
 		}
 		return
 	}
-	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode || n.kind == overviewNode || n.kind == systemNode || n.kind == namespaceNode || n.kind == nacosAccessNode {
+	if n.kind == detailNode || n.kind == memberNode || n.kind == linkNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode || n.kind == overviewNode || n.kind == systemNode || n.kind == namespaceNode || n.kind == nacosAccessNode {
 		n = n.parent
 	}
 	s.workspace.metadata.forget(n.at.ConnectionID) // completion reads the names again too

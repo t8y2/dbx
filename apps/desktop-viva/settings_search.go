@@ -77,6 +77,8 @@ var settingEntries = []settingEntry{
 	{formatterSettings, "Other expression logical operators", ""},
 	{formatterSettings, "Newline before JOIN ON", ""},
 	{navigationSettings, "Restore tabs on launch", ""},
+	{navigationSettings, "Function / procedure / view open mode", "Open source in a new data tab, the same way as running SQL queries."},
+	{navigationSettings, "DDL open mode", "Choose whether viewing table DDL opens a dialog or a new tab by default"},
 	{dataSettings, "Query history retention", ""},
 	{dataSettings, "MCP history retention", ""},
 	{dataSettings, "Default rows per page when opening tables", ""},

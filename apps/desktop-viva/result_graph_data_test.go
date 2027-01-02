@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"image"
+	"image/color"
+	"math"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -98,5 +101,16 @@ func TestGraphViewKeepsPlacesForMoreRows(t *testing.T) {
 	view.follow(&statementResult{statementRun: statementRun{Graph: other}})
 	if view.pinned["a"] || len(view.places) != 1 {
 		t.Errorf("another graph: %+v %+v", view.pinned, view.places)
+	}
+}
+
+func TestTurnedPicture(t *testing.T) {
+	// A line of five pixels, white at its start, turned a quarter clockwise runs down.
+	from := image.NewRGBA(image.Rect(0, 0, 5, 1))
+	from.Set(0, 0, color.White)
+	sheet := &pictureSheet{scale: 1, picture: image.NewRGBA(image.Rect(0, 0, 11, 11))}
+	sheet.turned(from, gfx.Point{X: 5.5, Y: 5.5}, math.Pi/2)
+	if top, bottom := sheet.picture.RGBAAt(5, 3), sheet.picture.RGBAAt(5, 7); top.A < 250 || bottom.A > 5 {
+		t.Fatalf("the top is %v and the bottom %v", top, bottom)
 	}
 }

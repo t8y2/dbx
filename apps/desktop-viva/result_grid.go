@@ -173,16 +173,16 @@ func (view *resultGrid) declare() ui.Box {
 	if !prefs.StripedRows {
 		style.Stripe = style.Background
 	}
-	notes := false
+	notes, typed := false, false
 	for i := range view.columns {
 		column := &view.columns[i]
-		notes = notes || column.Note != ""
-		column.Buttons = view.headerButtons(i)
+		notes, typed = notes || column.Note != "", typed || column.Subtitle != ""
+		column.Marks, column.Buttons = view.headerMarks(i), view.headerButtons(i)
 	}
 	switch {
-	case notes && prefs.ColumnTypes:
+	case notes && typed:
 		style.HeaderHeight = 54.4
-	case !notes && !prefs.ColumnTypes:
+	case !notes && !typed: // as the web client, which keeps a line for types only when there is one
 		style.HeaderHeight = 33
 	}
 	spec := datagrid.Spec{

@@ -330,52 +330,71 @@ func (d *mongoImport) declare(w *workspace) {
 
 func (d *mongoImport) declareSource() {
 	o := &d.options
-	option := func(label string, control func() ui.Box) {
-		titled(label, func() { control().FillWidth().Height(32) }).Basis(0).Grow(1)
-	}
 	before, name := []any{d.format, o.Header, o.TypeMode}, ""
 	if d.path != "" {
 		name = filepath.Base(d.path)
 	}
+	var cells []func()
+	cell := func(label string, control func()) {
+		cells = append(cells, func() { titled(label, control).Basis(0).Grow(1).Items(ui.Start) })
+	}
+	cell("Source format", func() {
+		ui.Select(&d.format, []string{"csv", "json", "ndjson", "bson"}, func(f string) string { return tr(mongoImportFormatNames[f]) }).Label(tr("Source format")).Height(32).FontSize(12)
+	})
+	if d.format != "bson" {
+		cell("Encoding", func() {
+			ui.Select(&o.Encoding, []string{"auto", "utf8", "gbk", "windows1252", "utf16Le", "utf16Be"}, func(e string) string { return tr(encodingNames[e]) }).Label(tr("Encoding")).Height(32).FontSize(12)
+		})
+	}
+	if d.format == "csv" {
+		cell("Delimiter", func() {
+			ui.TextField(&o.Delimiter, tr("Delimiter"), "").FillWidth().Height(32).FontSize(12).Mono()
+		})
+	}
+	if d.format != "bson" {
+		cell("Type mode", func() {
+			ui.Select(&o.TypeMode, []string{"string", "auto", "extendedJson"}, func(m string) string { return tr(typeModeNames[m]) }).Label(tr("Type mode")).Height(32).FontSize(12)
+		})
+	}
+	cell("Batch size", func() { ui.TextField(&d.batch, tr("Batch size"), "").FillWidth().Height(32).FontSize(12) })
+	cell("Source file", func() { shownValue(cmp.Or(name, tr("No file selected"))) })
+	// Three to a row, as the grid of the web client.
 	panel().Gap(12).Children(func() {
-		ui.Row().FillWidth().Gap(12).Children(func() {
-			option("Source format", func() ui.Box {
-				return ui.Select(&d.format, []string{"csv", "json", "ndjson", "bson"}, func(f string) string { return tr(mongoImportFormatNames[f]) }).Label(tr("Source format"))
+		for i := 0; i < len(cells); i += 3 {
+			ui.KeyInt(i)
+			ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
+				for column := range 3 {
+					ui.KeyInt(column)
+					if i+column < len(cells) {
+						cells[i+column]()
+					} else {
+						ui.Column().Basis(0).Grow(1)
+					}
+				}
 			})
-			if d.format != "bson" {
-				option("Encoding", func() ui.Box {
-					return ui.Select(&o.Encoding, []string{"auto", "utf8", "gbk", "windows1252", "utf16Le", "utf16Be"}, func(e string) string { return tr(encodingNames[e]) }).Label(tr("Encoding"))
-				})
-				option("Type mode", func() ui.Box {
-					return ui.Select(&o.TypeMode, []string{"string", "auto", "extendedJson"}, func(m string) string { return tr(typeModeNames[m]) }).Label(tr("Type mode"))
-				})
-			}
-		})
-		ui.Row().FillWidth().Gap(12).Children(func() {
-			if d.format == "csv" {
-				option("Delimiter", func() ui.Box { return ui.TextField(&o.Delimiter, tr("Delimiter"), "").Mono() })
-			}
-			option("Batch size", func() ui.Box { return ui.TextField(&d.batch, tr("Batch size"), "") })
-			titled("Source file", func() { shownValue(cmp.Or(name, tr("No file selected"))) }).Basis(0).Grow(1)
-		})
+		}
 	})
 	if !slices.Equal(before, []any{d.format, o.Header, o.TypeMode}) {
 		o.ColumnTypes = nil
 	}
 	panel().Gap(8).Children(func() {
-		if d.format != "bson" {
-			ui.Row().FillWidth().Gap(24).Children(func() {
-				checkLine(&o.Header, "First row is header")
-				checkLine(&o.Trim, "Trim values")
-				checkLine(&o.EmptyAsNull, "Empty cells as null")
+		line := func(left *bool, label string, right *bool, other string) {
+			ui.Row().FillWidth().Gap(16).Children(func() {
+				ui.Row().Basis(0).Grow(1).Children(func() { smallCheck(left, label) })
+				ui.Row().Basis(0).Grow(1).Children(func() {
+					if right != nil {
+						smallCheck(right, other)
+					}
+				})
 			})
 		}
-		ui.Row().FillWidth().Gap(24).Children(func() {
-			if d.format != "bson" {
-				checkLine(&o.ObjectIDs, "Treat 24-character hex as ObjectId")
-			}
-			checkLine(&o.SkipErrors, "Skip error rows")
-		})
+		if d.format == "bson" {
+			smallCheck(&o.SkipErrors, "Skip error rows")
+			return
+		}
+		line(&o.Header, "First row is header", &o.Trim, "Trim values")
+		line(&o.EmptyAsNull, "Empty cells as null", &o.ObjectIDs, "Treat 24-character hex as ObjectId")
+		line(&o.SkipErrors, "Skip error rows", nil, "")
 	})
 	switch {
 	case d.failure != "":
@@ -396,7 +415,10 @@ func (d *mongoImport) declarePreview() {
 		ui.Column().Width(44 + width*float32(len(preview.Columns))).Children(func() {
 			row := func(height float32, number string, cell func(column int)) {
 				ui.Row().FillWidth().Height(height).Shrink(0).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
-					ui.Text(number).FontSize(12).Color(mutedInk).Width(44).Shrink(0).PadX(8)
+					mark := ui.Text(number).FontSize(12).Color(mutedInk).Width(44).Shrink(0).PadX(8)
+					if number == "#" {
+						mark.Color(ink).Weight(gfx.WeightBold)
+					}
 					for column := range preview.Columns {
 						ui.KeyInt(column)
 						ui.Column().Width(width).Shrink(0).PadX(8).Children(func() { cell(column) })
@@ -405,7 +427,7 @@ func (d *mongoImport) declarePreview() {
 			}
 			head := float32(28)
 			if d.format != "bson" {
-				head = 58
+				head = 52
 			}
 			row(head, "#", func(i int) {
 				column := preview.Columns[i]
@@ -414,7 +436,7 @@ func (d *mongoImport) declarePreview() {
 				switch {
 				case typed:
 					chosen := kind
-					ui.Select(&chosen, mongoImportTypes, func(kind string) string { return tr(mongoTypeNames[kind]) }).Label(trf("Type for %s", column.Name)).FillWidth().Height(26).FontSize(11)
+					ui.Select(&chosen, mongoImportTypes, func(kind string) string { return tr(mongoTypeNames[kind]) }).Label(trf("Type for %s", column.Name)).Width(136).Height(24).FontSize(11)
 					if chosen != kind {
 						types := map[string]string{column.Name: chosen}
 						for name, kind := range d.options.ColumnTypes {
@@ -434,7 +456,7 @@ func (d *mongoImport) declarePreview() {
 					number = preview.Numbers[i]
 				}
 				ui.KeyInt(i)
-				row(26, fmt.Sprint(number), func(column int) {
+				row(25, fmt.Sprint(number), func(column int) {
 					text := "null"
 					if value := document[preview.Columns[column].Name]; len(value) > 0 {
 						if json.Unmarshal(value, &text) != nil {

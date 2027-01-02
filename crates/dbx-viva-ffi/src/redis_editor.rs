@@ -152,6 +152,7 @@ impl Session {
                 writes: writes(command),
                 query: None,
                 error: None,
+                error_stage: None,
                 mongo: None,
                 elastic: None,
                 graph: None,

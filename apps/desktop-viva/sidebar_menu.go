@@ -38,6 +38,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareRedisMenu(row, n)
 		return
 	}
+	if n.kind == linksNode || n.kind == linkNode {
+		s.declareLinksMenu(row, n)
+		return
+	}
 	if n.kind == namespaceNode || n.kind == nacosAccessNode {
 		s.declareNacosMenu(row, n)
 		return
@@ -59,13 +63,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 	if s.declareMongoMenu(row, n) {
 		return
 	}
-	ui.ContextMenu(row, func(menu *ui.MenuItems) {
-		if s.selected != n {
-			s.selected, s.used = n, true
-			ui.Canvas().RequestFrame()
-		}
-		menu.RowHeight(24)
-		menu.FontSize(13)
+	grouped := func(menu *ui.MenuItems) {
 		item := func(name string, icon gfx.Icon, act func()) {
 			if menu.Item(tr(name)).Icon(icon).Clicked() {
 				ui.After(act)
@@ -79,6 +77,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		if n.kind == groupNode {
 			s.groupMenu(menu, n)
 			return
+		}
+		if n.kind == databaseNode && s.databaseOpen(n) {
+			item("Close Database Connection", lucide.Unplug, func() { s.closeDatabase(n) })
 		}
 		if n.kind != connectionNode {
 			s.browseItems(n, item)
@@ -101,7 +102,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			item("Open Connection", lucide.Plug, func() { s.contents.open(n, nil); s.stale = true })
 		case data:
 			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
-			item("View in New Tab", lucide.Table, func() { s.openData(n, true) })
+			item("View in New Tab", lucide.PanelTopOpen, func() { s.openData(n, true) })
 			if n.isView() {
 				item("Edit View", lucide.Pencil, func() { s.openSource(n) })
 			}
@@ -115,7 +116,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			if n.of == procedureKind || n.of == functionKind {
 				item("Edit Object", lucide.Pencil, func() { s.openSource(n) }) // the same tab, as in the web client
 			}
-			item("View Source", lucide.FileCode, func() { s.openSource(n) })
+			item("View Source", lucide.FileCode, func() { s.viewSource(n) })
 		}
 		if n.kind == connectionNode && s.workspace.queryable(n.at) || n.kind == databaseNode || n.kind == schemaNode || data {
 			keyed("New Query", lucide.FilePlus2, "newQuery", func() { s.newQuery(n) })
@@ -165,11 +166,12 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		place := n.kind == databaseNode || n.kind == schemaNode
 		if defines || compares || s.hasDiagram(n) || s.renames(n) || place && s.offers(n, "dictionary") {
 			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) { s.structureTools(tools, n, compares, defines) }).
-				Icon(lucide.ListTree)
+				Icon(lucide.FolderTree)
 		}
 		menu.Sub(tr("Copy"), func(copies *ui.MenuItems) {
 			copies.RowHeight(24)
 			copies.FontSize(13)
+			s.viewClipboardItem(copies, n)
 			if showKeys(copies.Item(tr("Copy Name · Name")).Icon(lucide.Copy), "copySidebarSelection").Clicked() {
 				s.copyNames(n)
 			}
@@ -226,12 +228,26 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			menu.Sub(tr("Dangerous operations"), func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).
 				Icon(lucide.TriangleAlert).Destructive()
 		}
+	}
+	ui.ContextMenu(row, func(menu *ui.MenuItems) {
+		if s.selected != n {
+			s.selected, s.used = n, true
+			ui.Canvas().RequestFrame()
+		}
+		menu.RowHeight(24)
+		menu.FontSize(13)
+		if scope := menuScopeOf(n); scope != "" {
+			s.declareLaidOut(menu, scope, grouped)
+			return
+		}
+		grouped(menu)
 	})
 }
 
 // groupMenu is that of the tables, the views or another kind of what a database or a schema has.
 func (s *sidebar) groupMenu(menu *ui.MenuItems, n *treeNode) {
 	item := func(name string, icon gfx.Icon, act func()) { menuItem(menu, name, icon, act) }
+	s.viewClipboardItem(menu, n)
 	s.browseItems(n, item)
 	changes := s.holdsTables(n) && s.workspace.changesTables(n.at)
 	if changes {
@@ -262,12 +278,12 @@ func (s *sidebar) structureTools(tools *ui.MenuItems, n *treeNode, compares, def
 	tools.FontSize(13)
 	w, view := s.workspace, n.isView()
 	if view && defines && tools.Item(tr("View Source")).Icon(lucide.CodeXml).Clicked() {
-		ui.After(func() { s.openSource(n) })
+		ui.After(func() { s.viewSource(n) })
 	}
 	if defines && showKeys(tools.Item(tr("View DDL")).Icon(lucide.FileCode), "viewTableDdl").Clicked() {
 		ui.After(func() {
-			if view { // the source of a view is not the statement that makes it
-				w.generateSQL([]*treeNode{n}, ddlStatement, 1, false)
+			if n.kind == objectNode && n.of.opensData() && n.of != collectionKind {
+				s.viewDDL(n)
 				return
 			}
 			s.openSource(n)
@@ -310,6 +326,12 @@ func (s *sidebar) objectSettings(menu *ui.MenuItems, n *treeNode) {
 		menu.RowHeight(24)
 		menu.FontSize(13)
 		s.moveEntries(menu, n, trIn("connectionGroup.moveToGroup", "Move to Group")+" · ")
+		if n.isView() {
+			menuItem(menu, "Change open mode", lucide.Settings2, func() {
+				s.workspace.settings.section = navigationSettings
+				s.workspace.openSettings()
+			})
+		}
 	}).Icon(lucide.Settings2)
 }
 

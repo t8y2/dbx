@@ -115,9 +115,13 @@ func (p *resultPane) declareProblem() {
 	})
 }
 
-// declareEmpty is over a grid with no rows to show.
-func declareEmpty(filtered bool) {
+// declareEmpty is over a grid with no rows to show, which a super table that was not read
+// explains in its own words.
+func declareEmpty(filtered, awaitsCondition bool) {
 	icon, title, hint := lucide.Inbox, "No data", "This result set has no records."
+	if awaitsCondition {
+		hint = "Super tables are not scanned automatically. Enter a tag or time condition in the filter bar to query rows."
+	}
 	if filtered {
 		icon, title, hint = lucide.SearchX, "No rows match the filter", "Adjust the search text or row status filter."
 	}
@@ -204,31 +208,28 @@ func (p *resultPane) declareStatement(index int, r *statementResult) {
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(strings.Join(strings.Fields(r.SQL), " ")).FontSize(12).Mono().Ellipsis()
 			if r.Error != "" {
-				p.declareStatementError(index, r.Error)
+				p.declareStatementError(index, r.summaryError())
 			}
 		})
 		ui.Row().Width(110).Shrink(0).Children(func() {
 			label, fill, line, text := trIn("executionSummary.statuses.success", "Success"), successFill, successLine, successInk
+			icon := lucide.Check
 			switch {
 			case r.Error != "":
 				label, fill, line, text = trIn("executionSummary.statuses.error", "Error"), errorFill, errorLine, danger
+				icon = lucide.X
 			case !r.ran:
 				label, fill, line, text = trIn("executionSummary.statuses.skipped", "Not run"), accent, hairline, mutedInk
+				icon = lucide.SquareDashed
 			}
 			ui.Row().Height(20).PadX(8).Gap(4).Radius(10).Border(1, line).Background(fill).Items(ui.Center).Children(func() {
-				if r.Error == "" && r.ran {
-					ui.Icon(lucide.Check).Size(12, 12).Color(text)
-				}
+				ui.Icon(icon).Size(12, 12).Color(text)
 				ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(text)
 			})
 		})
 		rows, took := "—", "—"
 		if r.ran || r.Error != "" {
-			count := int(r.result.AffectedRows)
-			if r.hasRows() {
-				count = len(r.result.Rows)
-			}
-			rows, took = strconv.Itoa(count), tr(duration(r.result.ExecutionMS))
+			rows, took = strconv.Itoa(r.rowCount()), tr(duration(r.result.ExecutionMS))
 		}
 		ui.Text(rows).FontSize(12).FontFace(gridFace).Width(110).Shrink(0).TextEnd()
 		ui.Text(took).FontSize(12).FontFace(gridFace).Width(90).Shrink(0).TextEnd()
@@ -243,6 +244,26 @@ func (p *resultPane) declareStatement(index int, r *statementResult) {
 	case row.Clicked():
 		p.previewStatement(index, false)
 	}
+}
+
+// rowCount is what the summary counts of a statement that ran. The web client holds the
+// message of a failed one as a row of its result, and counts that.
+func (r *statementResult) rowCount() int {
+	switch {
+	case r.Error != "":
+		return 1
+	case r.hasRows():
+		return len(r.result.Rows)
+	}
+	return int(r.result.AffectedRows)
+}
+
+// summaryError is what the summary says of a failed statement.
+func (r *statementResult) summaryError() string {
+	if r.ErrorStage == "" {
+		return r.Error
+	}
+	return trf("Database returned an SQL error (stage: %s).", r.ErrorStage) + "\n\n" + r.Error
 }
 
 // declareStatementError is the line of a statement that failed: where the error is, what

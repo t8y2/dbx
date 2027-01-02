@@ -39,6 +39,8 @@ const (
 	systemNode          // the page of a Meilisearch server
 	linkedNode          // the linked servers of a SQL Server, or one, or a database or schema of one
 	indexFilterNode     // the field that narrows the indices of an Elasticsearch server
+	linksNode           // the database links of an Oracle connection
+	linkNode
 )
 
 // treeNode is one entry of the tree. The branches that hold what the server lists are
@@ -85,7 +87,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, overviewNode, systemNode, namespaceNode, nacosAccessNode, indexFilterNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, overviewNode, systemNode, namespaceNode, nacosAccessNode, indexFilterNode, linkNode:
 		return false
 	case objectNode:
 		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() && !n.object.isItems() || (n.of == typeObjectKind || n.of == packageKind) && n.object.HasMembers
@@ -174,7 +176,7 @@ func (n *treeNode) close() {
 // change while it is open.
 func (n *treeNode) shown() string {
 	switch n.kind {
-	case groupNode, detailGroupNode, partitionsNode, usersNode, systemNode, extensionsNode, eventTriggersNode, queriesNode, moreNode, nacosAccessNode:
+	case groupNode, detailGroupNode, partitionsNode, usersNode, systemNode, extensionsNode, eventTriggersNode, queriesNode, moreNode, nacosAccessNode, linksNode:
 		return tr(n.label)
 	case linkedNode:
 		if n.linked.Server == "" {

@@ -196,7 +196,7 @@ import {
   supportsLocalTableColumnReorder,
 } from "@/lib/table/tableStructureCapabilities";
 import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/lib/table/structureIndexSort";
-import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
+import { getConcurrentIndexAvailability, isConcurrentStructureDdl, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
@@ -8760,21 +8760,20 @@ async function applyChanges() {
   // Plan A guard: concurrent builds only run with a long-enough query timeout
   // (a cancelled build leaves an INVALID index behind), and are blocked
   // up-front when a same-name INVALID index already exists.
-  // A quoted role or table may itself be named CONCURRENTLY.
-  const hasConcurrentIndexBuild = pendingStatements.value.some((statement) => (tableAccessChanged.value ? /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i.test(statement) : statement.includes("CONCURRENTLY")));
+  const hasConcurrentDdl = databaseType.value === "postgres" ? pendingStatements.value.some(isConcurrentStructureDdl) : pendingStatements.value.some((statement) => statement.includes("CONCURRENTLY"));
   // Partition DDL (create parent + initial partitions, attach/detach/drop
   // chains, ...) must land atomically: a mid-batch failure would otherwise
   // leave a half-created hierarchy behind. CONCURRENTLY statements cannot run
   // inside a transaction block, so their presence keeps the batch on the
   // auto-commit path (the core also refuses that combination).
   const partitionDdlPending = partitionOperations.value.length > 0 || (isCreateMode.value && createPartitioningEnabled.value);
-  if (hasConcurrentIndexBuild && tableAccessChanged.value) {
+  if (hasConcurrentDdl && tableAccessChanged.value) {
     errorMessage.value = t("structureEditor.concurrentTableAccessConflict");
     saving.value = false;
     return false;
   }
-  const useTransaction = !hasConcurrentIndexBuild && (partitionDdlPending || tableAccessChanged.value);
-  if (hasConcurrentIndexBuild && !isCreateMode.value && databaseType.value === "postgres" && props.tableName) {
+  const useTransaction = !hasConcurrentDdl && (partitionDdlPending || tableAccessChanged.value);
+  if (hasConcurrentDdl && !isCreateMode.value && databaseType.value === "postgres" && props.tableName) {
     const concurrentIndexNames = concurrentIndexNamesInStatements(pendingStatements.value);
     if (concurrentIndexNames.length > 0) {
       try {
@@ -8804,7 +8803,7 @@ async function applyChanges() {
   // preserving an unlimited setting (0) and any larger configured timeout;
   // non-concurrent batches keep the configured timeout unchanged.
   const configuredTimeoutSecs = queryTimeoutSecsForConnection(connection, settingsStore.editorSettings.globalQueryTimeoutSecs);
-  const executionTimeoutSecs = queryTimeoutSecsForConcurrentIndex(configuredTimeoutSecs, hasConcurrentIndexBuild);
+  const executionTimeoutSecs = queryTimeoutSecsForConcurrentIndex(configuredTimeoutSecs, hasConcurrentDdl);
   let exactIndexSubmitted = false;
   try {
     // An edited DDL script is always executed as the batch it previews as; the
@@ -8876,7 +8875,7 @@ async function applyChanges() {
     }
     // A cancelled/errored concurrent build leaves a same-name INVALID index
     // behind; surface that so retries are not silently doomed.
-    const invalidIndexHint = hasConcurrentIndexBuild && /already exists/i.test(rawMessage) ? `\n\n${t("structureEditor.invalidIndexRetryHint")}` : "";
+    const invalidIndexHint = hasConcurrentDdl && /already exists/i.test(rawMessage) ? `\n\n${t("structureEditor.invalidIndexRetryHint")}` : "";
     const starrocksSchemaChangeBusy = databaseType.value === "starrocks" && /a schema change operation is in progress on the table\b/i.test(rawMessage);
     errorMessage.value = starrocksSchemaChangeBusy ? t("starrocksLayout.schemaChangeBusy", { table: props.tableName }) : `${rawMessage}${invalidIndexHint}`;
     await recordStructureHistory(sql, startedAt, false, undefined, starrocksSchemaChangeBusy ? rawMessage : errorMessage.value, exactTarget);

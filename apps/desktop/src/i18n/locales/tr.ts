@@ -5893,7 +5893,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "Sütunları seçin...",
     filter: "Filtre",
     concurrent: "Eşzamanlı",
-    concurrentTableAccessConflict: "Eşzamanlı dizin oluşturma işlemini tablo sahibi veya izin değişikliklerinden ayrı kaydedin.",
+    concurrentTableAccessConflict: "CONCURRENTLY kullanan işlemleri tablo sahibi veya izin değişikliklerinden ayrı kaydedin.",
     concurrentTooltip: "Yazmaları engellememek için dizini eşzamanlı oluştur. Bu genellikle daha uzun sürer ve bir işlem bloğu içinde çalıştırılamaz.",
     concurrentExistingIndexTooltip: "Yalnızca yeni dizinlerde kullanılabilir. Mevcut bir dizini eşzamanlı yeniden oluşturmak (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY) henüz desteklenmiyor.",
     concurrentPartitionedTooltip: "Bölümlenmiş üst tablolarda kullanılamaz. PostgreSQL, bölümlenmiş üst tablolarda eşzamanlı dizin oluşturmayı reddeder; bunun yerine alt dizinleri eşzamanlı oluşturup bağlayın.",

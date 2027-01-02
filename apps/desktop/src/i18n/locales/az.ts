@@ -5988,7 +5988,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "Sütunları seçin...",
     filter: "Süzgəc",
     concurrent: "Paralel",
-    concurrentTableAccessConflict: "İndeksi paralel yaratmağı və cədvəl sahibini və ya icazələri dəyişməyi ayrı-ayrılıqda saxlayın.",
+    concurrentTableAccessConflict: "CONCURRENTLY istifadə edən əməliyyatları cədvəl sahibinə və ya icazələrə edilən dəyişikliklərdən ayrı saxlayın.",
     concurrentTooltip: "Yazmaların bloklanmaması üçün indeksi paralel yaradın. Bu, adətən daha uzun çəkir və tranzaksiya bloku daxilində icra edilə bilməz.",
     concurrentExistingIndexTooltip: "Yalnız yeni indekslər üçün mövcuddur. Mövcud indeksin paralel yenidən yaradılması (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY) hələ dəstəklənmir.",
     concurrentPartitionedTooltip: "Bölmələrə ayrılmış ana cədvəllərdə mövcud deyil. PostgreSQL bölmələrə ayrılmış ana cədvəllərdə paralel indeks yaradılmasını rədd edir; əvəzinə alt indeksləri paralel yaradın və birləşdirin.",

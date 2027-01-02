@@ -6680,7 +6680,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "Wybierz kolumny...",
     filter: "Filtruj",
     concurrent: "Współbieżny (Concurrent)",
-    concurrentTableAccessConflict: "Zapisz współbieżne tworzenie indeksu oddzielnie od zmian właściciela lub uprawnień tabeli.",
+    concurrentTableAccessConflict: "Zapisz operacje z CONCURRENTLY oddzielnie od zmian właściciela lub uprawnień tabeli.",
     concurrentTooltip: "Buduj indeks współbieżnie, aby uniknąć blokowania zapisów. Trwa to zazwyczaj dłużej i nie może działać wewnątrz bloku transakcji.",
     concurrentExistingIndexTooltip: "Dostępne tylko dla nowych indeksów. Współbieżna przebudowa istniejącego indeksu (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY) nie jest jeszcze obsługiwana.",
     concurrentPartitionedTooltip: "Niedostępne dla partycjonowanych tabel nadrzędnych. PostgreSQL odrzuca współbieżne tworzenie indeksów na tabelach nadrzędnych; twórz indeksy na partycjach składowych i podłączaj je.",

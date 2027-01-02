@@ -37,6 +37,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
   executeQuery: vi.fn(async () => ({ columns: [], rows: [] })),
   executeBatch: vi.fn(async () => ({ columns: [], rows: [], affected_rows: 0 })),
   buildTableOwnerChangeSql: vi.fn(async ({ owner: next, originalOwner }: { owner: string; originalOwner: string }) => ({ statements: next && next !== originalOwner ? [owner] : [], warnings: [] })),
+  buildTablePartitionOperationSql: vi.fn(async () => ({ statements: ['ALTER TABLE "public"."items" DETACH PARTITION "archive"."items_2025" CONCURRENTLY;'], warnings: [] })),
   buildCreateTableSql: vi.fn(async () => ({ statements: [create], warnings: [] })),
   buildTableStructureChangeSql: vi.fn(async () => ({ statements: [], warnings: [] })),
 }));
@@ -52,7 +53,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function mountEditor(creating = false) {
+async function mountEditor(creating = false, detaching = false) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const host = document.createElement("div");
   document.body.append(host);
@@ -69,6 +70,7 @@ async function mountEditor(creating = false) {
       { role: "old role", action: "REVOKE", privileges: ["INSERT"] },
     ],
     columns: createColumnDrafts(columns, "postgres"),
+    partitionOperations: detaching ? [{ id: "detach", kind: "detach", parentSchema: "public", parentTable: "items", schema: "archive", name: "items_2025", concurrently: true }] : [],
     indexes: [],
     foreignKeys: [],
     triggers: [],
@@ -113,6 +115,15 @@ it("discards grants and revokes on refresh without replaying them on save", asyn
 it("blocks a concurrent index build and explains why the grant changes must be saved separately", async () => {
   vi.mocked(api.buildTableStructureChangeSql).mockResolvedValueOnce({ statements: [concurrent], warnings: [] });
   const editor = await mountEditor();
+  expect(await editor.apply()).toBe(false);
+  await nextTick();
+  expect(editor.host.textContent).toContain(i18n.global.t("structureEditor.concurrentTableAccessConflict"));
+  expect(api.executeBatch).not.toHaveBeenCalled();
+});
+
+it("blocks a concurrent partition detach before submitting a transaction with grants", async () => {
+  const editor = await mountEditor(false, true);
+  expect(api.buildTablePartitionOperationSql).toHaveBeenCalledWith(expect.objectContaining({ operations: [expect.objectContaining({ kind: "detach", concurrently: true })] }));
   expect(await editor.apply()).toBe(false);
   await nextTick();
   expect(editor.host.textContent).toContain(i18n.global.t("structureEditor.concurrentTableAccessConflict"));

@@ -335,7 +335,26 @@ pub struct McpExecuteQueryEvent {
     pub connection_id: String,
     pub database: String,
     pub sql: String,
+    /// Exact SQL sent to the database for each entry in `results`: one entry per
+    /// result. SQL Server entries are `GO` batches, which can contain multiple
+    /// statements with or without semicolons.
+    pub statements: Vec<McpExecutedStatement>,
     pub results: Vec<dbx_core::db::QueryResult>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct McpExecutedStatement {
+    sql: String,
+    source_is_single_statement: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_range: Option<McpStatementSourceRange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct McpStatementSourceRange {
+    // UTF-16 code units, matching editor offsets.
+    from: usize,
+    to: usize,
 }
 
 #[derive(Deserialize)]
@@ -581,10 +600,11 @@ mod tests {
         bridge_request_is_local_client, clear_mcp_sql_approvals, effective_database_execution_policy,
         ensure_connection_in_mcp_scope, ensure_mcp_connection_sql_write_allowed, ensure_mcp_execute_and_show_supported,
         ensure_mcp_mongo_pipeline_target_allowed_by_id, ensure_mcp_sql_database_switch_allowed,
-        is_terminal_routed_exec, mongo_filter_is_effectively_unbounded, mongo_pipeline_has_write_stage,
-        parse_content_length, plugin_connection_summaries, plugin_connection_summary, read_bridge_request,
-        resolve_call_plugin_target, resolve_connection, resolve_mongo_database, resolve_mongo_target_values,
-        sql_approvals, take_sql_approval, write_port_file, AppState, SqlApprovalGrant, TimedSqlApproval,
+        execute_and_show_statements, is_terminal_routed_exec, mongo_filter_is_effectively_unbounded,
+        mongo_pipeline_has_write_stage, parse_content_length, plugin_connection_summaries, plugin_connection_summary,
+        read_bridge_request, resolve_call_plugin_target, resolve_connection, resolve_mongo_database,
+        resolve_mongo_target_values, sql_approvals, take_sql_approval, write_port_file, AppState, SqlApprovalGrant,
+        TimedSqlApproval,
     };
     use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
     use dbx_core::storage::{McpConnectionPolicy, McpDatabasePolicy, McpDatabaseScope, McpGlobalPolicy};
@@ -1243,6 +1263,47 @@ mod tests {
             "io.dbx.files"
         )
         .is_empty());
+    }
+
+    #[test]
+    fn execute_and_show_keeps_sqlserver_go_batches_and_splits_other_dialects() {
+        let first = "SELECT 1 AS a;\nSELECT 2 AS b;";
+        let second = "SELECT 3 AS c;";
+        let third = "SELECT 4 AS d\nSELECT 5 AS e";
+        let sql = format!("-- [1.1] 检查表 A\n{first}\nGO\n-- [1.2] 检查表 B\n{second}\nGO\n{third}");
+        let batches = execute_and_show_statements(&sql, DatabaseType::SqlServer);
+        assert_eq!(batches.iter().map(|batch| batch.sql.as_str()).collect::<Vec<_>>(), [first, second, third]);
+        assert_eq!(
+            batches.iter().map(|batch| batch.source_is_single_statement).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        let statements = execute_and_show_statements("SELECT 1; SELECT 2;", DatabaseType::Postgres);
+        assert_eq!(
+            statements.iter().map(|statement| statement.sql.as_str()).collect::<Vec<_>>(),
+            ["SELECT 1", "SELECT 2"]
+        );
+        assert_eq!(statements[0].source_range, Some(super::McpStatementSourceRange { from: 0, to: 8 }));
+        assert_eq!(statements[1].source_range, Some(super::McpStatementSourceRange { from: 10, to: 18 }));
+        let whitespace = execute_and_show_statements("  ", DatabaseType::Postgres);
+        assert_eq!(whitespace.len(), 1);
+        assert_eq!(whitespace[0].sql, "  ");
+    }
+
+    #[test]
+    fn execute_and_show_ranges_track_real_repeated_batches_in_utf16() {
+        let query = "SELECT 1 AS a;";
+        let first_prefix = format!("-- 🧪 {query} in a comment\n");
+        let second_prefix = "\nGO\n-- 再验证\n";
+        let sql = format!("{first_prefix}{query}{second_prefix}{query}");
+        let mut from = first_prefix.encode_utf16().count();
+        let statement_len = query.encode_utf16().count();
+        let batches = execute_and_show_statements(&sql, DatabaseType::SqlServer);
+        assert_eq!(batches.len(), 2);
+        for batch in batches {
+            assert_eq!(batch.sql, query);
+            assert_eq!(batch.source_range, Some(super::McpStatementSourceRange { from, to: from + statement_len }));
+            from += statement_len + second_prefix.encode_utf16().count();
+        }
     }
 }
 
@@ -2460,6 +2521,71 @@ async fn handle_metadata_changed(app: &AppHandle, body: &str, stream: &mut tokio
     respond(stream, "200 OK", "ok").await;
 }
 
+fn execute_and_show_statements(
+    sql: &str,
+    db_type: crate::models::connection::DatabaseType,
+) -> Vec<McpExecutedStatement> {
+    let sql_server = db_type == crate::models::connection::DatabaseType::SqlServer;
+    let units = if sql_server {
+        dbx_core::sql::sql_server_batch_ranges(sql)
+            .into_iter()
+            .map(|range| (range.text, Some(range.start..range.end)))
+            .collect::<Vec<_>>()
+    } else {
+        // Keep exactly what the execution splitter produces, including any
+        // client-directive handling. The source scanner can locate a unit only
+        // when its bytes and boundaries agree with the executed text.
+        let statements = dbx_core::sql::split_sql_statements_for_database(sql, db_type);
+        let ranges = dbx_core::sql::statement_ranges_for_database(sql, db_type);
+        let aligned = statements.len() == ranges.len();
+        let mut previous_end = 0;
+        statements
+            .into_iter()
+            .enumerate()
+            .map(|(index, statement)| {
+                let span = if aligned {
+                    let range = &ranges[index];
+                    let span = range.end.checked_sub(statement.len()).and_then(|start| {
+                        (start >= previous_end
+                            && start <= range.start
+                            && sql.get(start..range.end) == Some(statement.as_str()))
+                        .then_some(start..range.end)
+                    });
+                    previous_end = range.end;
+                    span
+                } else {
+                    None
+                };
+                (statement, span)
+            })
+            .collect()
+    };
+    if units.is_empty() {
+        return vec![McpExecutedStatement {
+            sql: sql.to_string(),
+            source_is_single_statement: !sql_server,
+            source_range: Some(McpStatementSourceRange { from: 0, to: sql.encode_utf16().count() }),
+        }];
+    }
+    let mut byte_offset = 0;
+    let mut utf16_offset = 0;
+    units
+        .into_iter()
+        .map(|(statement, span)| {
+            let source_range = span.map(|span| {
+                let from = utf16_offset + sql[byte_offset..span.start].encode_utf16().count();
+                let to = from + statement.encode_utf16().count();
+                byte_offset = span.end;
+                utf16_offset = to;
+                McpStatementSourceRange { from, to }
+            });
+            let source_is_single_statement =
+                !sql_server || dbx_core::sql_analysis::sqlserver_batch_has_single_source_statement(&statement);
+            McpExecutedStatement { sql: statement, source_is_single_statement, source_range }
+        })
+        .collect()
+}
+
 async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str, stream: &mut tokio::net::TcpStream) {
     let req: ExecuteQueryRequest = match serde_json::from_str(body) {
         Ok(r) => r,
@@ -2488,13 +2614,9 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
         respond(stream, "403 Forbidden", &e).await;
         return;
     }
-    let statements = if config.db_type == crate::models::connection::DatabaseType::SqlServer {
-        dbx_core::sql::split_sql_batches(&req.sql)
-    } else {
-        dbx_core::sql::split_sql_statements_for_database(&req.sql, config.db_type)
-    };
-    let statements = if statements.is_empty() { vec![req.sql.clone()] } else { statements };
+    let statements = execute_and_show_statements(&req.sql, config.db_type);
     let mut results = Vec::with_capacity(statements.len());
+    let mut executed_statements = Vec::with_capacity(statements.len());
     for statement in statements {
         let current = match resolve_connection(state, Some(&config.id), &config.name).await {
             Ok(config) => config,
@@ -2503,12 +2625,16 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
                 return;
             }
         };
-        if let Err(e) = ensure_mcp_sql_allowed_with_approval(state, &current, &database, &statement, approved).await {
+        if let Err(e) = ensure_mcp_sql_allowed_with_approval(state, &current, &database, &statement.sql, approved).await
+        {
             respond(stream, "403 Forbidden", &e).await;
             return;
         }
-        match dbx_core::query::execute_sql_statement(state, &current.id, &database, &statement, None, None).await {
-            Ok(result) => results.push(result),
+        match dbx_core::query::execute_sql_statement(state, &current.id, &database, &statement.sql, None, None).await {
+            Ok(result) => {
+                results.push(result);
+                executed_statements.push(statement);
+            }
             Err(e) => {
                 emit_metadata_changed_if_needed(app, &current.id, &database, current.db_type, &req.sql);
                 respond(stream, "500 Internal Server Error", &format!("QUERY_ERROR: {e}")).await;
@@ -2516,7 +2642,13 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
             }
         }
     }
-    let event = McpExecuteQueryEvent { connection_id: config.id.clone(), database, sql: req.sql, results };
+    let event = McpExecuteQueryEvent {
+        connection_id: config.id.clone(),
+        database,
+        sql: req.sql,
+        statements: executed_statements,
+        results,
+    };
     let _ = app.emit("mcp-execute-query", &event);
     respond(stream, "200 OK", "ok").await;
 }

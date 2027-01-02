@@ -301,3 +301,112 @@ it("自定义规则下内嵌SQL沿用独立查询布局，字符串和注释中�
   expect(tokenStream(result, "oracle")).toEqual(tokenStream(source, "oracle"));
   expect(await formatSqlText(result, "oracle", settings)).toBe(result);
 });
+
+describe("SQL Server routine and script formatting #18828", () => {
+  const demoCleanupProcedure = `CREATE OR ALTER PROCEDURE dbo.DemoCleanup
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @DryRun BIT = 1;  -- 1 = report only, 0 = delete
+    DECLARE @Keep INT = 5;    -- rows to keep
+
+    IF NOT EXISTS (SELECT 1 FROM dbo.Jobs WHERE type = 'D' AND id > 1)
+        THROW 50001, N'Nothing to do.', 1;
+
+    DECLARE @Start datetime = GETDATE(),
+            @Name sysname;
+
+    UPDATE dbo.Jobs
+    SET status = 1
+    WHERE id = @Keep;
+END`;
+
+  const expectedDemoCleanup = [
+    "CREATE OR ALTER PROCEDURE dbo.DemoCleanup",
+    "AS",
+    "BEGIN",
+    "  SET NOCOUNT ON;",
+    "  DECLARE @DryRun BIT = 1; -- 1 = report only, 0 = delete",
+    "  DECLARE @Keep INT = 5; -- rows to keep",
+    "  IF NOT EXISTS (",
+    "    SELECT",
+    "      1",
+    "    FROM dbo.Jobs",
+    "    WHERE",
+    "      type = 'D'",
+    "      AND id > 1",
+    "  )",
+    "    THROW 50001, N'Nothing to do.', 1;",
+    "  DECLARE @Start datetime = GETDATE(),",
+    "    @Name sysname;",
+    "  UPDATE dbo.Jobs",
+    "  SET",
+    "    status = 1",
+    "  WHERE",
+    "    id = @Keep;",
+    "END",
+  ].join("\n");
+
+  it("preserves intra-statement indentation, SET/THROW/DECLARE layout, trailing comments and identifier case", async () => {
+    const formatted = await formatSqlText(demoCleanupProcedure, "sqlserver");
+
+    expect(formatted).toBe(expectedDemoCleanup);
+    expect(tokenStream(formatted, "sqlserver")).toEqual(tokenStream(demoCleanupProcedure, "sqlserver"));
+    expect(await formatSqlText(formatted, "sqlserver")).toBe(formatted);
+  });
+
+  it("indents ALTER PROCEDURE bodies the same way as CREATE OR ALTER PROCEDURE", async () => {
+    const alterSql = demoCleanupProcedure.replace("CREATE OR ALTER PROCEDURE", "ALTER PROCEDURE");
+    const formatted = await formatSqlText(alterSql, "sqlserver");
+
+    expect(formatted).toBe(expectedDemoCleanup.replace("CREATE OR ALTER PROCEDURE", "ALTER PROCEDURE"));
+    expect(tokenStream(formatted, "sqlserver")).toEqual(tokenStream(alterSql, "sqlserver"));
+    expect(await formatSqlText(formatted, "sqlserver")).toBe(formatted);
+  });
+
+  it("respects tabWidth and useTabs for nested T-SQL statements", async () => {
+    const spaced = await formatSqlText(demoCleanupProcedure, "sqlserver", { tabWidth: 4 });
+    expect(spaced).toContain("\n    SET NOCOUNT ON;");
+    expect(spaced).toContain("\n        THROW 50001, N'Nothing to do.', 1;");
+    expect(spaced).toContain("\n    DECLARE @Start datetime = GETDATE(),\n        @Name sysname;");
+    expect(spaced).toContain("\n    SET\n        status = 1");
+    expect(await formatSqlText(spaced, "sqlserver", { tabWidth: 4 })).toBe(spaced);
+
+    const tabbed = await formatSqlText(demoCleanupProcedure, "sqlserver", { useTabs: true, tabWidth: 4 });
+    expect(tabbed).toContain("\n\tSET NOCOUNT ON;");
+    expect(tabbed).toContain("\n\t\tTHROW 50001, N'Nothing to do.', 1;");
+    expect(tabbed).toContain("\n\tDECLARE @Start datetime = GETDATE(),\n\t\t@Name sysname;");
+    expect(await formatSqlText(tabbed, "sqlserver", { useTabs: true, tabWidth: 4 })).toBe(tabbed);
+  });
+
+  it("formats standalone T-SQL scripts cleanly without splitting SET / THROW / DECLARE or uppercasing type", async () => {
+    const script = [
+      "SET NOCOUNT ON;",
+      "SET @DryRun = 1;",
+      "DECLARE @Keep INT = 5;  -- rows to keep",
+      "SELECT id FROM dbo.Jobs WHERE type = 'D' AND id > 1;",
+      "THROW 50001, N'Nothing to do.', 1;",
+      "DECLARE @Start datetime = GETDATE(), @Name sysname;",
+      "UPDATE dbo.Jobs SET status = 1 WHERE id = @Keep;",
+    ].join("\n");
+
+    const formatted = await formatSqlText(script, "sqlserver");
+
+    expect(formatted).toContain("SET NOCOUNT ON;");
+    expect(formatted).toContain("SET @DryRun = 1;");
+    expect(formatted).toContain("DECLARE @Keep INT = 5; -- rows to keep");
+    expect(formatted).toContain("type = 'D'");
+    expect(formatted).not.toContain("TYPE = 'D'");
+    expect(formatted).toContain("THROW 50001, N'Nothing to do.', 1;");
+    expect(formatted).toContain("DECLARE @Start datetime = GETDATE(), @Name sysname;");
+    expect(formatted).toContain("UPDATE dbo.Jobs SET status = 1 WHERE id = @Keep;");
+    expect(await formatSqlText(formatted, "sqlserver")).toBe(formatted);
+  });
+
+  it("still uppercases TYPE in DDL statements such as CREATE TYPE", async () => {
+    const ddl = "create type dbo.IdList as table (id int);";
+    const formatted = await formatSqlText(ddl, "sqlserver");
+
+    expect(formatted).toMatch(/CREATE\s+TYPE dbo\.IdList/);
+  });
+});

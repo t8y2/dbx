@@ -3,6 +3,7 @@ import { isSchemaAware, usesDatabaseObjectTreeMode } from "@/lib/database/databa
 import { DATABASE_SCHEMA_QUALIFIED_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { jdbcDriverProfileUsesSchemaQualification } from "@/lib/database/jdbcDialect";
 import * as api from "@/lib/backend/api.ts";
+import { parseDataGridOrderByInput } from "@/lib/dataGrid/dataGridOrderByParser.ts";
 import { parseSqlServerLinkedSchema, sqlServerLinkedTableName } from "@/lib/database/sqlServerLinkedServers.ts";
 import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote, requiresSapHanaIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
@@ -516,7 +517,32 @@ export function buildDamengPartitionSelectSql(options: { schema?: string; databa
   return `SELECT * FROM ${tableRef} ${clause} (${quote(options.partitionName)});`;
 }
 
+// A hand-picked row identifier can name a column PostgreSQL has no ordering for.
+const POSTGRES_UNORDERED_TYPE = /^(?:json|xml|point|line|lseg|box|path|polygon|circle)\b/i;
+
+/**
+ * A sort on a column with repeated values leaves tied rows in no fixed order, so
+ * LIMIT/OFFSET pages can repeat some rows and skip others. Appending the missing
+ * primary-key columns makes the order total.
+ */
+export function withPrimaryKeyTieBreaker(options: BuildTableSelectSqlOptions): BuildTableSelectSqlOptions {
+  const { databaseType, orderBy, primaryKeys, columns, columnTypes } = options;
+  if (!orderBy?.trim() || !primaryKeys?.length || !columns?.length) return options;
+  if (databaseType !== "postgres" && databaseType !== "mysql" && databaseType !== "duckdb") return options;
+  // Expressions, NULLS LAST and the like stay exactly as the user wrote them.
+  const rules = parseDataGridOrderByInput(orderBy, columns, databaseType);
+  const last = rules?.[rules.length - 1];
+  if (!rules || !last) return options;
+  const missing = primaryKeys.filter((key) => !rules.some((rule) => rule.columnName === key));
+  if (!missing.length) return options;
+  if (databaseType === "postgres" && missing.some((key) => POSTGRES_UNORDERED_TYPE.test(columnTypes?.[columns.indexOf(key)] ?? ""))) return options;
+  // Follow the last direction so an index ending in the primary key still serves the sort.
+  const direction = last.direction.toUpperCase();
+  const tieBreaker = missing.map((key) => `${quoteTableDataIdentifier(databaseType, key, options.identifierQuote)} ${direction}`).join(", ");
+  return { ...options, orderBy: `${orderBy}, ${tieBreaker}` };
+}
+
 export async function buildTableSelectSql(options: BuildTableSelectSqlOptions): Promise<string> {
   if (options.databaseType === "victoriametrics") return metricRangeQuery(options.tableName);
-  return api.buildTableSelectSql(options);
+  return api.buildTableSelectSql(withPrimaryKeyTieBreaker(options));
 }

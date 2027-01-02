@@ -327,6 +327,7 @@ import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/s
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { copySavedSqlFilesToSystemClipboard, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
+import { canPlanSqlServerBackup } from "@/lib/sidebar/sqlServerBackup";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { flattenTree } from "@/composables/useFlatTree";
 import {
@@ -567,6 +568,20 @@ const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./Si
 const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
+const SqlServerBackupDialog = defineAsyncComponent(() => import("./SqlServerBackupDialog.vue"));
+const backupNode = shallowRef<TreeNode>();
+
+function canOpenSqlServerBackup(node: TreeNode | undefined): node is TreeNode & { connectionId: string } {
+  return !!node?.connectionId && canPlanSqlServerBackup(node, connectionStore.getConfig(node.connectionId));
+}
+
+function openSqlServerDraft(sql: string) {
+  const node = backupNode.value;
+  backupNode.value = undefined;
+  if (!canOpenSqlServerBackup(node)) return;
+  queryStore.createTab(node.connectionId, "master", t("sqlServerBackup.title"), "query", undefined, sql, undefined, { forceNew: true });
+}
+
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
@@ -8945,6 +8960,17 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ sidebarActionId: "diff.title", label: t("diff.title"), action: openSchemaDiff, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: openDataCompare, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: objectContextMenuIcons.exportDatabase });
+    if (canOpenSqlServerBackup(node)) {
+      items.push({
+        sidebarActionId: "sqlServerBackup.title",
+        label: t("sqlServerBackup.title"),
+        action: () => {
+          if (!canOpenSqlServerBackup(node)) return;
+          backupNode.value = { ...node };
+        },
+        icon: Package,
+      });
+    }
     // Native dexp/dimp (.dmp) shortcut — Dameng only; the dialog guides the user
     // to the client bin-dir setting when the tools are not installed.
     if (currentDatabaseType() === "dameng") {
@@ -10539,6 +10565,7 @@ defineExpose({
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
+  <SqlServerBackupDialog v-if="backupNode?.connectionId && backupNode.database" :key="backupNode.id" :database="backupNode.database" :connection-name="connectionStore.getConfig(backupNode.connectionId)?.name || ''" @close="backupNode = undefined" @draft="openSqlServerDraft" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog
     :open="!!aliasDialog"

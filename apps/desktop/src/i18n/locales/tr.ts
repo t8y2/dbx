@@ -10751,6 +10751,15 @@ export default withEnglishFallback({
     standardSqlInsert: "Tablo verileri için Standart SQL INSERT kullan",
     standardSqlInsertDescription: "ANSI standardına uygun olarak tanımlayıcılar çift tırnak içine alınır ve taşınabilir skaler değişmez değerler kullanılır. DDL ve diğer nesneler kaynak veritabanının SQL lehçesini korur.",
   },
+  sqlServerBackup: {
+    title: "SQL Server yedekleme ve geri yükleme",
+    path: "SQL Server sunucusunda mutlak .bak yolu",
+    backup: "Tam COPY_ONLY yedeği (ekle)",
+    restore: "Yeni veritabanına geri yükle",
+    files: "FILELISTONLY içindeki her dosya için yeni yol girin",
+    invalid: "Yolu, yedek numarasını ve gerekli alanları kontrol edin. Yinelenen adlardan kaçının.",
+    hint: "Yalnızca SQL üretir. Geri yüklemeden önce yedek kümesini, dosyaları ve hedefleri kontrol edip VERIFYONLY çalıştırın.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "Sonraki çalıştırma, planda kayıtlı saat dilimini kullanır.",
     backgroundWorker: "DBX kapatıldıktan sonra yedeklemeye devam et",

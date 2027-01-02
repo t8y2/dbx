@@ -14256,6 +14256,15 @@ export default withEnglishFallback({
     tuplesOutChart: "元組讀取",
     blockIoChart: "區塊 I/O",
   },
+  sqlServerBackup: {
+    title: "SQL Server備份與還原",
+    path: "SQL Server主機上的.bak絕對路徑",
+    backup: "整庫備份（僅複製，附加備份集）",
+    restore: "還原到新資料庫",
+    files: "為FILELISTONLY的每個邏輯檔案指定新路徑",
+    invalid: "請檢查路徑、備份集編號及必填項目，檔案和資料庫名稱不可衝突。",
+    hint: "僅產生SQL，不自動執行。還原前請核對備份集編號、所有檔案及目標路徑，並執行VERIFYONLY。",
+  },
   databaseBackup: {
     savedTimeZoneHint: "下次執行時間依計畫中儲存的時區計算。",
     backgroundWorker: "關閉 DBX 後繼續備份",

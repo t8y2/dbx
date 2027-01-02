@@ -13032,6 +13032,15 @@ export default withEnglishFallback({
     rowLimitSortLatestFirst: "Plus récent d'abord",
     rowsPerTableLimit: "Lignes par table",
   },
+  sqlServerBackup: {
+    title: "Sauvegarde et restauration SQL Server",
+    path: "Chemin absolu du .bak sur le serveur SQL Server",
+    backup: "Sauvegarde complète COPY_ONLY (ajout)",
+    restore: "Restaurer dans une nouvelle base",
+    files: "Indiquez un nouveau chemin pour chaque fichier de FILELISTONLY",
+    invalid: "Vérifiez le chemin, le numéro de sauvegarde et les champs requis. Évitez les doublons.",
+    hint: "Génère uniquement le SQL. Avant la restauration, contrôlez le jeu de sauvegarde, les fichiers et leurs destinations, puis lancez VERIFYONLY.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "La prochaine exécution utilise le fuseau horaire enregistré de la planification.",
     backgroundWorker: "Sauvegardes en arrière-plan après la fermeture de DBX",

@@ -12454,6 +12454,15 @@ export default withEnglishFallback({
     standardSqlInsert: "테이블 데이터에 표준 SQL INSERT 을 사용",
     standardSqlInsertDescription: "ANSI 표준에 따라 식별자를 큰따옴표로 감싸고 이식 가능한 스칼라 리터럴을 사용합니다. DDL과 기타 객체는 원본 데이터베이스의 SQL 방언을 유지합니다.",
   },
+  sqlServerBackup: {
+    title: "SQL Server 백업 및 복원",
+    path: "SQL Server 호스트의 .bak 절대 경로",
+    backup: "전체 복사 전용 백업(추가)",
+    restore: "새 데이터베이스에 복원",
+    files: "FILELISTONLY의 각 논리 파일에 새 경로 지정",
+    invalid: "경로, 백업 세트 번호, 필수 항목 및 중복 여부를 확인하세요.",
+    hint: "SQL만 생성합니다. 복원 전 백업 세트, 전체 파일 및 대상 경로를 확인하고 VERIFYONLY를 실행하세요.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "다음 실행 시간은 일정에 저장된 시간대로 계산됩니다.",
     backgroundWorker: "DBX 종료 후에도 백업 실행",

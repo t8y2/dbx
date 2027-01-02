@@ -95,6 +95,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "contextMenu.backupSqliteDatabase",
     "contextMenu.restoreSqliteDatabase",
     "databaseBackup.title",
+    "sqlServerBackup.title",
     "databaseSearch.open",
   ],
   sql: ["contextMenu.generateSql", "contextMenu.copyGeneratedSql", "contextMenu.sqlHistory", "contextMenu.addToAi", "modelGeneration.title", "sqlFile.title"],

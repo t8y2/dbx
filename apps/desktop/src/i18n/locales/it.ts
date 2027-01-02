@@ -14274,6 +14274,15 @@ export default withEnglishFallback({
     tuplesOutChart: "Lettura delle tuple",
     blockIoChart: "I/O a blocchi",
   },
+  sqlServerBackup: {
+    title: "Backup e ripristino di SQL Server",
+    path: "Percorso assoluto del .bak sul server SQL Server",
+    backup: "Backup completo COPY_ONLY (in coda)",
+    restore: "Ripristina in un nuovo database",
+    files: "Indica un nuovo percorso per ogni file di FILELISTONLY",
+    invalid: "Verifica percorso, numero di backup e campi obbligatori. Evita duplicati.",
+    hint: "Genera solo SQL. Prima del ripristino controlla backup, file e destinazioni, poi esegui VERIFYONLY.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "La prossima esecuzione usa il fuso orario salvato nella pianificazione.",
     backgroundWorker: "Continua i backup dopo la chiusura di DBX",

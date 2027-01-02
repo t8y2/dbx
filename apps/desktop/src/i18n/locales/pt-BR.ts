@@ -14718,6 +14718,15 @@ export default withEnglishFallback({
     tuplesOutChart: "Leitura de tuplas",
     blockIoChart: "E/S de blocos",
   },
+  sqlServerBackup: {
+    title: "Backup e restauração do SQL Server",
+    path: "Caminho absoluto do .bak no host do SQL Server",
+    backup: "Backup completo COPY_ONLY (acrescentar)",
+    restore: "Restaurar em um novo banco",
+    files: "Informe um novo caminho para cada arquivo de FILELISTONLY",
+    invalid: "Confira o caminho, o número do backup e os campos obrigatórios. Evite duplicatas.",
+    hint: "Apenas gera SQL. Antes da restauração, confira o conjunto de backup, os arquivos e os destinos e execute VERIFYONLY.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "A próxima execução usa o fuso horário salvo no agendamento.",
     backgroundWorker: "Continuar backups após fechar o DBX",

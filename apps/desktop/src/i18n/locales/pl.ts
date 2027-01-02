@@ -11752,6 +11752,15 @@ export default withEnglishFallback({
     rowLimitSortLatestFirst: "Najnowsze najpierw",
     rowsPerTableLimit: "Liczba wierszy na tabelę",
   },
+  sqlServerBackup: {
+    title: "Kopia i przywracanie SQL Server",
+    path: "Pełna ścieżka .bak na hoście SQL Server",
+    backup: "Pełna kopia COPY_ONLY (dopisz)",
+    restore: "Przywróć w nowej bazie",
+    files: "Wskaż nową ścieżkę każdego pliku z FILELISTONLY",
+    invalid: "Sprawdź ścieżkę, numer kopii i wymagane pola. Unikaj duplikatów.",
+    hint: "Generuje tylko SQL. Przed przywróceniem sprawdź zestaw, pliki i miejsca docelowe, a następnie uruchom VERIFYONLY.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "Następne uruchomienie użyje zapisanej strefy czasowej harmonogramu.",
     backgroundWorker: "Kopie w tle po zamknięciu DBX",

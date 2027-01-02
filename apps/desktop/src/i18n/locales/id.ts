@@ -2713,6 +2713,8 @@ export default withEnglishFallback({
     querySuccess: "Kueri berhasil dieksekusi",
     noRows: "Tidak ada data",
     noRowsDescription: "Hasil ini tidak memiliki data.",
+    tdengineStablePreview: "Hanya pratinjau struktur. Terapkan filter untuk memuat baris.",
+    tdengineFillLastHour: "Isi rentang satu jam terakhir",
     tdengineStableNeedsCondition: "Super table tidak dipindai otomatis. Masukkan kondisi tag atau waktu pada bilah filter untuk menampilkan baris.",
     noSearchResults: "Tidak ada kecocokan",
     noSearchResultsDescription: "Coba kata kunci lain.",

@@ -3207,6 +3207,8 @@ export default withEnglishFallback({
     querySuccess: "Consulta ejecutada exitosamente",
     noRows: "Sin datos",
     noRowsDescription: "Este conjunto de resultados no tiene registros.",
+    tdengineStablePreview: "Solo se muestra la estructura. Aplica un filtro para cargar filas.",
+    tdengineFillLastHour: "Rellenar con la última hora",
     tdengineStableNeedsCondition: "Las supertablas no se escanean automáticamente. Introduce una condición de etiqueta o de tiempo en la barra de filtros para consultar filas.",
     noSearchResults: "Sin coincidencias",
     noSearchResultsDescription: "Intenta con otra palabra clave.",

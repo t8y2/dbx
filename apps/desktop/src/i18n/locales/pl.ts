@@ -2781,6 +2781,8 @@ export default withEnglishFallback({
     querySuccess: "Zapytanie wykonano pomyślnie",
     noRows: "Brak danych",
     noRowsDescription: "Ten zestaw wyników nie zawiera rekordów.",
+    tdengineStablePreview: "Podgląd struktury. Zastosuj filtr, aby wczytać wiersze.",
+    tdengineFillLastHour: "Wstaw zakres ostatniej godziny",
     tdengineStableNeedsCondition: "Supertabele nie są skanowane automatycznie. Wpisz warunek tagu lub czasu na pasku filtrów, aby zapytać o wiersze.",
     noSearchResults: "Brak wyników",
     noSearchResultsDescription: "Spróbuj innego słowa kluczowego.",

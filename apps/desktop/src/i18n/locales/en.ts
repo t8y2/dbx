@@ -3505,6 +3505,8 @@ export default {
     querySuccess: "Query executed successfully",
     noRows: "No data",
     noRowsDescription: "This result set has no records.",
+    tdengineStablePreview: "Structure preview only. Apply a filter to load rows.",
+    tdengineFillLastHour: "Fill in the last hour",
     tdengineStableNeedsCondition: "Super tables are not scanned automatically. Enter a tag or time condition in the filter bar to query rows.",
     noSearchResults: "No matches",
     noSearchResultsDescription: "Try a different keyword.",

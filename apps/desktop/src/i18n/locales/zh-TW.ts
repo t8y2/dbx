@@ -3088,6 +3088,8 @@ export default withEnglishFallback({
     querySuccess: "查詢執行成功",
     noRows: "暫無資料",
     noRowsDescription: "目前結果集沒有任何記錄。",
+    tdengineStablePreview: "僅預覽資料表結構，等待套用篩選條件",
+    tdengineFillLastHour: "填入最近一小時的條件",
     tdengineStableNeedsCondition: "超級資料表不會自動全表掃描。請在篩選列輸入 TAG 或時間條件後再查詢。",
     noSearchResults: "沒有相符結果",
     noSearchResultsDescription: "換個關鍵字試試。",

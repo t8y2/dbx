@@ -4238,6 +4238,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "Effacer les paramètres par défaut enregistrés",
     tableQueryDefaultsSave: "Enregistrer les filtres et le tri actuels",
     tableQueryDefaultsSaveFailed: "Impossible d'enregistrer les paramètres par défaut de la table.",
+    tdengineStablePreview: "Aperçu de la structure. Appliquez un filtre pour charger les lignes.",
+    tdengineFillLastHour: "Remplir avec la dernière heure",
     tdengineStableNeedsCondition: "Les super tables ne sont pas parcourues automatiquement. Saisissez une condition de tag ou de temps dans la barre de filtres pour interroger les lignes.",
     totalPages: "{count} pages",
     viewQuerySql: "Voir le SQL",

@@ -3106,6 +3106,8 @@ export default withEnglishFallback({
     querySuccess: "Query eseguita con successo",
     noRows: "Nessun dato",
     noRowsDescription: "Questo set di risultati non contiene record.",
+    tdengineStablePreview: "Anteprima della struttura. Applica un filtro per caricare le righe.",
+    tdengineFillLastHour: "Inserisci l’ultima ora",
     tdengineStableNeedsCondition: "Le super tabelle non vengono scansionate automaticamente. Inserisci una condizione su tag o tempo nella barra dei filtri per interrogare le righe.",
     noSearchResults: "Nessuna corrispondenza",
     noSearchResultsDescription: "Prova con un'altra parola chiave.",

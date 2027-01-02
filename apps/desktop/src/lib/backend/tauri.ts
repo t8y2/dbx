@@ -7486,6 +7486,7 @@ export interface QueryResultExportRequest {
   exportTableName?: string;
   /** Explicit INSERT target schema; separate from `schema`, which scopes query execution. */
   exportSchema?: string;
+  quoteIdentifiers?: boolean;
   exportColumnTypes?: Array<string | null | undefined>;
   selectedColumns?: SqlExportColumnSelection[];
   /**

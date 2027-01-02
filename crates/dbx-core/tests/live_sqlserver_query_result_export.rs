@@ -132,6 +132,7 @@ async fn live_sqlserver_xlsx_export_can_outlive_query_timeout_while_rows_keep_ar
         file_path: file_path.to_string_lossy().to_string(),
         format: "xlsx".to_string(),
         insert_mode: Default::default(),
+        quote_identifiers: None,
         include_sql_sheet: false,
         page_size: 5000,
         row_limit: Some(200_000),

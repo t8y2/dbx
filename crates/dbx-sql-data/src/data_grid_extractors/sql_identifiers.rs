@@ -67,6 +67,61 @@ fn can_unquote(name: &str, database_type: Option<DatabaseType>, identifier_quote
     }
 }
 
+/// INSERT files must replay without relying on the extractor's generic MySQL fallback.
+/// Only omit delimiters for a known folding rule and a single, plain identifier.
+pub fn is_optional_insert_identifier(
+    name: &str,
+    database_type: Option<DatabaseType>,
+    identifier_quote: Option<&str>,
+) -> bool {
+    if !matches!(identifier_quote, None | Some("\"")) {
+        return false;
+    }
+    match database_type {
+        Some(DatabaseType::Postgres) => crate::sql_dialect::is_optional_postgres_identifier(name),
+        Some(DatabaseType::Oracle) => can_unquote(name, database_type, identifier_quote),
+        Some(DatabaseType::Dameng) => {
+            // Additional starred entries from the DM8 SQL manual, appendix 1. Keep the
+            // clipboard contract unchanged. https://eco.dameng.com/document/dm/zh-cn/pm/sql-appendix.html
+            const RESERVED: &str = concat!(
+                "CURRENT_DATE CURRENT_TIMESTAMP DBTIMEZONE DIMENSION DISTANCE EFCONSTRUCTION JSON_ARRAYAGG ",
+                "JSON_TABLE JSON_TRANSFORM LARGE LESS LOCALTIMESTAMP MODEL NOSORT OPTIMIZE PARAMETERS PIPE ",
+                "REGEXP_SPLIT_TO_TABLE SESSIONTIMEZONE SQL_CALC_FOUND_ROWS SYSDATE SYSTIMESTAMP THAN TO_VECTOR ",
+                "TREAT VERSIONS WINDOW WITHOUT XML XMLATTRIBUTES XMLCAST XMLELEMENT XMLNAMESPACES XMLQUERY XMLSERIALIZE",
+            );
+            name.len() <= 128
+                && can_unquote(name, database_type, identifier_quote)
+                && !RESERVED.split_ascii_whitespace().any(|word| word == name)
+        }
+        Some(DatabaseType::Sqlite) => {
+            // https://www.sqlite.org/lang_keywords.html (all builds, including optional features).
+            static KEYWORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+            let keywords = KEYWORDS.get_or_init(|| {
+                concat!(
+                    "ABORT ACTION ADD AFTER ALL ALTER ALWAYS ANALYZE AND AS ASC ATTACH AUTOINCREMENT BEFORE BEGIN ",
+                    "BETWEEN BY CASCADE CASE CAST CHECK COLLATE COLUMN COMMIT CONFLICT CONSTRAINT CREATE CROSS CURRENT ",
+                    "CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DATABASE DEFAULT DEFERRABLE DEFERRED DELETE DESC DETACH ",
+                    "DISTINCT DO DROP EACH ELSE END ESCAPE EXCEPT EXCLUDE EXCLUSIVE EXISTS EXPLAIN FAIL FILTER FIRST ",
+                    "FOLLOWING FOR FOREIGN FROM FULL GENERATED GLOB GROUP GROUPS HAVING IF IGNORE IMMEDIATE IN INDEX ",
+                    "INDEXED INITIALLY INNER INSERT INSTEAD INTERSECT INTO IS ISNULL JOIN KEY LAST LEFT LIKE LIMIT ",
+                    "MATCH MATERIALIZED NATURAL NO NOT NOTHING NOTNULL NULL NULLS OF OFFSET ON OR ORDER OTHERS OUTER ",
+                    "OVER PARTITION PLAN PRAGMA PRECEDING PRIMARY QUERY RAISE RANGE RECURSIVE REFERENCES REGEXP REINDEX ",
+                    "RELEASE RENAME REPLACE RESTRICT RETURNING RIGHT ROLLBACK ROW ROWS SAVEPOINT SELECT SET TABLE TEMP ",
+                    "TEMPORARY THEN TIES TO TRANSACTION TRIGGER UNBOUNDED UNION UNIQUE UPDATE USING VACUUM VALUES VIEW ",
+                    "VIRTUAL WHEN WHERE WINDOW WITH WITHOUT",
+                )
+                .split_ascii_whitespace()
+                .collect()
+            });
+            let mut bytes = name.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !keywords.contains(name.to_ascii_uppercase().as_str())
+        }
+        _ => false,
+    }
+}
+
 fn oracle_reserved(name: &str) -> bool {
     static KEYWORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
     KEYWORDS

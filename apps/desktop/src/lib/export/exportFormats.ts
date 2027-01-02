@@ -55,6 +55,7 @@ export function formatTsv(columns: string[], rows: ExportCellValue[][], nullLite
 
 export interface FormatSqlInsertOptions {
   databaseType?: DatabaseType;
+  quoteIdentifiers?: boolean;
   identifierQuote?: string;
   schema?: string;
   tableName?: string;

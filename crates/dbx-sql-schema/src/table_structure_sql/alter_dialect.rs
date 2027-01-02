@@ -88,7 +88,9 @@ impl AlterTableDialect for StarRocksAlter {
                 warnings.push("StarRocks index definitions cannot be changed from this editor.".into());
             }
         }
-        let foreign_sql = super::foreign_keys::build_foreign_key_sql(options, &mut warnings);
+        let mut foreign_sql = Vec::new();
+        let creations = super::foreign_keys::build_foreign_key_sql(options, &mut foreign_sql, &mut warnings);
+        foreign_sql.extend(creations);
         let trigger_sql = super::triggers::build_trigger_sql(options, &mut warnings);
         if !foreign_sql.is_empty() || !trigger_sql.is_empty() {
             warnings.push("StarRocks foreign keys and triggers cannot be changed from this editor.".into());

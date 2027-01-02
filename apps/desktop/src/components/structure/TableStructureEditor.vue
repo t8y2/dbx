@@ -197,6 +197,7 @@ import {
 } from "@/lib/table/tableStructureCapabilities";
 import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/lib/table/structureIndexSort";
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
+import { sqlServerMemoryOptimizedProbeSql } from "@/lib/table/structureSaveTransaction";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
@@ -8747,7 +8748,17 @@ async function applyChanges() {
   // inside a transaction block, so their presence keeps the batch on the
   // auto-commit path (the core also refuses that combination).
   const partitionDdlPending = partitionOperations.value.length > 0 || (isCreateMode.value && createPartitioningEnabled.value);
-  const useTransaction = !hasConcurrentIndexBuild && partitionDdlPending;
+  let useTransaction = !hasConcurrentIndexBuild && partitionDdlPending;
+  // A hand-written script may hold statements that no transaction accepts, so it stays on auto-commit.
+  if (!useTransaction && !ddlDirty.value && !isCreateMode.value && connection?.db_type === "sqlserver" && props.tableName) {
+    try {
+      const probe = await api.executeQuery(props.connectionId, props.database, sqlServerMemoryOptimizedProbeSql(props.schema, props.tableName));
+      useTransaction = Number(probe.rows[0]?.[0] ?? 0) !== 1;
+    } catch {
+      // A failed probe must not cost the many ordinary tables their rollback.
+      useTransaction = true;
+    }
+  }
   if (hasConcurrentIndexBuild && !isCreateMode.value && databaseType.value === "postgres" && props.tableName) {
     const concurrentIndexNames = concurrentIndexNamesInStatements(pendingStatements.value);
     if (concurrentIndexNames.length > 0) {

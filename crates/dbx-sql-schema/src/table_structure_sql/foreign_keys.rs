@@ -2,19 +2,26 @@ use super::dialect::{database_label, StructureDialect};
 use super::types::{EditableStructureForeignKey, ForeignKeyInfo, TableStructureSqlOptions};
 use super::util::{clean, qualified_new_table_with, qualified_table_with, quote_ident_with, quote_new_ident_with};
 
-pub(super) fn build_foreign_key_sql(options: &TableStructureSqlOptions, warnings: &mut Vec<String>) -> Vec<String> {
-    build_foreign_key_sql_with_mode(options, warnings, false)
+/// `removals` receives the drops that have to run before the column changes. A key that is replaced keeps its drop
+/// next to its successor, except on SQL Server, whose plan runs in one transaction.
+pub(super) fn build_foreign_key_sql(
+    options: &TableStructureSqlOptions,
+    removals: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    build_foreign_key_sql_with_mode(options, removals, warnings, false)
 }
 
 pub(super) fn build_foreign_key_sql_for_new_table(
     options: &TableStructureSqlOptions,
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
-    build_foreign_key_sql_with_mode(options, warnings, true)
+    build_foreign_key_sql_with_mode(options, &mut Vec::new(), warnings, true)
 }
 
 fn build_foreign_key_sql_with_mode(
     options: &TableStructureSqlOptions,
+    removals: &mut Vec<String>,
     warnings: &mut Vec<String>,
     for_new_table: bool,
 ) -> Vec<String> {
@@ -49,7 +56,7 @@ fn build_foreign_key_sql_with_mode(
     for foreign_key in &options.foreign_keys {
         if foreign_key.marked_for_drop {
             if let Some(original) = &foreign_key.original {
-                statements.push(drop_foreign_key_sql(dialect, &table, &original.name, identifier_quote));
+                removals.push(drop_foreign_key_sql(dialect, &table, &original.name, identifier_quote));
             }
             continue;
         }
@@ -58,7 +65,12 @@ fn build_foreign_key_sql_with_mode(
             if !has_foreign_key_change(foreign_key, original) {
                 continue;
             }
-            statements.push(drop_foreign_key_sql(dialect, &table, &original.name, identifier_quote));
+            let drop = drop_foreign_key_sql(dialect, &table, &original.name, identifier_quote);
+            if dialect == StructureDialect::SqlServer {
+                removals.push(drop);
+            } else {
+                statements.push(drop);
+            }
         }
 
         if let Some(sql) = create_foreign_key_sql(

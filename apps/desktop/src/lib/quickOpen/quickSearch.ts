@@ -1,8 +1,8 @@
 import { containsHan, pinyinFirstLetters } from "@/lib/common/pinyin";
 
-export type QuickSearchResultType = "connection" | "plugin_workbench" | "database" | "schema" | "table" | "view" | "materialized_view" | "column" | "procedure" | "function" | "sequence" | "package" | "package-body" | "sql_file" | "sql_library_file" | "content_match" | "plugin_command";
+export type QuickSearchResultType = "connection" | "plugin_workbench" | "database" | "schema" | "table" | "view" | "materialized_view" | "column" | "procedure" | "function" | "sequence" | "package" | "package-body" | "sql_file" | "sql_library_file" | "content_match" | "setting" | "plugin_command";
 
-export type QuickSearchCategory = "all" | "connections" | "databases" | "objects" | "fields" | "files" | "content" | "commands";
+export type QuickSearchCategory = "all" | "connections" | "databases" | "objects" | "fields" | "files" | "content" | "settings" | "commands";
 
 export function quickSearchCategory(result: QuickSearchResult): Exclude<QuickSearchCategory, "all"> {
   if (result.type === "connection") return "connections";
@@ -10,11 +10,12 @@ export function quickSearchCategory(result: QuickSearchResult): Exclude<QuickSea
   if (result.type === "column") return "fields";
   if (result.type === "sql_file" || result.type === "sql_library_file") return "files";
   if (result.type === "content_match") return "content";
+  if (result.type === "setting") return "settings";
   if (result.type === "plugin_command" || result.type === "plugin_workbench") return "commands";
   return "objects";
 }
 
-export type QuickSearchSource = "cache" | "remote" | "file" | "content" | "plugin";
+export type QuickSearchSource = "cache" | "remote" | "file" | "content" | "setting" | "plugin";
 
 /** Shared result contract for every item shown by the global quick search. */
 export interface QuickSearchResult {
@@ -66,10 +67,11 @@ export interface QuickSearchQuery {
     database?: string;
     schema?: string;
     comment?: string;
+    commentOnly?: boolean;
     file?: string;
     connection?: string;
     source?: QuickSearchSource;
-    category?: "objects" | "files" | "commands";
+    category?: "objects" | "files" | "settings" | "commands";
   };
 }
 
@@ -84,6 +86,8 @@ const KIND_ALIASES: Record<string, string> = {
   relation: "table",
   relations: "table",
   sql: "sql_file",
+  setting: "setting",
+  settings: "setting",
   command: "plugin_command",
   commands: "plugin_command",
   object: "object",
@@ -129,6 +133,43 @@ export function parseQuickSearchQuery(raw: string): QuickSearchQuery {
   }
   const terms = text.trim().split(/\s+/).filter(Boolean);
   return { raw, text: terms.join(" "), terms, filters };
+}
+
+export type QuickSearchInteractiveKind = "" | "table" | "view_all" | "column" | "routine" | "namespace" | "file" | "setting" | "command";
+
+export interface QuickSearchStructuredFilters {
+  kind?: QuickSearchInteractiveKind;
+  remoteOnly?: boolean;
+  commentOnly?: boolean;
+}
+
+export function hasQuickSearchStructuredFilters(filters?: QuickSearchStructuredFilters): boolean {
+  return Boolean(filters?.kind || filters?.remoteOnly || filters?.commentOnly);
+}
+
+/** Merge interactive UI filters with parsed text query without mutating the user's input string. */
+export function applyQuickSearchStructuredFilters(query: QuickSearchQuery, structured?: QuickSearchStructuredFilters): QuickSearchQuery {
+  if (!hasQuickSearchStructuredFilters(structured)) return query;
+  const filters: QuickSearchQuery["filters"] = { ...query.filters };
+  if (structured?.kind && !filters.kind) filters.kind = structured.kind;
+  if (structured?.remoteOnly && !filters.source) filters.source = "remote";
+  let text = query.text;
+  let terms = query.terms;
+  if (structured?.commentOnly && !filters.comment) {
+    if (text.trim()) {
+      filters.comment = text.trim();
+      text = "";
+      terms = [];
+    } else {
+      filters.commentOnly = true;
+    }
+  }
+  return {
+    raw: query.raw,
+    text,
+    terms,
+    filters,
+  };
 }
 
 function includesValue(value: string | undefined, expected: string | undefined): boolean {
@@ -181,16 +222,30 @@ export function matchesQuickSearchQuery(result: QuickSearchResult & { filePath?:
 function matchesQuickSearchQueryFields(result: QuickSearchResult, query: QuickSearchQuery, fields: QuickSearchNormalizedFields): boolean {
   const filters = query.filters;
   if (filters.kind) {
-    const kindMatches = filters.kind === "file" ? ["sql_file", "sql_library_file", "content_match"].includes(result.type) : filters.kind === "object" ? !["sql_file", "sql_library_file", "content_match", "plugin_command", "plugin_workbench"].includes(result.type) : result.type === filters.kind;
+    const kindMatches =
+      filters.kind === "file"
+        ? ["sql_file", "sql_library_file", "content_match"].includes(result.type)
+        : filters.kind === "object"
+          ? !["sql_file", "sql_library_file", "content_match", "setting", "plugin_command", "plugin_workbench"].includes(result.type)
+          : filters.kind === "view_all"
+            ? result.type === "view" || result.type === "materialized_view"
+            : filters.kind === "routine"
+              ? ["procedure", "function", "sequence", "package", "package-body"].includes(result.type)
+              : filters.kind === "namespace"
+                ? result.type === "database" || result.type === "schema"
+                : filters.kind === "command"
+                  ? result.type === "plugin_command" || result.type === "plugin_workbench"
+                  : result.type === filters.kind;
     if (!kindMatches) return false;
   }
   if (!matchesQuickSearchContext(result, query)) return false;
   if (filters.schema && !(result.schemaNamespace ?? result.schema ?? "").toLowerCase().includes(filters.schema.toLowerCase())) return false;
   if (filters.comment && !fields.comment.includes(filters.comment.toLowerCase())) return false;
+  if (filters.commentOnly && !fields.comment) return false;
   if (filters.file && !fields.path.includes(filters.file.toLowerCase())) return false;
   if (filters.source && inferQuickSearchSource(result) !== filters.source) return false;
   if (filters.category) {
-    const category = result.type === "sql_file" || result.type === "sql_library_file" || result.type === "content_match" ? "files" : result.type === "plugin_command" || result.type === "plugin_workbench" ? "commands" : "objects";
+    const category = result.type === "sql_file" || result.type === "sql_library_file" || result.type === "content_match" ? "files" : result.type === "setting" ? "settings" : result.type === "plugin_command" || result.type === "plugin_workbench" ? "commands" : "objects";
     if (category !== filters.category) return false;
   }
   return true;
@@ -231,6 +286,7 @@ export function createQuickSearchEntry<T extends QuickSearchResult & { filePath?
 
 export function inferQuickSearchSource(result: QuickSearchResult): QuickSearchSource {
   if (result.source) return result.source;
+  if (result.type === "setting") return "setting";
   if (result.type === "plugin_command" || result.type === "plugin_workbench") return "plugin";
   if (result.type === "sql_file" || result.type === "sql_library_file" || result.type === "content_match") return result.type === "content_match" ? "content" : "file";
   if (result.id.startsWith("structure-")) return "remote";

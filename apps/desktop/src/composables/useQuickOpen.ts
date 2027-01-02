@@ -33,13 +33,17 @@ import { composeGlobalSearchRoots, getGlobalSearchExtensions, getGlobalSearchInd
 import { isQuickOpenScopeActive, pruneQuickOpenScope, quickOpenScopeIds, quickOpenScopeIncludes, setQuickOpenScopeIds } from "@/lib/quickOpen/quickOpenScope";
 import { containsHan, pinyinFirstLetters } from "@/lib/common/pinyin";
 import {
+  applyQuickSearchStructuredFilters,
   createQuickSearchEntry,
+  hasQuickSearchStructuredFilters,
   quickSearchCategory,
   type QuickSearchCategory,
   type QuickSearchIndexEntry,
   type QuickSearchQuery,
+  type QuickSearchStructuredFilters,
   matchQuickSearchFieldNormalized,
   matchesQuickSearchContext,
+  matchesQuickSearchQuery,
   matchesIndexedQuickSearchQuery,
   parseQuickSearchQuery,
   quickSearchCandidateEntries,
@@ -51,6 +55,7 @@ import {
 } from "@/lib/quickOpen/quickSearch";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { isQuickOpenMetadataIndexSupported, quickOpenIndexStatus, type QuickOpenIndexProgress, type QuickOpenIndexStatus } from "@/lib/quickOpen/quickOpenIndex";
+import type { SettingsCategory, SettingsSearchEntry } from "@/lib/settings/settingsSearch";
 import i18n, { currentLocale } from "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 
@@ -125,6 +130,10 @@ export interface QuickOpenItem extends QuickSearchResult {
   pluginName?: string; // For plugin commands: source plugin display name (provenance hint)
   contributionId?: string; // For plugin workbenches: workbench contribution id
   pluginIcon?: string; // For plugin workbenches: contribution icon path, falling back to the manifest icon
+  settingId?: string; // For settings search entries: canonical settingsSearch definition id
+  settingCategory?: SettingsCategory; // For settings search entries: owning settings tab
+  settingCategoryLabel?: string; // For settings search entries: localized settings tab label
+  settingEntry?: SettingsSearchEntry; // For settings search entries: full navigation payload
 }
 
 function globalSearchItemType(item: Pick<QuickOpenItem, "type">): GlobalSearchItemType {
@@ -137,6 +146,7 @@ function globalSearchItemType(item: Pick<QuickOpenItem, "type">): GlobalSearchIt
   if (item.type === "column") return "column";
   if (item.type === "sql_file" || item.type === "sql_library_file") return "file";
   if (item.type === "content_match") return "content";
+  if (item.type === "setting") return "setting";
   return "command";
 }
 
@@ -151,6 +161,8 @@ export interface UseQuickOpenOptions {
   enabled?: Readonly<Ref<boolean>>;
   /** Object-name matching policy. Standalone callers retain enhanced matching for compatibility. */
   matchMode?: Readonly<Ref<GlobalSearchMatchMode>>;
+  /** Interactive UI filters (type/source/comment) applied without injecting raw syntax tokens into the input box. */
+  structuredFilters?: Readonly<Ref<QuickSearchStructuredFilters>>;
 }
 
 export type QuickOpenMatchKind = "exact" | "initials" | "prefix" | "word-prefix" | "substring" | "fuzzy";
@@ -1289,6 +1301,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   });
 
   function quickOpenItemKey(item: QuickOpenItem): string {
+    if (item.type === "setting") return `setting\u001f${item.settingId ?? item.id}`;
     if (item.type === "plugin_command" || item.type === "plugin_workbench") return `plugin\u001f${item.id}`;
     if (item.type === "sql_file" && item.filePath) return `file\u001f${item.filePath}`;
     if (item.type === "sql_library_file") return `library-file\u001f${item.sqlFileId ?? item.id}`;
@@ -2625,7 +2638,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       remoteSearchTimer = setTimeout(() => void searchProcedureSource(term, generation), REMOTE_SEARCH_DEBOUNCE_MS);
       return;
     }
-    const parsedQuery = parseQuickSearchQuery(rawQuery);
+    const parsedQuery = applyQuickSearchStructuredFilters(parseQuickSearchQuery(rawQuery), options.structuredFilters?.value);
     const normalizedQuery = parsedQuery.text.trim() || parsedQuery.filters.comment || "";
     const structureQuery = parsedQuery.filters.comment || normalizedQuery;
     if (Math.max(normalizedQuery.length, structureQuery.length) < REMOTE_SEARCH_MIN_QUERY_LENGTH) return;
@@ -2669,10 +2682,14 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     { flush: "sync" },
   );
 
-  watch(globalSearchSettingsVersion, () => {
-    enabledSearchItemTypes.value = getGlobalSearchItemTypes();
-    scheduleResultDisplay();
-  });
+  watch(
+    globalSearchSettingsVersion,
+    () => {
+      enabledSearchItemTypes.value = getGlobalSearchItemTypes();
+      scheduleResultDisplay();
+    },
+    { flush: "sync" },
+  );
 
   // Publish the scoped snapshot before the new remote results arrive.
   watch([quickOpenScopeIds, () => databaseScope.value?.id], () => {
@@ -2685,6 +2702,18 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     watch(options.category, () => {
       resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
     });
+  }
+
+  if (options.structuredFilters) {
+    watch(
+      options.structuredFilters,
+      () => {
+        resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
+        scheduleRemoteSearch(searchQuery.value);
+        refreshDisplayedResults();
+      },
+      { deep: true, flush: "sync" },
+    );
   }
 
   function loadMoreResults(): void {
@@ -2708,12 +2737,14 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     sql_library_file: 13,
     sql_file: 14,
     content_match: 15,
-    plugin_command: 16,
+    setting: 16,
+    plugin_command: 17,
   };
 
   const resultCategoryOrder = (item: QuickOpenItem): number => {
     if (item.type === "sql_file" || item.type === "sql_library_file" || item.type === "content_match") return 1;
-    if (item.type === "plugin_command" || item.type === "plugin_workbench") return 2;
+    if (item.type === "setting") return 2;
+    if (item.type === "plugin_command" || item.type === "plugin_workbench") return 3;
     return 0;
   };
 
@@ -2783,14 +2814,17 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   const matchingItems = computed((): MatchedItem[] => {
     const enabledItemTypes = enabledSearchItemTypes.value;
     if (procedureSourceMode.value) return remoteItems.value.map(toEmptyMatchedItem);
+    const activeStructuredFilters = options.structuredFilters?.value;
     if (!searchQuery.value.trim()) {
-      // Keep empty-query snapshots lightweight: avoid cloning tens of thousands of
-      // indexed objects up front; paginated slices attach MatchedItem fields on demand.
+      // Keep empty-query snapshots lightweight and preserve canonical order (without Top-200 heap truncation).
+      const emptyFilterQuery = hasQuickSearchStructuredFilters(activeStructuredFilters) ? applyQuickSearchStructuredFilters(parseQuickSearchQuery(""), activeStructuredFilters) : null;
       const result: QuickOpenItem[] = [];
       const appendEnabled = (source: readonly QuickOpenItem[]) => {
         for (let index = 0; index < source.length; index++) {
           const item = source[index]!;
-          if (enabledItemTypes[globalSearchItemType(item)] && matchesDatabaseScope(item)) result.push(item);
+          if (!enabledItemTypes[globalSearchItemType(item)] || !matchesDatabaseScope(item)) continue;
+          if (emptyFilterQuery && !matchesQuickSearchQuery(item, emptyFilterQuery)) continue;
+          result.push(item);
         }
       };
       appendEnabled(searchableMetadataItems.value);
@@ -2800,7 +2834,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       return result as MatchedItem[];
     }
 
-    const parsedQuery = parseQuickSearchQuery(searchQuery.value);
+    const parsedQuery = applyQuickSearchStructuredFilters(parseQuickSearchQuery(searchQuery.value), activeStructuredFilters);
     const queryText = parsedQuery.text;
     const normalizedQuery = queryText.trim().toLowerCase();
     const localCandidates = quickSearchCandidateEntries(localQuickSearchIndex.value, parsedQuery);
@@ -2834,6 +2868,11 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         if (searchText) {
           const m = matchQuickSearchFieldNormalized(normalizedQuery, searchText);
           if (m && (!metadataMatch || m.score < metadataMatch.score)) metadataMatch = m;
+          else if (!metadataMatch && item.type === "setting" && parsedQuery.terms.length > 1) {
+            if (parsedQuery.terms.every((term) => searchText.includes(term.toLowerCase()))) {
+              metadataMatch = { score: 450 };
+            }
+          }
         }
       }
       const result = labelMatch ?? metadataMatch;
@@ -2922,6 +2961,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       fields: 0,
       files: 0,
       content: 0,
+      settings: 0,
       commands: 0,
     };
     const items = displayedMatchingItems.value;
@@ -2982,7 +3022,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       .filter((entry) => {
         const currentItem = candidateById.get(entry.id);
         if (currentItem) return !currentItem.connectionId || quickOpenScopeIncludes(currentItem.connectionId);
-        if (entry.item.type === "plugin_command" || entry.item.type === "plugin_workbench" || entry.item.type === "sql_library_file") return false;
+        if (entry.item.type === "plugin_command" || entry.item.type === "plugin_workbench" || entry.item.type === "sql_library_file" || entry.item.type === "setting") return false;
         if (entry.item.connectionId && !quickOpenScopeIncludes(entry.item.connectionId)) return false;
         return !entry.item.connectionId || connectionStore.connections.some((connection) => connection.id === entry.item.connectionId);
       })
@@ -3016,6 +3056,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     }
     return result;
   });
+
+  const recentHomeIds = computed<ReadonlySet<string>>(() => new Set(recentQuickOpenEntries.value.map((entry) => entry.id)));
 
   const selectedItem = computed((): MatchedItem | null => {
     if (selectedIndex.value < 0 || selectedIndex.value >= filteredItems.value.length) {
@@ -3116,6 +3158,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     matchingItems,
     filteredItems,
     homeItems,
+    recentHomeIds,
     selectedIndex,
     selectedItem,
     displayedSelectedItem,

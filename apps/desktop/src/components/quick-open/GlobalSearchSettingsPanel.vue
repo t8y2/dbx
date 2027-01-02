@@ -71,6 +71,7 @@ const searchItemTypeDefinitions: Array<{ id: GlobalSearchItemType; label: string
   { id: "column", label: "quickOpen.itemTypeColumns", description: "quickOpen.itemTypeColumnsHint" },
   { id: "file", label: "quickOpen.itemTypeFiles", description: "quickOpen.itemTypeFilesHint" },
   { id: "content", label: "quickOpen.itemTypeContent", description: "quickOpen.itemTypeContentHint" },
+  { id: "setting", label: "quickOpen.itemTypeSettings", description: "quickOpen.itemTypeSettingsHint" },
   { id: "command", label: "quickOpen.itemTypeCommands", description: "quickOpen.itemTypeCommandsHint" },
 ];
 

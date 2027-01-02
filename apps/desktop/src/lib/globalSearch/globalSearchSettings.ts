@@ -19,8 +19,8 @@ export const MIN_GLOBAL_SEARCH_INDEX_MAX_ITEMS = 1_000;
 export const MAX_GLOBAL_SEARCH_INDEX_MAX_ITEMS = 200_000;
 export const DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS = 50_000;
 export const DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS = true;
-export const GLOBAL_SEARCH_ITEM_TYPES = ["connection", "database", "schema", "table", "view", "routine", "column", "file", "content", "command"] as const;
-export type GlobalSearchItemType = "connection" | "database" | "schema" | "table" | "view" | "routine" | "column" | "file" | "content" | "command";
+export const GLOBAL_SEARCH_ITEM_TYPES = ["connection", "database", "schema", "table", "view", "routine", "column", "file", "content", "setting", "command"] as const;
+export type GlobalSearchItemType = "connection" | "database" | "schema" | "table" | "view" | "routine" | "column" | "file" | "content" | "setting" | "command";
 export type GlobalSearchItemTypes = Record<string, boolean>;
 export const DEFAULT_GLOBAL_SEARCH_ITEM_TYPES: GlobalSearchItemTypes = Object.fromEntries(GLOBAL_SEARCH_ITEM_TYPES.map((type) => [type, true])) as GlobalSearchItemTypes;
 

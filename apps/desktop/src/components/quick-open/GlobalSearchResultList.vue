@@ -11,7 +11,7 @@ import type { QuickOpenItem } from "@/composables/useQuickOpen";
 type HighlightPart = string | { text: string; highlight: boolean };
 type LinePart = { text: string; highlight: boolean };
 type ContentGroup = { header: string; filePath: string; matches: QuickOpenItem[] };
-type ResultCategory = "objects" | "files" | "commands";
+type ResultCategory = "objects" | "files" | "settings" | "commands";
 
 const props = defineProps<{
   contentMode: boolean;

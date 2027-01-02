@@ -5876,6 +5876,9 @@ export default withEnglishFallback({
     },
   },
   userAdmin: {
+    oracleTablespaceQuotas: "Kuota tablespace",
+    oracleTablespaceQuotaHint: "Kuota eksplisit dalam bita, tanpa memperhitungkan hak sistem UNLIMITED TABLESPACE.",
+    oracleTablespaceQuotaUnlimited: "Tanpa batas",
     accountStatus: "Status penguncian",
     accountAll: "Semua status",
     accountLocked: "Terkunci",

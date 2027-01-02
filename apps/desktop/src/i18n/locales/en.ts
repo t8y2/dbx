@@ -7256,6 +7256,9 @@ export default {
     },
   },
   userAdmin: {
+    oracleTablespaceQuotas: "Tablespace quotas",
+    oracleTablespaceQuotaHint: "Explicit quotas in bytes. The UNLIMITED TABLESPACE system privilege is not reflected here.",
+    oracleTablespaceQuotaUnlimited: "Unlimited",
     accountStatus: "Lock status",
     accountAll: "All statuses",
     accountLocked: "Locked",

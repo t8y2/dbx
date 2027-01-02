@@ -11975,6 +11975,9 @@ export default withEnglishFallback({
     nacosManualNamespaceIdsRequired: "請至少填寫一個命名空間 ID。",
   },
   userAdmin: {
+    oracleTablespaceQuotas: "表格空間配額",
+    oracleTablespaceQuotaHint: "顯示明確設定的配額（位元組），不含 UNLIMITED TABLESPACE 系統權限的影響。",
+    oracleTablespaceQuotaUnlimited: "不限",
     accountStatus: "鎖定狀態",
     accountAll: "全部狀態",
     accountLocked: "已鎖定",

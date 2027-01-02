@@ -1416,7 +1416,7 @@ onBeforeUnmount(() => {
                 {{ t("userAdmin.loadingGrants") }}
               </div>
               <div v-else-if="grantError" class="text-xs text-destructive">{{ grantError }}</div>
-              <OracleSecurityDetails v-else-if="isOracle && oracleSnapshot" :snapshot="oracleSnapshot" :principal="selectedUser.user" />
+              <OracleSecurityDetails v-else-if="isOracle && oracleSnapshot" :snapshot="oracleSnapshot" :principal="selectedUser.user" :quota-connection-id="effectiveDatabaseTypeForConnection(connection) === 'oracle' ? connection.id : undefined" />
               <pre v-else class="min-h-full whitespace-pre-wrap rounded-md bg-muted/30 p-3 font-mono text-xs leading-5 text-foreground" v-html="highlightedGrantsSql" />
             </div>
           </section>

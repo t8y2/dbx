@@ -5265,6 +5265,9 @@ export default withEnglishFallback({
     blockIoChart: "Blok G/Ç",
   },
   userAdmin: {
+    oracleTablespaceQuotas: "Tablo alanı kotaları",
+    oracleTablespaceQuotaHint: "Bayt cinsinden açıkça tanımlanan kotalar. UNLIMITED TABLESPACE sistem yetkisi dikkate alınmaz.",
+    oracleTablespaceQuotaUnlimited: "Sınırsız",
     accountStatus: "Kilit durumu",
     accountAll: "Tüm durumlar",
     accountLocked: "Kilitli",

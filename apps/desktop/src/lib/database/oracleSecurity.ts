@@ -124,6 +124,20 @@ async function readDictionary<T>(query: OracleSecurityQuery, primary: string, fa
   return { state: "error", visibility: "limited", source: primary, rows: [], message, truncated: false };
 }
 
+export function loadOracleTablespaceQuotas(query: OracleSecurityQuery, principal: string, currentUser?: string) {
+  const user = quoteOracleLiteral(principal);
+  // 按文本读取字节数，避免大配额在 JavaScript 中丢失精度。
+  const columns = "TABLESPACE_NAME, TO_CHAR(BYTES, 'TM9') AS USED_BYTES, TO_CHAR(MAX_BYTES, 'TM9') AS MAX_BYTES";
+  const order = "AND DROPPED = 'NO' ORDER BY TABLESPACE_NAME";
+  return readDictionary(
+    query,
+    `SELECT ${columns} FROM SYS.DBA_TS_QUOTAS WHERE USERNAME = ${user} ${order}`,
+    // USER_TS_QUOTAS 仅属于当前账号，在实际查询的会话上再次确认身份。
+    principal === currentUser ? `SELECT ${columns} FROM SYS.USER_TS_QUOTAS WHERE USER = ${user} ${order}` : undefined,
+    (row) => ({ tablespace: row.TABLESPACE_NAME, used: row.USED_BYTES, limit: row.MAX_BYTES }),
+  );
+}
+
 export async function loadOracleTableGrants(query: OracleSecurityQuery, owner: string, tableName: string) {
   const predicate = `TABLE_NAME = ${quoteOracleLiteral(tableName)}`;
   const tableOwner = quoteOracleLiteral(owner);

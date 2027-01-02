@@ -2361,6 +2361,8 @@ export default withEnglishFallback({
     oracleSysdbaHint:
       "Se connecter avec le privilège administrateur avancé d'Oracle pour des tâches comme le démarrage, l'arrêt et la récupération d'une base de données. Laissez-le généralement désactivé pour les requêtes et le développement. Le compte doit déjà disposer du privilège SYSDBA. DBX l'active automatiquement pour les comptes SYS.",
     parameterEditor: {
+      mysqlSession: "Un SET par ligne à la connexion ou réinitialisation. UTF-8, décalage horaire et variables utilisateur entières uniquement. Évitez les données sensibles.",
+      mysqlSessionInvalid: "Vérifiez la syntaxe, les doublons et le décalage horaire. Utilisez le tableau pour les autres options.",
       add: "Ajouter un paramètre",
       addAnother: "Ajouter une autre valeur",
       all: "Tous les paramètres",

@@ -948,6 +948,8 @@ export default withEnglishFallback({
 
   connection: {
     parameterEditor: {
+      mysqlSession: "Bağlanırken veya sıfırlarken satır başına bir SET. Yalnızca UTF-8, saat farkı ve tamsayı kullanıcı değişkenleri. Hassas veri girmeyin.",
+      mysqlSessionInvalid: "Söz dizimini, tekrarları ve saat farkını denetleyin. Diğer seçenekler için tabloyu kullanın.",
       hiveJdbcSemicolon: "Bu JDBC sürücüsü noktalı virgül içeren parametre değerlerini keser. Değerden noktalı virgülü veya %3B ifadesini kaldırın.",
     },
     mqttPublishHistory: "Yayın geçmişi (son 50)",

@@ -1207,6 +1207,8 @@ export default withEnglishFallback({
 
   connection: {
     parameterEditor: {
+      mysqlSession: "Jeden SET na wiersz przy połączeniu lub resecie. Tylko UTF-8, przesunięcia czasu i całkowite zmienne użytkownika. Pomiń poufne dane.",
+      mysqlSessionInvalid: "Sprawdź składnię, duplikaty i przesunięcie czasu. Inne opcje ustaw w tabeli.",
       hiveJdbcSemicolon: "Ten sterownik JDBC obcina wartości parametrów zawierające średniki. Usuń średniki lub %3B z wartości.",
     },
     mqttPublishHistory: "Historia publikacji (ostatnie 50)",

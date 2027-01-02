@@ -1689,6 +1689,8 @@ export default {
     batchTestStop: "Stop remaining tests",
     groupPath: "Group path",
     parameterEditor: {
+      mysqlSession: "One SET per line, applied on connect or reset. Only UTF-8 charsets, time zone offsets and integer user variables are supported. Omit sensitive data.",
+      mysqlSessionInvalid: "Check syntax, duplicates and time zone offsets. Use the parameter table for other options.",
       title: "Connection parameters",
       description: "Configure parameters for this connection. Changes take effect after applying.",
       configure: "Configure…",

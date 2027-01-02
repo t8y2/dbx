@@ -1144,6 +1144,8 @@ export default withEnglishFallback({
 
   connection: {
     parameterEditor: {
+      mysqlSession: "Satu SET per baris saat terhubung atau diatur ulang. Hanya UTF-8, selisih zona waktu dan variabel pengguna bilangan bulat. Hindari data sensitif.",
+      mysqlSessionInvalid: "Periksa sintaks, duplikat, dan zona waktu. Gunakan tabel untuk opsi lain.",
       hiveJdbcSemicolon: "Driver JDBC ini memotong nilai parameter yang berisi titik koma. Hapus titik koma atau %3B dari nilai tersebut.",
     },
     mqttPublishHistory: "Riwayat publikasi (50 terakhir)",

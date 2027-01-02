@@ -948,6 +948,8 @@ export default withEnglishFallback({
 
   connection: {
     parameterEditor: {
+      mysqlSession: "Qoşulanda və ya sıfırlananda hər sətirdə bir SET. Yalnız UTF-8, vaxt fərqi və tam ədəd dəyişənləri. Məxfi məlumat yazmayın.",
+      mysqlSessionInvalid: "Sintaksisi, təkrarları və vaxt fərqini yoxlayın. Digər seçimlər üçün cədvəldən istifadə edin.",
       hiveJdbcSemicolon: "Bu JDBC drayveri nöqtəli vergül olan parametr dəyərlərini kəsir. Dəyərdən nöqtəli vergülü və ya %3B-ni silin.",
     },
     mqttPublishHistory: "Dərc tarixçəsi (son 50)",

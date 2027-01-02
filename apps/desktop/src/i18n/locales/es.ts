@@ -2535,6 +2535,8 @@ export default withEnglishFallback({
     oracleLegacyCharsetDisabled: "Predeterminado (recomendado)",
     oracleLegacyCharsetHint: "Solo para datos antiguos en bases US7ASCII. Use el controlador Thin y seleccione la codificación verificada de los datos originales.",
     parameterEditor: {
+      mysqlSession: "Un SET por línea al conectar o restablecer. Solo UTF-8, desfases horarios y variables de usuario enteras. Omita datos sensibles.",
+      mysqlSessionInvalid: "Compruebe la sintaxis, los duplicados y la zona horaria. Use la tabla para otras opciones.",
       title: "Parámetros de conexión",
       description: "Configure los parámetros de la conexión actual; el borrador de la conexión se actualizará al hacer clic en «Aplicar».",
       configure: "Configurar…",

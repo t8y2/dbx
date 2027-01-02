@@ -1623,6 +1623,8 @@ export default withEnglishFallback({
     batchTestStop: "停止后续测试",
     groupPath: "分组路径",
     parameterEditor: {
+      mysqlSession: "每行一条SET，建连或重置后生效。仅支持UTF-8字符集、时区偏移和整数用户变量，勿填写敏感信息。",
+      mysqlSessionInvalid: "请检查语法、重复项和时区偏移。其他设置请通过参数表格编辑。",
       title: "连接参数",
       description: "配置当前连接的参数，点击“应用”后更新连接草稿。",
       configure: "配置…",

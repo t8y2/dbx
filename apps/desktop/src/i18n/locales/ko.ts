@@ -2372,6 +2372,8 @@ export default withEnglishFallback({
     oracleLegacyCharsetDisabled: "기본값(권장)",
     oracleLegacyCharsetHint: "US7ASCII 레거시 데이터의 문자 깨짐에만 사용합니다. Thin 드라이버에서 원본 데이터의 실제 인코딩을 확인한 후 선택하세요.",
     parameterEditor: {
+      mysqlSession: "연결 및 초기화 시 적용할 SET을 한 줄에 하나씩 입력하세요. UTF-8, 시차 및 정수 사용자 변수만 지원합니다. 민감한 정보는 제외하세요.",
+      mysqlSessionInvalid: "구문, 중복 및 시차를 확인하세요. 나머지 옵션은 매개변수 표에서 설정하세요.",
       title: "연결 매개변수",
       description: "현재 연결의 매개변수를 구성합니다. '적용'을 클릭하면 연결 초안이 업데이트됩니다.",
       configure: "구성…",

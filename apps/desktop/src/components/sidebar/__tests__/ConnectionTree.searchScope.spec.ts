@@ -99,6 +99,8 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     searchExpandedIds: ref(new Set<string>()),
     showConnectedConnectionsOnly: ref(false),
     isTreeSearchFiltering: computed(() => !!searchQuery.value),
+    props: {},
+    projectRoots: computed(() => store.treeNodes),
     displayedTreeNodes: computed(() => store.treeNodes),
     localTableSearchResults: ref({}),
     indexSearchConnectionIds: ref(new Set<string>()),

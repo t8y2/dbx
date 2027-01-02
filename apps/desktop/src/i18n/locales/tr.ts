@@ -1895,6 +1895,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "{succeeded} bağlantı kesildi, {failed} başarısız oldu: {failures}",
     disconnectAllFailed: "Bağlantı kesilemedi: {failures}",
     oraclePasswordExpiredHint: "Bu Oracle hesabının parolasının süresi dolmuş (ORA-28001). Lütfen açılır pencerede yeni bir parola belirleyin veya parolayı sunucu tarafında sıfırladıktan sonra yeniden deneyin.",
+    h2DriverVersionMismatchHint: "H2 veritabanı dosyası sürümü mevcut sürücüyle uyumlu değil. Lütfen bağlantıyı düzenleyin, «Driver» bölümünde eşleşen sürücü sürümünü seçin (1.4.x veritabanı dosyaları için H2 1.x, 2.x dosyaları için H2 2.0–2.1 veya H2 2.2+ ya da uyumlu sürücüyü belirtmek için Custom JAR kullanın) ve ardından yeniden deneyin.",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",

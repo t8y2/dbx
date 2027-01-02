@@ -2662,6 +2662,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "ตัดการเชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ: {failures}",
     disconnectAllFailed: "ตัดการเชื่อมต่อล้มเหลว: {failures}",
     oraclePasswordExpiredHint: "รหัสผ่านของบัญชี Oracle นี้หมดอายุแล้ว (ORA-28001) โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
+    h2DriverVersionMismatchHint: "เวอร์ชันไฟล์ฐานข้อมูล H2 ไม่เข้ากันกับไดรเวอร์ปัจจุบัน โปรดแก้ไขการเชื่อมต่อและเลือกเวอร์ชันไดรเวอร์ที่เข้ากันใน «Driver» (สำหรับไฟล์ฐานข้อมูล 1.4.x ให้เลือก H2 1.x, ไฟล์ 2.x ให้เลือก H2 2.0–2.1 หรือ H2 2.2+ หรือใช้ Custom JAR เพื่อระบุไดรเวอร์ที่เข้ากัน) จากนั้นลองอีกครั้ง",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",

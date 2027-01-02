@@ -1804,6 +1804,7 @@ export default {
     mysqlMissingPasswordHint: "No database password was sent. Enter the password and try again.",
     mysqlPasswordExpiredHint: "This MySQL account's password has expired. Set a new password when prompted or update it on the server.",
     oraclePasswordExpiredHint: "This Oracle account's password has expired (ORA-28001). Set a new password when prompted or update it on the server.",
+    h2DriverVersionMismatchHint: "The H2 database file version is not compatible with the current driver. Edit the connection and choose a matching version under Driver (use H2 1.x for 1.4.x database files, H2 2.0–2.1 or H2 2.2+ for 2.x files, or a custom JAR), then try again.",
     expiredPasswordTitle: "Password expired",
     expiredPasswordMessage: "The password for connection “{connection}” has expired. Set a new password to continue.",
     expiredPasswordMessageWithUser: "The password for account “{username}” on connection “{connection}” has expired. Set a new password to continue.",

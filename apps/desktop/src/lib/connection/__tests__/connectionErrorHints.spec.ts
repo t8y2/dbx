@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isOraclePasswordExpiredFailure, isPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure, takeAgentStartupTrustDirHint } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isH2FileVersionMismatchFailure, isMysqlPasswordExpiredFailure, isOraclePasswordExpiredFailure, isPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure, takeAgentStartupTrustDirHint } from "@/lib/connection/connectionErrorHints";
 import type { ConnectionConfig } from "@/types/database";
 
 function mysqlConfig(urlParams: string | undefined): ConnectionConfig {
@@ -40,6 +40,7 @@ const t = (key: string, named?: Record<string, unknown>) => {
   if (key === "connection.mysqlMissingPasswordHint") return "No database password was sent.";
   if (key === "connection.mysqlPasswordExpiredHint") return "This MySQL account's password has expired.";
   if (key === "connection.oraclePasswordExpiredHint") return "This Oracle account's password has expired (ORA-28001).";
+  if (key === "connection.h2DriverVersionMismatchHint") return "Choose a matching H2 driver version under Driver.";
   if (key === "connection.jdbcMissingRuntimeDependencyHint") return "Install from Maven or import every dependency JAR.";
   if (key === "connection.agentStartupTrustDirHint") return `Add ${named?.dir} to the trusted list.`;
   return key;
@@ -263,6 +264,32 @@ describe("appendConnectionErrorHints", () => {
     const error = "Missing Java class com.alibaba.fastjson.JSONException. Install the required runtime dependency.";
 
     expect(appendConnectionErrorHints(mysqlConfig(undefined), error, t)).toBe(error);
+  });
+
+  it("guides H2 file version mismatches to the matching driver profile", () => {
+    const config: ConnectionConfig = { ...jdbcConfig(), db_type: "h2", name: "H2", port: 0, database: "C:\\data\\old" };
+    const error = "H2 connection failed: org.h2.jdbc.JdbcSQLNonTransientException: Unsupported database file version: 1 [90048-214]";
+    const message = appendConnectionErrorHints(config, error, t);
+
+    expect(isH2FileVersionMismatchFailure(config, error)).toBe(true);
+    expect(message).toContain(error);
+    expect(message).toContain("Choose a matching H2 driver version under Driver.");
+    expect(appendConnectionErrorHints(config, message, t)).toBe(message);
+  });
+
+  it("matches the H2 error code without the error text", () => {
+    const config: ConnectionConfig = { ...jdbcConfig(), db_type: "h2", name: "H2", port: 0, database: "C:\\data\\old" };
+    const error = "H2 connection failed: [90048-224]";
+
+    expect(appendConnectionErrorHints(config, error, t)).toContain("Choose a matching H2 driver version under Driver.");
+  });
+
+  it("does not add the H2 driver hint to other database types or unrelated errors", () => {
+    const h2Config: ConnectionConfig = { ...jdbcConfig(), db_type: "h2", name: "H2", port: 0, database: "C:\\data\\old" };
+
+    expect(isH2FileVersionMismatchFailure(undefined, "Unsupported database file version: 1")).toBe(false);
+    expect(isH2FileVersionMismatchFailure(jdbcConfig(), "Unsupported database file version: 1")).toBe(false);
+    expect(appendConnectionErrorHints(h2Config, "H2 connection failed: Wrong user name or password [28000-214]", t)).toBe("H2 connection failed: Wrong user name or password [28000-214]");
   });
 
   it("turns the agent startup trust-dir marker into a localized hint with the real directory", () => {

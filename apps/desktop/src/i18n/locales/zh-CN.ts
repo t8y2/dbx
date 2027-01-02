@@ -1738,6 +1738,7 @@ export default withEnglishFallback({
     mysqlMissingPasswordHint: "本次连接没有携带数据库密码，请填写密码后重试。",
     mysqlPasswordExpiredHint: "该 MySQL 账号密码已过期，请在弹窗中设置新密码或在服务端重置密码后重试。",
     oraclePasswordExpiredHint: "该 Oracle 账号密码已过期（ORA-28001），请在弹窗中设置新密码或在服务端重置密码后重试。",
+    h2DriverVersionMismatchHint: "H2 数据库文件版本与当前驱动不兼容。请编辑连接，在「Driver」中选择匹配的驱动版本（1.4.x 数据库文件选 H2 1.x，2.x 文件选 H2 2.0–2.1 或 H2 2.2+，或使用 Custom JAR 指定兼容驱动）后重试。",
     expiredPasswordTitle: "密码已过期",
     expiredPasswordMessage: "连接“{connection}”的数据库密码已过期，请设置新密码后继续。",
     expiredPasswordMessageWithUser: "连接“{connection}”上的账号“{username}”密码已过期，请设置新密码后继续。",

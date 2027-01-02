@@ -2191,6 +2191,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
     disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
     oraclePasswordExpiredHint: "Hasło tego konta Oracle wygasło (ORA-28001). Ustaw nowe hasło w oknie dialogowym lub zresetuj hasło po stronie serwera, a następnie spróbuj ponownie.",
+    h2DriverVersionMismatchHint: "Wersja pliku bazy danych H2 jest niezgodna z bieżącym sterownikiem. Edytuj połączenie, wybierz pasującą wersję sterownika w „Driver” (dla plików bazy danych 1.4.x wybierz H2 1.x, dla plików 2.x wybierz H2 2.0–2.1 lub H2 2.2+, albo użyj Custom JAR, aby wskazać zgodny sterownik), a następnie spróbuj ponownie.",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

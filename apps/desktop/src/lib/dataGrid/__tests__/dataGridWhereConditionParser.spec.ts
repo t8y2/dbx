@@ -358,6 +358,18 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parse("task_id = 100234;")?.[0]?.rawValue).toBe("100234");
   });
 
+  it.each([
+    ["money", "922337203685477.5807"],
+    ["smallmoney", "-214748.3648"],
+  ])("reopens a SQL Server %s filter with its exact decimal value", (columnType, rawValue) => {
+    const rules = parseDataGridWhereCondition(`[amount] = ${rawValue}`, ["amount"], {
+      databaseType: "sqlserver",
+      columnTypes: [columnType],
+    });
+    expect(rules).toHaveLength(1);
+    expect(rules?.[0]).toMatchObject({ columnName: "amount", mode: "equals", rawValue });
+  });
+
   it("round-trips ClickHouse toFloat32 and toBFloat16 predicates only on matching columns (#16744)", () => {
     for (const columnType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "SimpleAggregateFunction(anyLast, Float32)"]) {
       const rules = parseDataGridWhereCondition("`code` = toFloat32(0.000001) AND `code` <> toFloat32(-1e-6)", ["code"], {

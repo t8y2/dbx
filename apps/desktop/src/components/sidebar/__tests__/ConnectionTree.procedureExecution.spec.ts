@@ -34,6 +34,8 @@ it.each(["openInSqlEditor", "executeProcedure"])("keeps the default database thr
   const root = document.createElement("div");
   document.body.append(root);
   try {
+    // 弹窗按需加载，先完成模块导入，避免冷启动占用等待界面渲染的时间。
+    await import("@/components/objects/ProcedureExecutionDialog.vue");
     app.mount(root);
     const dialog = await vi.waitFor(() => {
       const element = document.querySelector<HTMLElement>("[role=dialog]");

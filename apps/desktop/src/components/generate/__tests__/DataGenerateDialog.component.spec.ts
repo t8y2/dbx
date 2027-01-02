@@ -167,3 +167,13 @@ it("names a saved profile in local time", async () => {
   button(en.dataGenerate.saveProfile)!.click();
   expect(click.mock.contexts.map((anchor) => (anchor as HTMLAnchorElement).download)).toEqual(["items-2026-12-28T02-47-09.json"]);
 });
+
+it("does not generate values for generated columns of other databases", async () => {
+  getConfig.mockReturnValue({ db_type: "sqlite" });
+  getColumns.mockResolvedValue([code, { name: "total", data_type: "int", extra: "generated always as virtual" }]);
+  mountDialog();
+  await vi.waitFor(() => expect(button(en.dataGenerate.nextStep)?.disabled).toBe(false));
+  row("items").querySelector("button")!.click();
+  await vi.waitFor(() => expect(checkbox("total").disabled).toBe(true));
+  expect(checkbox("code").disabled).toBe(false);
+});

@@ -440,6 +440,8 @@ Build a release binary:
 cargo build --release -p dbx-mcp --no-default-features
 ```
 
+To match the standalone Windows release, run `cargo build --release -p dbx-mcp --features os-keyring,reqwest/native-tls`. Nacos and other clients using the default reqwest 0.12 backend then verify certificates through Windows Schannel, including enterprise CAs trusted by Windows.
+
 ## DBX CLI
 
 `@dbx-app/cli` is a separate terminal-oriented package and currently remains TypeScript/Node.js based:
@@ -789,6 +791,8 @@ cargo test -p dbx-mcp --no-default-features
 pnpm --filter @dbx-app/mcp-server test
 cargo build --release -p dbx-mcp --no-default-features
 ```
+
+在Windows上执行 `cargo build --release -p dbx-mcp --features os-keyring,reqwest/native-tls` 可复现独立版的构建方式。Nacos等使用reqwest 0.12默认后端的客户端会通过Windows Schannel校验证书，支持系统已信任的企业CA。
 
 ### DBX CLI
 

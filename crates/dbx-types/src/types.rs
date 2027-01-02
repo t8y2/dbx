@@ -623,12 +623,23 @@ pub struct LargeValueCell {
 pub const SQLITE_TEXT_CELL_KEY: &str = "$dbxSqliteText";
 pub const SQLITE_BLOB_CELL_KEY: &str = "$dbxSqliteBlob";
 
+/// The SQLite renderer's representation when a BLOB's full locator was omitted.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteBlobDisplay {
+    Hex,
+    Utf8,
+    Truncated,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RawBlobCell {
     pub row_index: usize,
     pub column_index: usize,
     /// Absent when the original bytes could not be retained.
     pub hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlite_display: Option<SqliteBlobDisplay>,
 }
 
 /// Original, complete key cells retained before presentation-only decoding.
@@ -925,7 +936,8 @@ fn is_exact_decimal_type(data_type: &str) -> bool {
             .all(|character| character.is_ascii_digit() || character == ',' || character.is_whitespace())
 }
 
-fn decimal_round_trips_through_f64(value: &str) -> bool {
+/// Whether a decimal's value survives conversion to a double and back to JSON.
+pub fn decimal_round_trips_through_f64(value: &str) -> bool {
     let Ok(number) = value.parse::<f64>() else { return false };
     if !number.is_finite() || (number == 0.0 && canonical_decimal(value).is_some_and(|decimal| decimal.digits != "0")) {
         return false;
@@ -1017,6 +1029,9 @@ pub struct IndexInfo {
     /// it, which keeps those indexes on the index-level DDL path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub constraint_backed: bool,
+    /// Name of the persisted primary-key constraint when distinct from its index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key_constraint_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

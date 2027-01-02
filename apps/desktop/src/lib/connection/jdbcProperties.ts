@@ -18,6 +18,12 @@ interface JdbcPropertyParseOptions {
 
 const SECRET_CONNECTION_PROPERTY = /^(?:password|pwd|pass|passcode|passphrase|token|secret|key|apikey|api_key|accessToken|access_token|logdata|new_password|ssltruststore_password|sslpassword|oauth_client_secret|client_secret|clientKeyPassword|keyStoreSecret|trustStorePassword)$/i;
 
+// DB2 在库名后以冒号引出属性，属性值中的路径、百分号和 & 都是字面量。
+export function splitDb2JdbcUrl(url: string) {
+  const match = /^(jdbc:db2:\/\/[^/]+\/[^:/?#]*):([\s\S]*)$/i.exec(url);
+  return match ? { base: match[1]!, properties: match[2]! } : null;
+}
+
 export function isSecretConnectionProperty(key: string): boolean {
   const rawKey = key.trim();
   try {

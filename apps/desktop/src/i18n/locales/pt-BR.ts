@@ -953,6 +953,15 @@ export default withEnglishFallback({
     logoutDescription: "Encerrar a sessão atual e retornar à página de login",
     logoutConfirm: "Tem certeza de que deseja sair?",
   },
+  visualSelect: {
+    title: "Consulta visual",
+    hint: "Clique nas tabelas e exibições ou arraste-as e selecione as colunas. O SQL é aberto em uma nova aba sem execução.",
+    columns: "Selecione pelo menos uma coluna.",
+    alias: "Use aliases AS distintos para colunas com o mesmo nome.",
+    join: "Escolha colunas em ambos os lados de cada JOIN.",
+    filter: "Verifique os valores e as colunas de filtro e ordenação.",
+    limit: "Informe um inteiro de 1 a 2147483647 ou deixe em branco para não limitar.",
+  },
   toolbar: {
     independentWindow: "Janela independente",
     fileEncoding: "Codificação do arquivo",

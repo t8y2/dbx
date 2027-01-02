@@ -946,6 +946,15 @@ export default withEnglishFallback({
     logoutDescription: "Termina la sessione corrente e torna alla pagina di accesso",
     logoutConfirm: "Sei sicuro di voler uscire?",
   },
+  visualSelect: {
+    title: "Query visuale",
+    hint: "Fai clic sulle tabelle e sulle viste o trascinale, poi seleziona le colonne. Il codice SQL si apre in una nuova scheda senza essere eseguito.",
+    columns: "Seleziona almeno una colonna.",
+    alias: "Usa alias AS diversi per le colonne con lo stesso nome.",
+    join: "Seleziona le colonne su entrambi i lati di ogni JOIN.",
+    filter: "Controlla i valori e le colonne di filtro e ordinamento.",
+    limit: "Inserisci un intero da 1 a 2147483647 o lascia vuoto per non impostare limiti.",
+  },
   toolbar: {
     independentWindow: "Finestra indipendente",
     fileEncoding: "Codifica del file",

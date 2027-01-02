@@ -1126,6 +1126,15 @@ export default withEnglishFallback({
     logoutDescription: "現在のセッションを終了してログイン画面に戻ります",
     logoutConfirm: "ログアウトしてもよろしいですか？",
   },
+  visualSelect: {
+    title: "ビジュアルクエリ",
+    hint: "テーブルやビューをクリックまたはドラッグして列を選択します。SQL は新しいタブで開き、自動実行されません。",
+    columns: "列を 1 つ以上選択してください。",
+    alias: "同名の列には別々の AS 別名を指定してください。",
+    join: "各 JOIN の両側の列を選択してください。",
+    filter: "フィルター値、絞り込みと並べ替えの列を確認してください。",
+    limit: "1 ～ 2147483647 の整数を入力するか、制限しない場合は空欄にしてください。",
+  },
   toolbar: {
     independentWindow: "独立ウィンドウ",
     fileEncoding: "ファイルの文字コード",

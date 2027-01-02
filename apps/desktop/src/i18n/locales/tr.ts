@@ -506,6 +506,15 @@ export default withEnglishFallback({
     logoutDescription: "Mevcut oturumu sonlandırın ve giriş sayfasına dönün",
     logoutConfirm: "Çıkış yapmak istediğinizden emin misiniz?",
   },
+  visualSelect: {
+    title: "Görsel sorgu oluşturucu",
+    hint: "Tabloları ve görünümleri tıklayın veya sürükleyin, ardından sütunları seçin. SQL çalıştırılmadan yeni sekmede açılır.",
+    columns: "En az bir sütun seçin.",
+    alias: "Aynı adlı sütunlar için farklı AS adları kullanın.",
+    join: "Her JOIN için iki taraftan da sütun seçin.",
+    filter: "Filtre değerlerini, filtreleme ve sıralama sütunlarını denetleyin.",
+    limit: "1 ile 2147483647 arasında bir tam sayı girin veya sınırı kaldırmak için boş bırakın.",
+  },
   toolbar: {
     fileEncoding: "Dosya kodlaması",
     encodingAuto: "Otomatik",

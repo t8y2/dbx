@@ -936,6 +936,15 @@ export default withEnglishFallback({
     logoutDescription: "結束目前工作階段並返回登入頁面",
     logoutConfirm: "確定要登出嗎？",
   },
+  visualSelect: {
+    title: "視覺化查詢",
+    hint: "點選或拖入資料表與檢視表，勾選欄位。產生的 SQL 只會在新查詢頁開啟，不會自動執行。",
+    columns: "請至少選擇一個欄位。",
+    alias: "同名欄位請設定不同的 AS 別名。",
+    join: "每個 JOIN 都必須指定兩側欄位。",
+    filter: "請檢查篩選值、篩選與排序欄位。",
+    limit: "列數上限須為 1 至 2147483647 的整數，留空可取消上限。",
+  },
   toolbar: {
     independentWindow: "獨立視窗",
     fileEncoding: "檔案編碼",

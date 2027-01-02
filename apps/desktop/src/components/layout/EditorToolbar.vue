@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from "vue";
+import { computed, defineAsyncComponent, nextTick, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   Play,
   FastForward,
   SquarePlay,
   CirclePlay,
+  Workflow,
   Loader2,
   Square,
   Check,
@@ -155,6 +156,30 @@ const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
+const VisualSelectDialog = defineAsyncComponent(() => import("@/components/editor/VisualSelectDialog.vue"));
+const visualSelectOpen = ref(false);
+const builderDialect = computed(() => {
+  const tab = props.activeTab;
+  const type = props.activeConnection?.db_type;
+  if (tab.mode !== "query" || tab.objectSource || tab.typeManagementDraft || !tab.connectionId || props.activeConnection?.id !== tab.connectionId || (!tab.database && type !== "sqlite")) return undefined;
+  return type === "mysql" || type === "postgres" || type === "sqlite" || type === "sqlserver" ? type : undefined;
+});
+
+watch(
+  [() => props.activeTab.id, () => props.activeTab.connectionId, () => props.activeTab.database, () => props.activeTab.schema, () => props.activeTab.catalog, builderDialect],
+  () => {
+    visualSelectOpen.value = false;
+  },
+  { flush: "sync" },
+);
+
+function openVisualSelect(sql: string) {
+  if (!visualSelectOpen.value || !builderDialect.value || !sql) return;
+  const tab = props.activeTab;
+  visualSelectOpen.value = false;
+  queryStore.createTab(tab.connectionId, tab.database, t("visualSelect.title"), "query", tab.schema, sql, tab.catalog, { forceNew: true, insertAfterActive: true });
+}
+
 const connectionHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, TOOLBAR_CONNECTION_TOOLTIP_DEFAULT_DELAY_MS));
 const showMongoSqlToggle = computed(() => props.activeConnection?.db_type === "mongodb" && props.activeTab.mode === "query");
 const mongoQueryLanguage = computed(() => props.activeTab.mongoQueryLanguage ?? "shell");
@@ -1034,6 +1059,14 @@ defineExpose({
         </TooltipTrigger>
         <TooltipContent>{{ exPasteSqlInConditionTooltip }}</TooltipContent>
       </Tooltip>
+      <Tooltip v-if="builderDialect && !showOverflowMenu">
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon" class="h-6 w-6 text-primary hover:bg-primary/10" :aria-label="t('visualSelect.title')" @click="visualSelectOpen = true">
+            <Workflow class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("visualSelect.title") }}</TooltipContent>
+      </Tooltip>
       <Tooltip v-if="showMultiExecuteButton">
         <TooltipTrigger as-child>
           <Button variant="ghost" size="icon" class="h-6 w-6 text-primary hover:bg-primary/10" :disabled="!canMultiExecute" :aria-label="t('toolbar.multiDbExecute')" @click="emit('multiExecute')">
@@ -1086,6 +1119,10 @@ defineExpose({
           <DropdownMenuItem v-if="supportsExPaste" @select="emit('pasteSqlInCondition')">
             <ClipboardPaste class="h-3.5 w-3.5" />
             {{ t("toolbar.exPasteSqlInCondition") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem v-if="builderDialect" @select="visualSelectOpen = true">
+            <Workflow class="h-3.5 w-3.5" />
+            {{ t("visualSelect.title") }}
           </DropdownMenuItem>
           <DropdownMenuItem :disabled="!canMultiExecute" @select="emit('multiExecute')">
             <CirclePlay class="h-3.5 w-3.5" />
@@ -1389,6 +1426,7 @@ defineExpose({
       <X class="h-3 w-3" />
     </Button>
   </div>
+  <VisualSelectDialog v-if="visualSelectOpen && builderDialect" :connection-id="activeTab.connectionId" :database="activeTab.database" :schema="activeTab.schema" :catalog="activeTab.catalog" :dialect="builderDialect" @close="visualSelectOpen = false" @open-query="openVisualSelect" />
 </template>
 
 <style scoped>

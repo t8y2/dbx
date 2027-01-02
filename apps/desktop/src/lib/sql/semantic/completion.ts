@@ -395,6 +395,7 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
     deleteTarget: model.cursorIntent.kind === "delete_target" && mutationTarget ? { table: mutationTarget.name, schema: mutationSchema } : base.deleteTarget,
     tableCompletionTargetAliasUnsafe: tableCompletionTargetIsAliasUnsafe(model),
     onStar: model.cursorIntent.kind === "star" || base.onStar,
+    starQualifierSql: sqlSemanticSelectStarQualifierSql(model),
     contextKind,
   };
 }

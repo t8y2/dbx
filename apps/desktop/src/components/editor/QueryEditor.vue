@@ -2410,6 +2410,7 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
     autoAliasTables: settingsStore.editorSettings.autoAliasTables,
     qualifyColumnCompletions: settingsStore.editorSettings.qualifyColumnCompletions,
     quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    identifierCase: settingsStore.editorSettings.sqlFormatter.identifierCase,
   });
   if (!expansion) {
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);

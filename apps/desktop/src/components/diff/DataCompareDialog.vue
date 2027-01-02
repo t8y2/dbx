@@ -9,6 +9,7 @@ import dayjs from "dayjs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SearchableSelect from "@/components/ui/searchable-select/SearchableSelect.vue";
 import CompareConnectionSelect from "@/components/diff/CompareConnectionSelect.vue";
@@ -258,6 +259,8 @@ const singleTableNeedsKeyColumns = computed(() => {
   if (!isTableColumnsKnown(row.table)) return false;
   return row.columns.length === 0;
 });
+const filterColumn = ref("");
+const filterValue = ref("");
 const canCompare = computed(
   () =>
     supportsDatabaseCompare(store.getConfig(sourceConnectionId.value), "data") &&
@@ -269,6 +272,7 @@ const canCompare = computed(
     targetConnectionId.value &&
     targetDatabase.value &&
     targetSchema.value &&
+    (!filterColumn.value || (singleKeyColumnRow.value?.matched && singleKeyColumnRow.value.columns.includes(filterColumn.value) && filterValue.value !== "")) &&
     !singleTableNeedsKeyColumns.value,
 );
 const detailPreviewLimitNumber = computed(() => Number(detailPreviewLimit.value) || PREVIEW_LIMIT_OPTIONS[1]);
@@ -618,6 +622,8 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     globalIgnoredColumns.value = normalizeKeyColumns(config.globalIgnoredColumns ?? []);
     ignoredColumnOverrides.value = normalizeIgnoredColumnOverrides(config.ignoredColumnsByTable);
     resetTableColumnMetadata();
+    filterColumn.value = config.keyFilter?.column ?? "";
+    filterValue.value = config.keyFilter?.value ?? "";
     batchResults.value = session.batchResults;
     syncPlan.value = session.syncPlan;
     syncErrors.value = [];
@@ -661,6 +667,7 @@ async function applyDataCompareConfig(config: DataCompareConfig): Promise<void> 
   const generation = ++initializingPrefillGeneration;
   initializingPrefill = true;
   suppressConfigSave = true;
+  resetKeyFilter();
   clearResult();
   shownSessionError = "";
   try {
@@ -771,6 +778,7 @@ function swapSourceTarget() {
   const nextSingleTarget = previousSelectedTables.length === 1 ? (previousSelectedTables[0] ?? "") : "";
   const nextSourceSelection = previousSelectedTables.length <= 1 ? [targetTable.value].filter(Boolean) : previousSelectedTables;
 
+  resetKeyFilter();
   const tmpConnId = sourceConnectionId.value;
   const tmpDb = sourceDatabase.value;
   const tmpDbs = sourceDatabases.value;
@@ -1120,6 +1128,7 @@ function startCompare(): void {
       targetTables: [...targetTables.value],
       targetTable: targetTable.value,
       keyColumnsByTable: buildSessionKeyColumnsByTable(),
+      keyFilter: filterColumn.value ? { column: filterColumn.value, value: filterValue.value } : undefined,
       globalIgnoredColumns: [...globalIgnoredColumns.value],
       ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, targetSchema.value)}`,
@@ -1129,6 +1138,7 @@ function startCompare(): void {
       ensureConnected: (connectionId) => store.ensureConnected(connectionId),
       getConfig: (connectionId) => store.getConfig(connectionId),
       formatError: (kind, columns) => {
+        if (kind === "invalidKeyFilter") return t("dataCompare.keyFilterInvalid");
         if (kind === "missingKeyColumns") return t("dataCompare.missingKeyColumns", { columns: columns ?? "" });
         return kind === "noCommonColumns" ? t("dataCompare.noCommonColumns") : t("dataCompare.noKeyColumns");
       },
@@ -1402,6 +1412,20 @@ watch(selectedSourceTableNames, (tables, previous) => {
   }
   void prefetchSelectedTableColumns(tables);
 });
+function resetKeyFilter() {
+  filterColumn.value = "";
+  filterValue.value = "";
+}
+
+watch([sourceConnectionId, sourceDatabase, sourceSchema, selectedSourceTableNames, targetConnectionId, targetDatabase, targetSchema, targetTable], () => {
+  if (!initializingPrefill) resetKeyFilter();
+});
+watch([filterColumn, filterValue, keyColumnOverrides], () => {
+  if (initializingPrefill) return;
+  if (!filterColumn.value) filterValue.value = "";
+  activeSessionId.value = null;
+  clearResult();
+});
 watch(targetTable, () => {
   if (initializingPrefill) return;
   clearResult();
@@ -1441,6 +1465,7 @@ watch(
     }
 
     activeSessionId.value = null;
+    resetKeyFilter();
     if (props.prefillConnectionId) {
       const generation = ++initializingPrefillGeneration;
       initializingPrefill = true;
@@ -1752,6 +1777,24 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div v-if="singleKeyColumnRow?.matched && (singleKeyColumnRow.columns.length || filterColumn)" class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <label class="flex items-center gap-2"
+                >{{ t("dataCompare.keyFilter") }}
+                <select v-model="filterColumn" class="h-8 max-w-56 rounded-md border bg-background px-2" :disabled="comparing || executionLocked">
+                  <option value="">{{ t("objects.all") }}</option>
+                  <option v-if="filterColumn && !singleKeyColumnRow.columns.includes(filterColumn)" :value="filterColumn" disabled>{{ filterColumn }}</option>
+                  <option v-for="column in singleKeyColumnRow.columns" :key="column" :value="column">{{ column }}</option>
+                </select>
+              </label>
+              <template v-if="filterColumn">
+                <span>=</span>
+                <Input v-model="filterValue" class="max-w-56 font-mono" :aria-label="filterColumn" :disabled="comparing || executionLocked" />
+              </template>
+            </div>
+            <p v-if="filterColumn" class="text-[11px] text-muted-foreground">{{ t("dataCompare.keyFilterHint") }}</p>
+          </div>
+
           <div v-if="comparing" class="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
             <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" />
             <span>{{ compareProgressLabel || t("diff.progress.comparing") }}</span>
@@ -1764,7 +1807,7 @@ onBeforeUnmount(() => {
                   <div>{{ summary }}</div>
                   <div class="text-xs text-muted-foreground">{{ selectedSummary }}</div>
                   <div v-if="totalIgnoredOnlyCount > 0" class="text-xs text-muted-foreground" data-ignored-only-summary>
-                    {{ t("dataCompare.ignoredOnlySummary", { count: totalIgnoredOnlyCount }) }}
+                    {{ t(filterColumn ? "dataCompare.keyFilterIgnoredSummary" : "dataCompare.ignoredOnlySummary", { count: totalIgnoredOnlyCount }) }}
                   </div>
                   <div v-if="unmatchedIgnoredColumns.length" class="text-xs text-amber-700 dark:text-amber-400" data-ignored-columns-warning>
                     {{ t("dataCompare.ignoredColumnsNotFound", { columns: unmatchedIgnoredColumns.join(", ") }) }}

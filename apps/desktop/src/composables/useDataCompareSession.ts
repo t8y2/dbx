@@ -77,6 +77,7 @@ export interface DataCompareSessionConfig {
    * again — it must not silently fall back to the primary key.
    */
   keyColumnsByTable: Record<string, string[]>;
+  keyFilter?: { column: string; value: string };
   /**
    * Columns ignored in every table of this compare (value differences tolerated,
    * still read). Absent/empty means nothing is ignored.
@@ -94,7 +95,7 @@ export interface DataCompareSessionProgress {
 }
 
 export type DataCompareSessionStatus = "running" | "completed" | "failed";
-export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns";
+export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns" | "invalidKeyFilter";
 
 export interface DataCompareSession {
   id: string;
@@ -131,6 +132,7 @@ export function emptyDataCompareSyncPlan(): DataCompareSyncPlan {
 function cloneConfig(config: DataCompareSessionConfig): DataCompareSessionConfig {
   return {
     ...config,
+    keyFilter: config.keyFilter && { ...config.keyFilter },
     sourceDatabases: [...config.sourceDatabases],
     sourceSchemas: [...config.sourceSchemas],
     sourceTables: [...config.sourceTables],
@@ -178,6 +180,7 @@ function sessionError(error: unknown): string {
 }
 
 function fallbackCompareErrorMessage(kind: DataCompareSessionErrorKind, columns?: string): string {
+  if (kind === "invalidKeyFilter") return "Filtering requires a complete single-table comparison and a match column value";
   if (kind === "missingKeyColumns") return `Missing key columns: ${columns ?? ""}`;
   if (kind === "noCommonColumns") return "No common columns";
   return "No key columns available";
@@ -261,10 +264,21 @@ async function inferKeyColumnsForTable(input: DataCompareSessionConfig, table: s
   return inferCompareKeyColumns(columns);
 }
 
-function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFromTablesPreparation, keyColumns: string[], columns: string[], columnInfo: CompareColumn[], databaseType: DatabaseType | undefined): DataCompareTableResult {
-  const added = preparation.result.added.length;
-  const removed = preparation.result.removed.length;
-  const modified = preparation.result.modified.length;
+// 先缩小差异再初始化勾选，确保全选、导出和重新规划都不能带回其他租户的行。
+function filterKeyDifferences(diff: DataCompareResult, filter: NonNullable<DataCompareSessionConfig["keyFilter"]>, dependencies: DataCompareSessionDependencies): DataCompareResult {
+  const matches = (row: { keyValues: Record<string, unknown> }) => {
+    const value = row.keyValues[filter.column];
+    if (value === null) return false;
+    if (typeof value !== "string" && (typeof value !== "number" || !Number.isSafeInteger(value))) throw new Error(compareErrorMessage(dependencies, "invalidKeyFilter"));
+    return String(value) === filter.value;
+  };
+  return { added: diff.added.filter(matches), removed: diff.removed.filter(matches), modified: diff.modified.filter(matches) };
+}
+
+function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFromTablesPreparation, keyColumns: string[], columns: string[], columnInfo: CompareColumn[], databaseType: DatabaseType | undefined, diff: DataCompareResult): DataCompareTableResult {
+  const added = diff.added.length;
+  const removed = diff.removed.length;
+  const modified = diff.modified.length;
   const status: DataCompareTableStatus = added || removed || modified ? "different" : "same";
   return tableResult({
     sourceTable: task.sourceTable,
@@ -276,6 +290,7 @@ function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFr
     added,
     removed,
     modified,
+    // 后端只汇总整表忽略行数，筛选后的差异没有这些行的匹配键。
     ignoredOnlyCount: preparation.result.ignoredOnlyCount ?? 0,
     sourceRowCount: preparation.sourceRowCount,
     targetRowCount: preparation.targetRowCount,
@@ -286,7 +301,7 @@ function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFr
     syncBlockedByRowversion: preparation.syncBlockedByRowversion,
     databaseType,
     preSyncStatements: preparation.preSyncStatements,
-    diff: preparation.result,
+    diff,
     expanded: status === "different",
     showAll: { added: false, removed: false, modified: false },
   });
@@ -374,6 +389,8 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
       const configuredKeys = configuredTaskKeyColumns(input, task);
       let keyColumns = configuredKeys ?? [];
       try {
+        const filter = input.keyFilter;
+        if (filter && (tasks.length !== 1 || !filter.value || !input.targetTables.includes(task.targetTable))) throw new Error(compareErrorMessage(dependencies, "invalidKeyFilter"));
         if (input.targetTables.includes(task.targetTable)) {
           const resolvedKeys = configuredKeys ?? (await inferKeyColumnsForTable(input, task.sourceTable, sourceColumnCache));
           if (resolvedKeys.length === 0) throw new Error(compareErrorMessage(dependencies, "noKeyColumns"));
@@ -393,6 +410,8 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
           if (missingKeys.length > 0) throw new Error(compareErrorMessage(dependencies, "missingKeyColumns", missingKeys.join(", ")));
           if (columns.length === 0) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
 
+          const filterColumn = filter && matchColumnNameIgnoreCase(filter.column, canonicalKeyColumns);
+          if (filter && !filterColumn) throw new Error(compareErrorMessage(dependencies, "invalidKeyFilter"));
           const preparation = await api.prepareDataCompareFromTables({
             sourceConnectionId: input.sourceConnectionId,
             sourceDatabase: input.sourceDatabase,
@@ -414,8 +433,13 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             }),
             sourceColumns: matched.sourceColumns,
           });
+          let diff = preparation.result;
+          if (filter && filterColumn) {
+            if (!preparation.syncEligible || preparation.sourceTruncated || preparation.targetTruncated || preparation.preSyncStatements.length) throw new Error(compareErrorMessage(dependencies, "invalidKeyFilter"));
+            diff = filterKeyDifferences(preparation.result, { ...filter, column: filterColumn }, dependencies);
+          }
           keyColumns = canonicalKeyColumns;
-          results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
+          results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType, diff));
         } else {
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);
           const resolvedKeys = configuredTaskKeyColumns(input, task) ?? [];

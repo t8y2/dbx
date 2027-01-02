@@ -7845,6 +7845,7 @@ export default withEnglishFallback({
     requestEditor: "Editor permintaan vektor",
     operationSuccess: "Operasi selesai. Pratinjau koleksi telah disegarkan.",
     vectorLabel: "Vektor",
+    nearObject: "Cari objek serupa",
     vectorDimensionRequired: "Dimensi koleksi belum tersedia. Masukkan vektor yang sesuai dengan dimensi koleksi.",
   },
   hbase: {

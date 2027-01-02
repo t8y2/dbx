@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
+import { computed, ref, shallowRef, toRaw, nextTick, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
 import { Play, RefreshCcw, RotateCcw, Save, Search, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,17 @@ interface VectorTabUiState {
 }
 const { initialState: restoredUiState, track: trackUiState } = useTabUiState<VectorTabUiState>({}, "VectorBrowser");
 
+const dataGridRef = ref<InstanceType<typeof DataGrid>>();
+const weaviateBrowseResult = shallowRef<QueryResult>();
+const validWeaviateClass = computed(() => /^[A-Z][A-Za-z0-9_]*$/.test(props.collection));
+const weaviateTenantKind = ref<"multiTenant" | "property" | "absent">();
+let weaviateSchemaExecutionId = "";
+watch(
+  () => props.result,
+  (result) => {
+    if (toRaw(result) !== weaviateBrowseResult.value) weaviateBrowseResult.value = undefined;
+  },
+);
 const loading = ref(false);
 const cancelling = ref(false);
 const executionId = ref("");
@@ -49,7 +60,8 @@ const emptyResultValue = emptyResult();
 const result = computed(() => props.result ?? emptyResultValue);
 const operationMode = ref<VectorOperationMode>(restoredUiState.operationMode ?? "browse");
 const requestText = ref(restoredUiState.requestText ?? "");
-const requestIsDefault = ref(restoredUiState.requestIsDefault ?? true);
+const requestSource = ref<"default" | "custom" | "nearObject">(restoredUiState.requestIsDefault === false ? "custom" : "default");
+const requestIsDefault = computed(() => requestSource.value === "default");
 const searchVector = ref(restoredUiState.searchVector ?? "");
 const searchTopK = ref(restoredUiState.searchTopK ?? 10);
 let initialRequestStateHandled = false;
@@ -103,6 +115,24 @@ const operationIcon = computed(() => {
 });
 const needsExplicitSearchVector = computed(() => operationMode.value === "search" && props.databaseType === "weaviate" && props.dimension == null && parseVector(searchVector.value) == null);
 const executeDisabled = computed(() => loading.value || !requestText.value.trim() || needsExplicitSearchVector.value);
+
+// 只信任当前集合的默认对象列表，自定义 GraphQL 投影中的同名字段不代表对象身份。
+const selectedObject = computed(() => {
+  if (props.databaseType !== "weaviate" || operationMode.value !== "browse" || loading.value || weaviateBrowseResult.value !== toRaw(result.value)) return undefined;
+  const grid = dataGridRef.value;
+  const target = grid?.inspectSelectedRow();
+  if (!grid || !target || !validWeaviateClass.value) return undefined;
+  const { columns, rows } = result.value;
+  const idIndex = columns.indexOf("id");
+  const classIndex = columns.indexOf("class");
+  if (weaviateTenantKind.value === "multiTenant" || (columns.includes("tenant") && weaviateTenantKind.value !== "property")) return undefined;
+  if (idIndex < 0 || classIndex < 0 || !grid.isColumnVisible(idIndex) || !grid.isColumnVisible(classIndex)) return undefined;
+  const row = rows[target.sourceIndex];
+  const id = row?.[idIndex];
+  if (row?.[classIndex] !== props.collection || typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return undefined;
+  return { id, openDetails: target.openDetails };
+});
+const canSearchObject = computed(() => Number.isInteger(searchTopK.value) && searchTopK.value >= 1 && searchTopK.value <= 1000);
 
 watch(
   () => [props.connectionId, props.databaseType, props.database, props.collection] as const,
@@ -389,8 +419,8 @@ function firstResult(results: QueryResult[]): QueryResult {
   return results.find((item) => item.columns.length > 0) ?? results[0] ?? emptyResult();
 }
 
-async function executeRequestText(text: string): Promise<QueryResult> {
-  const results = await api.executeMulti(props.connectionId, props.database || "default", text, undefined, executionId.value);
+async function executeRequestText(text: string, id: string): Promise<QueryResult> {
+  const results = await api.executeMulti(props.connectionId, props.database || "default", text, undefined, id);
   return firstResult(results);
 }
 
@@ -416,11 +446,62 @@ async function withLoading(run: (id: string) => Promise<void>) {
   }
 }
 
+async function checkWeaviateTenantProperty() {
+  if (!validWeaviateClass.value || weaviateSchemaExecutionId || weaviateTenantKind.value !== undefined) return;
+  // 后台核验独立登记取消句柄，失败时保留浏览结果，等待下次刷新重试。
+  const id = uuid();
+  weaviateSchemaExecutionId = id;
+  const schemaResult = await executeRequestText(`GET /v1/schema/${props.collection}`, id).catch(() => undefined);
+  if (weaviateSchemaExecutionId !== id) return;
+  weaviateSchemaExecutionId = "";
+  if (!schemaResult || schemaResult.execution_error || schemaResult.truncated) return;
+  const { columns, rows } = schemaResult;
+  if (columns.length !== 2 || columns[0] !== "status" || columns[1] !== "response") return;
+  if (!Array.isArray(rows) || rows.length !== 1 || !Array.isArray(rows[0]) || rows[0].length !== 2) return;
+  const [status, response] = rows[0];
+  if (status !== 200 || typeof response !== "string") return;
+  const schema = parseJsonValue(response) as { class?: unknown; multiTenancyConfig?: { enabled?: unknown }; properties?: unknown } | undefined;
+  if (!schema || schema.class !== props.collection) return;
+  const enabled = schema.multiTenancyConfig?.enabled;
+  if (enabled === true) {
+    weaviateTenantKind.value = "multiTenant";
+  } else if (enabled === false && Array.isArray(schema.properties)) {
+    weaviateTenantKind.value = schema.properties.some((property) => property?.name === "tenant") ? "property" : "absent";
+  }
+}
+
+function publishResult(next: QueryResult, browse = false) {
+  weaviateBrowseResult.value = browse && props.databaseType === "weaviate" && !next.execution_error ? toRaw(next) : undefined;
+  emit("update:result", next);
+  // 普通属性会被展开到对象列，只有 tenant 同名时才需要核对当前集合的定义。
+  if (weaviateBrowseResult.value?.columns.includes("tenant")) void checkWeaviateTenantProperty();
+}
+
+async function actOnObject(action: "search" | "details") {
+  const target = selectedObject.value;
+  await nextTick();
+  if (!target || target !== selectedObject.value) return;
+  if (action === "details") return target.openDetails();
+  if (!canSearchObject.value) return;
+  const query = `{ Get { ${props.collection}(limit: ${searchTopK.value}, nearObject: {id: "${target.id}"}) { _additional { distance id } } } }`;
+  return withLoading(async (id) => {
+    const request = `POST /v1/graphql\n${JSON.stringify({ query })}`;
+    const matches = await executeRequestText(request, id);
+    if (executionId.value !== id) return;
+    if (requestSource.value !== "custom") {
+      requestSource.value = "nearObject";
+      requestText.value = request;
+    }
+    publishResult(matches);
+    statusMessage.value = `${t("vector.nearObject")} · ${target.id}`;
+  });
+}
+
 function refreshResult() {
   return withLoading(async (id) => {
     const browseText = defaultRequestText(props.databaseType, props.database, props.collection, "browse");
-    const nextResult = await executeRequestText(browseText);
-    if (executionId.value === id) emit("update:result", nextResult);
+    const nextResult = await executeRequestText(browseText, id);
+    if (executionId.value === id) publishResult(nextResult, true);
   });
 }
 
@@ -428,15 +509,17 @@ function runRequest() {
   return withLoading(async (id) => {
     await ensureMilvusDefaultSchema();
     if (executionId.value !== id) return;
-    const nextResult = await executeRequestText(requestText.value);
+    const request = requestText.value;
+    const defaultBrowse = props.databaseType === "weaviate" && operationMode.value === "browse" && requestIsDefault.value && request === defaultRequestText(props.databaseType, props.database, props.collection, "browse");
+    const nextResult = await executeRequestText(request, id);
     if (executionId.value !== id) return;
     if (operationMode.value === "browse" || operationMode.value === "search") {
-      emit("update:result", nextResult);
+      publishResult(nextResult, defaultBrowse);
     } else {
       const browseText = defaultRequestText(props.databaseType, props.database, props.collection, "browse", true);
-      const browseResult = await executeRequestText(browseText);
+      const browseResult = await executeRequestText(browseText, id);
       if (executionId.value !== id) return;
-      emit("update:result", browseResult);
+      publishResult(browseResult, true);
       statusMessage.value = t("vector.operationSuccess");
     }
   });
@@ -457,21 +540,26 @@ async function cancelRequest() {
 }
 
 function invalidateRequest() {
-  const id = executionId.value;
+  const ids = [executionId.value, weaviateSchemaExecutionId];
   executionId.value = "";
+  weaviateSchemaExecutionId = "";
+  weaviateTenantKind.value = undefined;
+  weaviateBrowseResult.value = undefined;
   loading.value = false;
   cancelling.value = false;
   stopTimer();
-  if (id) void api.cancelQuery(id).catch(() => false);
+  for (const id of ids) {
+    if (id) void api.cancelQuery(id).catch(() => false);
+  }
 }
 
 function resetRequest() {
   requestText.value = defaultRequestText(props.databaseType, props.database, props.collection, operationMode.value);
-  requestIsDefault.value = true;
+  requestSource.value = "default";
 }
 
 function markRequestAsCustom() {
-  requestIsDefault.value = false;
+  requestSource.value = "custom";
 }
 
 function setOperationMode(mode: VectorOperationMode) {
@@ -520,6 +608,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="selectedObject" class="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2 text-xs">
+      <span class="break-all font-mono">{{ selectedObject.id }}</span>
+      <Button size="sm" variant="outline" class="h-7" data-object-details @click="actOnObject('details')">{{ t("grid.rowDetails") }}</Button>
+      <label class="flex items-center gap-2">
+        topK
+        <input v-model.number="searchTopK" type="number" min="1" max="1000" class="h-7 w-16 rounded border bg-muted/30 px-2" />
+      </label>
+      <Button size="sm" class="h-7" :disabled="!canSearchObject" data-near-object @click="actOnObject('search')">
+        <Search class="h-3.5 w-3.5" />
+        {{ t("vector.nearObject") }}
+      </Button>
+    </div>
     <div v-if="operationMode === 'search'" class="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2">
       <div class="flex items-center gap-1.5 text-xs text-muted-foreground">
         <span>{{ t("vector.vectorLabel") }}</span>
@@ -549,7 +649,7 @@ onBeforeUnmount(() => {
         <ErrorBanner v-if="error" :message="error" copy-mode="label" dismissible @dismiss="error = ''" />
         <div v-else-if="statusMessage" class="border-b bg-emerald-50 px-3 py-1.5 text-xs text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">{{ statusMessage }}</div>
         <QueryLoadingState v-if="loading && result.columns.length === 0" class="h-full" label-key="editor.fetching" :elapsed-seconds="elapsedSeconds" show-cancel :cancel-disabled="!executionId || cancelling" :cancelling="cancelling" @cancel="cancelRequest" />
-        <DataGrid v-else class="h-full" :result="result" context="results" :sql="requestText" :connection-id="props.connectionId" :database="props.database" :database-type="props.databaseType" :loading="loading" @reload="refreshResult" />
+        <DataGrid v-else ref="dataGridRef" class="h-full" :result="result" context="results" :sql="requestText" :connection-id="props.connectionId" :database="props.database" :database-type="props.databaseType" :loading="loading" @reload="refreshResult" />
       </div>
     </div>
   </div>

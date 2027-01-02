@@ -8880,6 +8880,7 @@ export default withEnglishFallback({
     requestEditor: "ベクトルリクエストエディター",
     operationSuccess: "操作が完了しました。コレクションプレビューが更新されました。",
     vectorLabel: "ベクトル",
+    nearObject: "類似オブジェクトを検索",
     vectorDimensionRequired: "コレクションの次元をまだ取得できません。次元が一致するベクトルを入力してください。",
   },
   hbase: {

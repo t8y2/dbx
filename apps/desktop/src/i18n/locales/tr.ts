@@ -7075,6 +7075,7 @@ export default withEnglishFallback({
     requestEditor: "Vektör istek düzenleyicisi",
     operationSuccess: "İşlem tamamlandı. Koleksiyon önizlemesi yenilendi.",
     vectorLabel: "Vektör",
+    nearObject: "Benzer nesneleri bul",
     vectorDimensionRequired: "Koleksiyon boyutları henüz kullanılamıyor. Koleksiyon boyutuyla eşleşen bir vektör girin.",
   },
   hbase: {

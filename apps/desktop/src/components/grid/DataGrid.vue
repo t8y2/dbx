@@ -13315,7 +13315,7 @@ async function cutSelection() {
   }
 }
 
-function selectedStoredRowIndex(): number | undefined {
+function selectedStoredRow(): RowItem | undefined {
   if (hasColumnSelection.value || isSelectingAll.value) return;
 
   let row: RowItem | undefined;
@@ -13331,7 +13331,20 @@ function selectedStoredRowIndex(): number | undefined {
     if (range && range.startRow === range.endRow) row = displayItemAt(range.startRow);
   }
 
-  return row && !row.isDeleted ? row.sourceIndex : undefined;
+  return row && !row.isDeleted ? row : undefined;
+}
+
+function selectedStoredRowIndex(): number | undefined {
+  return selectedStoredRow()?.sourceIndex;
+}
+
+function inspectSelectedRow() {
+  const row = selectedStoredRow();
+  if (row?.sourceIndex === undefined || statisticsColumnIndexes.value.length !== visibleColumnCount.value) return;
+  return {
+    sourceIndex: row.sourceIndex,
+    openDetails: () => openRowDetailDialog(row.id),
+  };
 }
 
 function currentSelectedCellPosition() {
@@ -17268,6 +17281,7 @@ defineExpose({
   selectSingleCell,
   selectRow,
   selectedStoredRowIndex,
+  inspectSelectedRow,
   hasRowSelection,
   displayItems,
   hasPendingChanges,

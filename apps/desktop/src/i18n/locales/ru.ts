@@ -9918,6 +9918,7 @@ export default withEnglishFallback({
     requestEditor: "Редактор векторных запросов",
     operationSuccess: "Операция завершена. Предпросмотр коллекции обновлён.",
     vectorLabel: "Вектор",
+    nearObject: "Найти похожие объекты",
     vectorDimensionRequired: "Размерность коллекции пока недоступна. Введите вектор, соответствующий размерности коллекции.",
   },
   hbase: {

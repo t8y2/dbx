@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import { createApp, defineComponent, h, nextTick } from "vue";
+import { createApp, defineComponent, h, nextTick, reactive } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
-import type { QueryResult, TreeNode } from "@/types/database";
+import type { DatabaseConnectionInfo, QueryResult, TreeNode } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
   desktop: true,
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   rollbackManualTransaction: vi.fn(),
   cancelSqlFileExecution: vi.fn(),
   ensureConnected: vi.fn(),
+  connectionRevision: 0,
   ensureVisibleDatabase: vi.fn(),
   loadDatabases: vi.fn(),
   buildCreateDatabaseSql: vi.fn(),
@@ -30,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   refreshSqlFilePreview: vi.fn(),
   inspectSqlFileTables: vi.fn(),
   progressHandlers: new Map<string, (progress: Record<string, unknown>) => void>(),
-  connections: [] as Array<{ id: string; name: string; db_type: string; driver_profile?: string; database: string; read_only?: boolean; is_production?: boolean }>,
+  connections: [] as Array<{ id: string; name: string; db_type: string; driver_profile?: string; database: string; host?: string; database_info?: DatabaseConnectionInfo; read_only?: boolean; is_production?: boolean }>,
   treeNodes: [] as TreeNode[],
   editorSettings: {
     sidebarConnectionSortMode: "manual" as "manual" | "asc" | "desc",
@@ -111,7 +112,6 @@ vi.mock("@/lib/database/readOnlyWriteAccess", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/database/createDatabaseSql", () => ({ buildCreateDatabaseSql: mocks.buildCreateDatabaseSql }));
-vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionSqlGuard: (options: { execute: () => Promise<unknown> }) => options.execute() }));
 vi.mock("@/stores/productionSafetyStore", () => ({
   useProductionSafetyStore: () => ({ requestConfirmation: mocks.requestConfirmation }),
 }));
@@ -124,6 +124,8 @@ vi.mock("@/stores/connectionStore", () => ({
       return mocks.treeNodes;
     },
     ensureConnected: mocks.ensureConnected,
+    connectionStateRevision: () => mocks.connectionRevision,
+    isCurrentConnectionStateRevision: (_id: string, revision: number) => revision === mocks.connectionRevision,
     ensureVisibleDatabase: mocks.ensureVisibleDatabase,
     loadDatabases: mocks.loadDatabases,
     connectionIdentifierQuote: () => undefined,
@@ -208,6 +210,8 @@ vi.mock("@/components/ui/select", () => ({
     },
   }),
   SelectContent: passthrough("div"),
+  SelectGroup: passthrough("div"),
+  SelectLabel: passthrough("span"),
   SelectItem: defineComponent({
     props: ["value"],
     setup(props, { attrs, slots }) {
@@ -230,6 +234,7 @@ vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", async () => {
   };
 });
 vi.mock("@/components/icons/DatabaseIcon.vue", () => ({ default: passthrough("span") }));
+vi.mock("@/components/icons/ConnectionPickerIcon.vue", () => ({ default: passthrough("span") }));
 vi.mock("@/components/connection/ConnectionGroupBadge.vue", () => ({ default: passthrough("span") }));
 
 import SqlFileExecutionDialog from "./SqlFileExecutionDialog.vue";
@@ -275,6 +280,7 @@ beforeEach(() => {
   mocks.editorSettings.confirmDangerousSqlExecution = true;
   mocks.getConfig.mockImplementation((id: string) => mocks.connections.find((c) => c.id === id));
   mocks.ensureConnected.mockResolvedValue(undefined);
+  mocks.connectionRevision = 0;
   mocks.fetchSqlFileTargetOptions.mockImplementation(async (id: string) => (id === "pg-1" ? ["warehouse", "reporting"] : ["app", "analytics"]));
   mocks.listSchemas.mockResolvedValue(["bi", "public"]);
   mocks.highlight.mockImplementation((sql: string) => sql);
@@ -314,6 +320,126 @@ afterEach(() => {
   app = null;
   root?.remove();
   root = null;
+});
+
+describe("SqlFileExecutionDialog GaussDB database creation", () => {
+  const statement = 'CREATE DATABASE "Sales; Q1";';
+  const sql = `CREATE DATABASE "Sales; Q1" DBCOMPATIBILITY = 'MYSQL';`;
+
+  function modePicker() {
+    return root!.querySelector("[data-gaussdb-create-mode]")!.closest<HTMLElement>("[data-select-value]")!;
+  }
+
+  async function openDatabaseForm(mode = "MYSQL") {
+    mocks.connections = reactive([
+      { id: "gauss-1", name: "GaussDB", db_type: "gaussdb", driver_profile: "gaussdb", database: "app", host: "local", is_production: true },
+      { id: "gauss-2", name: "Other", db_type: "gaussdb", database: "app" },
+    ]);
+    mocks.buildCreateDatabaseSql.mockResolvedValue(statement);
+    mocks.executeQuery.mockResolvedValue({ rows: [], columns: [] });
+    mountDialog({ prefillConnectionId: "gauss-1" });
+    await flush();
+    root!.querySelector<HTMLButtonElement>("[data-sql-file-new-database]")!.click();
+    await nextTick();
+    const input = root!.querySelector<HTMLInputElement>("[data-sql-file-new-database-form] input")!;
+    input.value = "Sales; Q1";
+    input.dispatchEvent(new Event("input"));
+    if (mode) modePicker().querySelector<HTMLElement>(`[data-select-item="${mode}"]`)!.click();
+    await nextTick();
+    expect(modePicker().dataset.selectValue).toBe(mode || "default");
+    return findButton("sqlFile.newDatabaseCreate");
+  }
+
+  it("clears the compatibility selection on connection change and builds the default SQL for the new target", async () => {
+    const create = await openDatabaseForm();
+    root!.querySelector<HTMLElement>('[data-sql-file-connection] [data-select-item="gauss-2"]')!.click();
+    await flush();
+    expect(modePicker().dataset.selectValue).toBe("default");
+    create.click();
+    await flush();
+    expect(mocks.requestConfirmation).not.toHaveBeenCalled();
+    expect(mocks.executeQuery.mock.calls).toEqual([["gauss-2", "", statement]]);
+  });
+
+  it("keeps the selected mode across database info refreshes and executes only the confirmed SQL", async () => {
+    const create = await openDatabaseForm();
+    mocks.ensureConnected.mockImplementationOnce(async () => {
+      mocks.connectionRevision++;
+      mocks.connections[0] = { ...mocks.connections[0]!, database_info: { productName: "GaussDB" } };
+    });
+    mocks.requestConfirmation.mockResolvedValueOnce(false);
+    create.click();
+    await flush();
+    expect(mocks.requestConfirmation).toHaveBeenCalledWith(expect.objectContaining({ sql, connectionName: "GaussDB", database: "" }));
+    expect(mocks.executeQuery).not.toHaveBeenCalled();
+    expect(mocks.ensureVisibleDatabase).not.toHaveBeenCalled();
+    expect(modePicker().dataset.selectValue).toBe("MYSQL");
+
+    mocks.requestConfirmation.mockImplementationOnce(async () => {
+      mocks.connections[0] = { ...mocks.connections[0]!, database_info: { productVersion: "2" } };
+      return true;
+    });
+    mocks.fetchSqlFileTargetOptions.mockResolvedValueOnce(["app", "Sales; Q1"]);
+    create.click();
+    await flush();
+    expect(mocks.requestConfirmation).toHaveBeenCalledTimes(2);
+    expect(mocks.requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({ sql }));
+    expect(mocks.executeQuery.mock.calls).toEqual([["gauss-1", "", sql]]);
+    expect(mocks.ensureVisibleDatabase).toHaveBeenCalledWith("gauss-1", "Sales; Q1");
+    expect(mocks.loadDatabases).toHaveBeenCalledWith("gauss-1", { force: true });
+    expect(root!.querySelector('[data-select-value="Sales; Q1"]')).not.toBeNull();
+    expect(mocks.executeSqlFiles).not.toHaveBeenCalled();
+  });
+
+  it("does not build SQL for a different server bound to the same ID during connection", async () => {
+    const create = await openDatabaseForm();
+    mocks.ensureConnected.mockImplementationOnce(async () => {
+      mocks.connections[0]!.host = "other";
+    });
+    create.click();
+    await flush();
+    expect(create.disabled).toBe(false);
+    expect(mocks.buildCreateDatabaseSql).not.toHaveBeenCalled();
+    expect(mocks.requestConfirmation).not.toHaveBeenCalled();
+    expect(mocks.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("rejects SQL built before a connection became production", async () => {
+    const create = await openDatabaseForm();
+    mocks.connections[0]!.is_production = false;
+    mocks.buildCreateDatabaseSql.mockImplementationOnce(async () => {
+      mocks.connections[0]!.is_production = true;
+      return statement;
+    });
+    create.click();
+    await flush();
+    expect(mocks.buildCreateDatabaseSql).toHaveBeenCalledOnce();
+    expect(mocks.requestConfirmation).not.toHaveBeenCalled();
+    expect(mocks.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it.each(["connection", "round trip", "server", "production", "session", "mode"])("rejects late approval after the %s changes", async (change) => {
+    const create = await openDatabaseForm(change === "mode" || change === "round trip" ? "" : "MYSQL");
+    let decide!: (confirmed: boolean) => void;
+    mocks.requestConfirmation.mockReturnValueOnce(new Promise<boolean>((resolve) => (decide = resolve)));
+    create.click();
+    await vi.waitFor(() => expect(mocks.requestConfirmation).toHaveBeenCalledOnce());
+    if (change === "connection" || change === "round trip") {
+      root!.querySelector<HTMLElement>('[data-sql-file-connection] [data-select-item="gauss-2"]')!.click();
+      await nextTick();
+      if (change === "round trip") root!.querySelector<HTMLElement>('[data-sql-file-connection] [data-select-item="gauss-1"]')!.click();
+    }
+    if (change === "server") mocks.connections[0]!.host = "other";
+    if (change === "production") mocks.connections[0]!.is_production = false;
+    if (change === "session") mocks.connectionRevision++;
+    if (change === "mode") modePicker().querySelector<HTMLElement>('[data-select-item="PG"]')!.click();
+    decide(true);
+    await flush();
+    expect(mocks.executeQuery).not.toHaveBeenCalled();
+    expect(mocks.ensureVisibleDatabase).not.toHaveBeenCalled();
+    expect(mocks.loadDatabases).not.toHaveBeenCalled();
+    expect(create.disabled).toBe(false);
+  });
 });
 
 describe("SqlFileExecutionDialog execute in new tabs and per-file target overrides (#14644)", () => {

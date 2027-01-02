@@ -2680,6 +2680,66 @@ describe("query execution ownership", () => {
     expect(vi.mocked(api.executeInManualTransaction).mock.calls[0]?.[0]).toBe("sqlserver-txn-next");
     expect(tab.txnSessionId).toBe("sqlserver-txn-next");
   });
+  it.each(["mysql", "oracle", "postgres"] as const)("dispatches %s SQL without waiting for a connection health probe", async (dbType) => {
+    const { store, id } = setupSql(dbType);
+    const probe = deferred<void>();
+    vi.mocked(useConnectionStore().ensureConnected).mockImplementation((_id, options) => (options?.verifyHealth === false ? Promise.resolve() : probe.promise));
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([emptyResult()]);
+    const running = store.executeTabSql(id, "SELECT 1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    await running;
+  });
+
+  it.each([
+    ["never arrives in time", 3_000, 1_000],
+    ["arrives just in time but late enough to be felt", 950, 950],
+  ])("holds only the first statement when table metadata %s", async (_case, slowDelayMs, firstWaitMs) => {
+    clearTableMetadataCache();
+    const { store, id } = setupSql("mysql");
+    useConnectionStore().connections[0]!.query_timeout_secs = 60;
+    let metadataDelayMs = slowDelayMs;
+    const reply = <T>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), metadataDelayMs));
+    const column = (name: string, primary: boolean) => ({ name, data_type: "int", is_nullable: false, column_default: null, is_primary_key: primary, extra: null });
+    vi.mocked(api.getColumns).mockImplementation(() => reply([column("id", true), column("name", false)]));
+    vi.mocked(api.listIndexes).mockImplementation(() => reply([{ name: "PRIMARY", columns: ["id"], is_unique: true, is_primary: true }]));
+    vi.mocked(api.executeMulti).mockImplementation(async () => [{ ...emptyResult(), columns: ["name"], rows: [["Ada"]] }]);
+    const sent = () => vi.mocked(api.executeMulti).mock.calls.map((call) => call[2]);
+    const expireMetadata = () => vi.advanceTimersByTimeAsync(60_000);
+    const sql = "SELECT name FROM users";
+
+    const first = store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(firstWaitMs - 1);
+    expect(sent()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await first;
+    expect(sent()).toHaveLength(1);
+
+    // The next statements do not wait again, whichever table they read.
+    for (const table of ["users", "loans"]) {
+      await expireMetadata();
+      const before = sent().length;
+      const next = store.executeTabSql(id, `SELECT name FROM ${table}`);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent().slice(before)).toEqual([`SELECT name FROM ${table}`]);
+      await next;
+    }
+
+    // Once the connection delivers quickly again, a cold statement waits for
+    // the primary key and stays editable.
+    await expireMetadata();
+    metadataDelayMs = 200;
+    await store.executeTabSql(id, sql);
+    await expireMetadata();
+    const before = sent().length;
+    const last = store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(sent()).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    await last;
+    expect(sent()[before]).toMatch(/`?id`?/);
+  });
+
   it("does not publish a delayed result after switching away and back to the same connection", async () => {
     const { store, id, tab } = setupSql();
     const pending = deferred<Awaited<ReturnType<typeof api.executeMulti>>>();

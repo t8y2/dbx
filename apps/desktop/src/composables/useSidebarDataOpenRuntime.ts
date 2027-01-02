@@ -1,4 +1,4 @@
-import { canShareMysqlTableRead } from "@/lib/table/mysqlTableOpen";
+import { canShareMysqlTableRead, isMysqlBaseTableType } from "@/lib/table/mysqlTableOpen";
 import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { nextTick } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -428,7 +428,7 @@ export function useSidebarDataOpenRuntime() {
         logPhase("metadata-started", { tabId });
       }
 
-      const mysqlPreview = config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !deferTableMetaRefresh && defaultSortMode === "none";
+      const mysqlPreview = config?.db_type === "mysql" && effectiveDbType === "mysql" && isMysqlBaseTableType(tableType) && !deferTableMetaRefresh && defaultSortMode === "none";
       const nativePreview = canPreviewNativeTable(config, effectiveDbType, tableType, defaultSortMode, savedQuery?.whereInput, savedQuery?.orderBy);
       const preview = shouldRefreshTableMeta && (mysqlPreview || nativePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
       const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady, sharedMysqlRead && !config.mysql_connection_limit) : undefined;

@@ -1003,13 +1003,14 @@ fn sql_contains_locking_clause(sql: &str, dialect: &dyn sqlparser::dialect::Dial
 // Unlike `classify_sql_risk*` (keyword fallback on parse failure may answer
 // ReadOnly), the proof below is fail-closed end to end: the parse must succeed
 // and yield exactly one statement, no write-capable construct may appear, and
-// every called function must be an allowlisted pure builtin. The outcome only
-// drives commit/rollback button visibility in manual transaction mode — it is
-// a heuristic, never a security boundary (PG custom operators/casts and MySQL
+// every called function must be an allowlisted pure builtin. The outcome drives
+// commit/rollback button visibility in manual transaction mode and decides which
+// MySQL statements may be sent again after a lost connection — it is a
+// heuristic, never a security boundary (PG custom operators/casts and MySQL
 // UDFs can hide arbitrary side effects static syntax cannot see).
 // ---------------------------------------------------------------------------
 
-/// Strict manual-transaction UX proof outcome. UI-only.
+/// Outcome of the strict read-only proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadProof {
     /// DBX's strict heuristic is satisfied for this statement.
@@ -1319,6 +1320,64 @@ pub fn prove_read_only_for_database(sql: &str, database_type: DatabaseType) -> R
         }
         _ => ReadProof::Unproven,
     }
+}
+
+/// Whether a MySQL statement may be sent again, on another connection, when the
+/// connection it was sent on got lost before the reply arrived.
+///
+/// Nobody knows then whether the server executed it, so this asks for more than
+/// "not a write": `SET`, `GET_LOCK()` or a stored function change something
+/// without a write keyword. What the read-only proof cannot rule out is not
+/// repeatable. Neither is a read of something the server keeps per connection,
+/// such as `@total` or `SHOW WARNINGS`: a new connection answers it differently.
+/// (`LAST_INSERT_ID()` and the like are not on the proof's function list.)
+pub fn mysql_statement_is_repeatable(sql: &str) -> bool {
+    // The proof parses the statement, which takes long for a large `INSERT`.
+    const READS: &[&str] = &["SELECT", "WITH", "SHOW", "DESCRIBE", "EXPLAIN"];
+    crate::sql::starts_with_executable_sql_keyword_for_database(sql, READS, DatabaseType::Mysql)
+        && prove_read_only_for_database(sql, DatabaseType::Mysql) == ReadProof::ProvenReadOnly
+        && !mysql_statement_reads_session_state(sql)
+}
+
+fn mysql_statement_reads_session_state(sql: &str) -> bool {
+    let dialect = resolve_dialect("mysql");
+    let Ok(tokens) = Tokenizer::new(dialect.as_ref(), sql).tokenize() else { return true };
+    // User and system variables. Quoted text keeps its quotes here.
+    if tokens.iter().any(|token| token.to_string().starts_with('@')) {
+        return true;
+    }
+    // `SHOW WARNINGS` and everything else the parser has no name for is a
+    // `ShowVariable`.
+    Parser::parse_sql(dialect.as_ref(), sql).map_or(true, |statements| {
+        statements.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::ShowVariable { .. } | Statement::ShowVariables { .. } | Statement::ShowStatus { .. }
+            )
+        })
+    })
+}
+
+/// Statements after which a plain read on the same connection still returns
+/// what it would return on a new one.
+const MYSQL_SESSION_NEUTRAL_KEYWORDS: &[&str] = &[
+    "ALTER", "BEGIN", "COMMIT", "CREATE", "DELETE", "DESCRIBE", "DROP", "EXPLAIN", "INSERT", "RENAME", "REPLACE",
+    "ROLLBACK", "SELECT", "SHOW", "START", "TABLE", "TRUNCATE", "UPDATE", "USE", "VALUES", "WITH",
+];
+
+/// Whether a repeatable read may return something else on a new MySQL connection
+/// once the statement `sql` ran on the current one: after `SET time_zone`,
+/// `CREATE TEMPORARY TABLE`, a `CALL`, and everything not known to be harmless.
+///
+/// User variables, locks and the last insert id do not count, because a
+/// repeatable read cannot see them. DBX selects the database of every statement
+/// itself, and tracks open transactions separately.
+pub fn mysql_statement_changes_session(sql: &str) -> bool {
+    let starts_with = |keywords: &[&str]| {
+        crate::sql::starts_with_executable_sql_keyword_for_database(sql, keywords, DatabaseType::Mysql)
+    };
+    !starts_with(MYSQL_SESSION_NEUTRAL_KEYWORDS)
+        || (starts_with(&["CREATE"]) && crate::sql::contains_ascii_case_insensitive(sql, "temporary"))
 }
 
 /// Oracle keywords/reserved words that make a statement unprovable. These are
@@ -1775,6 +1834,88 @@ mod tests {
                 ReadProof::Unproven,
                 "expected unproven: {sql}"
             );
+        }
+    }
+
+    #[test]
+    fn only_reads_that_any_mysql_connection_answers_alike_are_repeatable() {
+        for sql in [
+            "SELECT * FROM loan WHERE email = 'a@b.c' AND note = '\\'' ORDER BY id LIMIT 100",
+            "SELECT `@odd name`, COUNT(*) FROM loan GROUP BY 1",
+            "WITH open AS (SELECT id FROM loan) SELECT MAX(id) FROM open;",
+            "SHOW TABLES",
+            "SHOW CREATE TABLE loan",
+            "DESC loan",
+            "EXPLAIN SELECT * FROM loan",
+        ] {
+            assert!(mysql_statement_is_repeatable(sql), "{sql}");
+        }
+        for sql in [
+            // Change the session without a write keyword.
+            "SET time_zone = '+03:00'",
+            "SET @total = 1",
+            "SET NAMES latin1",
+            "USE archive",
+            "SELECT @total := 1",
+            "SELECT id INTO @last FROM loan LIMIT 1",
+            "SELECT LAST_INSERT_ID(42)",
+            "SELECT GET_LOCK('loan', 0)",
+            "SELECT RELEASE_LOCK('loan')",
+            "SELECT * FROM loan FOR UPDATE",
+            // May do anything.
+            "SELECT next_loan_number()",
+            "SELECT loans.next_number()",
+            "CALL close_day()",
+            "EXPLAIN ANALYZE SELECT * FROM loan",
+            "SELECT /*! SLEEP(1), */ 1",
+            // Depend on what the connection did before.
+            "SELECT @total",
+            "SELECT '\\'', @total",
+            "SELECT @@session.sql_mode",
+            "SELECT LAST_INSERT_ID()",
+            "SELECT FOUND_ROWS()",
+            "SELECT ROW_COUNT()",
+            "SELECT CONNECTION_ID()",
+            "SHOW WARNINGS",
+            "SHOW ERRORS",
+            "SHOW VARIABLES LIKE 'sql_mode'",
+            "SHOW STATUS",
+            // Several statements, writes, and what the parser does not know.
+            "SELECT 1; SELECT 2",
+            "UPDATE loan SET state = 1",
+            "SELEC 1",
+            "",
+        ] {
+            assert!(!mysql_statement_is_repeatable(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn statements_that_change_what_later_reads_return_are_recognized() {
+        for sql in [
+            "SELECT * FROM loan",
+            "(SELECT 1) UNION (SELECT 2)",
+            "INSERT INTO loan (note) VALUES ('temporary')",
+            "/* temporary */ update loan set state = 1",
+            "CREATE TABLE archive (id INT)",
+            "DROP TEMPORARY TABLE loan",
+            "ALTER TABLE loan ADD COLUMN note TEXT",
+            "COMMIT",
+            "USE archive",
+        ] {
+            assert!(!mysql_statement_changes_session(sql), "{sql}");
+        }
+        for sql in [
+            "SET time_zone = '+03:00'",
+            "-- utc\nset session sql_mode = ''",
+            "/*!40101 SET NAMES utf8mb4 */",
+            "create /* for the report */ temporary table loan as select 1 as id",
+            "CALL close_day()",
+            "EXECUTE statement",
+            "LOCK TABLES loan READ",
+            "",
+        ] {
+            assert!(mysql_statement_changes_session(sql), "{sql}");
         }
     }
 

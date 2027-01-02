@@ -14,7 +14,8 @@ import type { ConnectionConfig, QueryTab } from "@/types/database";
 const config: ConnectionConfig = { id: "test", name: "MySQL", db_type: "mysql", driver_profile: "mysql", host: "localhost", port: 3306, username: "test", password: "" };
 const target = { connectionId: config.id, database: "db", tableName: "items", tableType: "TABLE" };
 const openers = {
-  sidebar: () => useSidebarDataOpenRuntime().openData({ ...target, id: "node", type: "table", label: target.tableName }),
+  // The sidebar passes on the type the server lists, information_schema's spelling.
+  sidebar: () => useSidebarDataOpenRuntime().openData({ ...target, id: "node", type: "table", label: target.tableName, tableType: "BASE TABLE" }),
   navigation: () => useNavigationTargets({ showDatabaseSearchDialog: { value: false }, showDiagramDialog: { value: false }, showFieldLineageDialog: { value: false } }).openTableTarget(target),
 };
 
@@ -188,6 +189,7 @@ it("excludes transaction state, views, sorting, editor tabs and compatibility dr
   for (const change of [{ autoCommit: false }, { txnSessionId: "txn" }, { autoCommitOpenTransaction: true }, { mode: "query" as const }]) {
     expect(canShareMysqlTableRead(config, "mysql", { ...tab, ...change }, "TABLE", "none")).toBe(false);
   }
+  for (const tableType of ["TABLE", "BASE TABLE"]) expect(canShareMysqlTableRead(config, "mysql", tab, tableType, "none")).toBe(true);
   expect(canShareMysqlTableRead(config, "mysql", tab, "VIEW", "none")).toBe(false);
   expect(canShareMysqlTableRead(config, "mysql", tab, "TABLE", "database")).toBe(false);
   expect(canShareMysqlTableRead(config, "mysql", tab, "TABLE", "none", undefined, "id DESC")).toBe(false);

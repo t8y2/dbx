@@ -709,6 +709,23 @@ export function buildNacosSideBySideDiff(before: string, after: string): NacosSi
   return rows;
 }
 
+export function buildNacosMergeDraft(before: string, rows: NacosSideBySideDiffRow[], selected: ReadonlySet<number>): string {
+  if (!selected.size) return before;
+  // 未选的行沿用目标内容，新增行使用目标的换行符，不把对齐用的空位复制进配置。
+  const endings = before.match(/\r\n|\r|\n/g) ?? [];
+  const lines: string[] = [];
+  let previousEnding = "";
+  rows.forEach((row, index) => {
+    const incoming = selected.has(index);
+    if ((incoming ? row.rightType : row.leftType) === "padding") return;
+    if (lines.length) lines.push(previousEnding || endings[0] || "\n");
+    lines.push(incoming ? row.rightContent : row.leftContent);
+    previousEnding = row.leftLineNumber == null ? "" : (endings[row.leftLineNumber - 1] ?? "");
+  });
+  if (lines.length && /[\r\n]$/.test(before)) lines.push(previousEnding || endings[0] || "\n");
+  return lines.join("");
+}
+
 function visibleInlineSegments(content: string, segments: NacosInlineSegment[]): NacosInlineSegment[] {
   return segments.length ? segments : [{ value: content, changed: false }];
 }

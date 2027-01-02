@@ -30,20 +30,77 @@ pub struct BackgroundStatus {
 }
 
 impl BackgroundBackup {
-    pub fn new(state: Arc<AppState>, data_dir: PathBuf, app_identifier: String) -> Result<Self, String> {
+    pub async fn new(state: Arc<AppState>, data_dir: PathBuf, app_identifier: String) -> Result<Self, String> {
         let service = BackupService::new(state, &data_dir, None);
         let stop = CancellationToken::new();
+        Self::with_mode(service, data_dir, app_identifier, stop, crate::data_dir::is_portable_mode()).await
+    }
+
+    async fn with_mode(
+        service: BackupService,
+        data_dir: PathBuf,
+        app_identifier: String,
+        stop: CancellationToken,
+        portable: bool,
+    ) -> Result<Self, String> {
         let directory = data_dir.join("database-backups");
-        std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
         let lease = directory.join(format!("ui-{}.lease", uuid::Uuid::new_v4().simple()));
-        std::fs::write(&lease, b"1").map_err(|e| e.to_string())?;
+        let start_worker = !portable
+            || marker(&data_dir).try_exists().map_err(|e| e.to_string())?
+            || service.store.needs_worker().await.unwrap_or_else(|error| {
+                log::warn!("[database-backup] could not inspect portable backup state: {error}");
+                // Keep the normal worker and command error paths for unreadable existing stores.
+                true
+            });
+        let worker = if start_worker { Some(Self::start_worker(&service, &data_dir, &stop, &lease)?) } else { None };
+        Ok(Self { service, data_dir, app_identifier, stop, worker: tokio::sync::Mutex::new(worker), lease })
+    }
+
+    async fn prepare(&self, command: Option<&BackupCommand>) -> Result<Option<serde_json::Value>, String> {
+        let mut worker = self.worker.lock().await;
+        if self.stop.is_cancelled() {
+            return Err("Backup service is stopping".into());
+        }
+        if worker.is_none() {
+            match command {
+                Some(BackupCommand::Snapshot) => {
+                    if !self.service.store.state_exists()? {
+                        return Ok(Some(serde_json::json!({
+                            "runs": [], "schedules": [], "queuedRunIds": [], "heartbeat": null, "migrated": false,
+                            "destinationRoot": null
+                        })));
+                    }
+                    return Ok(None);
+                }
+                Some(BackupCommand::Migrate { migration })
+                    if migration.schedules.is_empty() && migration.runs.is_empty() =>
+                {
+                    // With no store, keep migrated=false so a subsequent legacy schedule can be imported.
+                    return Ok((!self.service.store.state_exists()?).then_some(serde_json::Value::Null));
+                }
+                Some(BackupCommand::Preview { .. }) => return Ok(None),
+                _ => {}
+            }
+            *worker = Some(Self::start_worker(&self.service, &self.data_dir, &self.stop, &self.lease)?);
+        }
+        Ok(None)
+    }
+
+    fn start_worker(
+        service: &BackupService,
+        data_dir: &Path,
+        stop: &CancellationToken,
+        lease: &Path,
+    ) -> Result<tokio::task::JoinHandle<()>, String> {
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        std::fs::create_dir_all(data_dir.join("database-backups")).map_err(|e| e.to_string())?;
+        std::fs::write(lease, b"1").map_err(|e| e.to_string())?;
         command
             .arg("--ui-backup-worker")
             .arg("--data-dir")
-            .arg(&data_dir)
+            .arg(data_dir)
             .arg("--ui-lease")
-            .arg(&lease)
+            .arg(lease)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -59,7 +116,7 @@ impl BackgroundBackup {
         }
         let mut child = UiWorker { command, child: None, retry_at: None };
         child.ensure_running(Instant::now());
-        let heartbeat_lease = lease.clone();
+        let heartbeat_lease = lease.to_owned();
         let heartbeat_stop = stop.clone();
         let supervise_child = async move {
             loop {
@@ -76,7 +133,7 @@ impl BackgroundBackup {
             // Keep renewing the child lease even while the desktop is completing a backup.
             tokio::join!(supervise_child, standby.serve_desktop_standby(standby_stop));
         });
-        Ok(Self { service, data_dir, app_identifier, stop, worker: tokio::sync::Mutex::new(Some(worker)), lease })
+        Ok(worker)
     }
 
     pub async fn shutdown(&self) {
@@ -137,6 +194,9 @@ pub async fn database_backup_command(
     state: tauri::State<'_, BackgroundBackup>,
     command: BackupCommand,
 ) -> Result<serde_json::Value, String> {
+    if let Some(value) = state.prepare(Some(&command)).await? {
+        return Ok(value);
+    }
     state.service.command(command).await
 }
 
@@ -145,6 +205,9 @@ pub async fn database_backup_background(
     state: tauri::State<'_, BackgroundBackup>,
     enabled: Option<bool>,
 ) -> Result<BackgroundStatus, String> {
+    if enabled == Some(true) {
+        state.prepare(None).await?;
+    }
     let data_dir = state.data_dir.clone();
     let app_identifier = state.app_identifier.clone();
     tokio::task::spawn_blocking(move || {
@@ -560,6 +623,64 @@ mod tests {
         assert_eq!(registrations, 1);
         assert!(resume_registration(directory.path(), |_| Err("upgrade registration failed".into())).is_err());
         assert!(marker(directory.path()).exists());
+    }
+
+    #[tokio::test]
+    async fn idle_portable_snapshot_and_empty_migration_do_not_touch_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let service = BackupService::new(Arc::new(AppState::new(storage)), dir.path(), None);
+        let backup =
+            BackgroundBackup::with_mode(service, dir.path().to_owned(), String::new(), CancellationToken::new(), true)
+                .await
+                .unwrap();
+        let empty = BackupCommand::Migrate { migration: Default::default() };
+        for _ in 0..2 {
+            let value = backup.prepare(Some(&BackupCommand::Snapshot)).await.unwrap().unwrap();
+            let snapshot: dbx_core::scheduled_backup::BackupSnapshot = serde_json::from_value(value).unwrap();
+            assert!(!snapshot.migrated && snapshot.runs.is_empty() && snapshot.schedules.is_empty());
+            assert_eq!(backup.prepare(Some(&empty)).await.unwrap(), Some(serde_json::Value::Null));
+        }
+        assert!(backup.worker.lock().await.is_none());
+        backup.shutdown().await;
+        assert!(backup.prepare(None).await.is_err());
+        assert!(!dir.path().join("database-backups").exists());
+    }
+
+    #[tokio::test]
+    async fn portable_worker_stays_idle_for_backup_state_created_by_older_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let service = BackupService::new(Arc::new(AppState::new(storage)), dir.path(), None);
+        let backup_dir = dir.path().join("database-backups");
+        std::fs::create_dir(&backup_dir).unwrap();
+
+        for has_state in [false, true] {
+            if has_state {
+                service.store.migrate(Default::default()).await.unwrap();
+            }
+            let backup = BackgroundBackup::with_mode(
+                service.clone(),
+                dir.path().to_owned(),
+                String::new(),
+                CancellationToken::new(),
+                true,
+            )
+            .await
+            .unwrap();
+            let command = BackupCommand::Snapshot;
+            let value = match backup.prepare(Some(&command)).await.unwrap() {
+                Some(value) => value,
+                None => backup.service.command(command).await.unwrap(),
+            };
+            let snapshot: dbx_core::scheduled_backup::BackupSnapshot = serde_json::from_value(value).unwrap();
+            assert_eq!(snapshot.migrated, has_state);
+            assert!(snapshot.schedules.is_empty() && snapshot.runs.is_empty());
+            assert!(backup.worker.lock().await.is_none());
+            assert!(!backup.lease.exists());
+            assert_eq!(service.store.state_exists().unwrap(), has_state);
+            backup.shutdown().await;
+        }
     }
 
     #[tokio::test]

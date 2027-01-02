@@ -4,14 +4,32 @@ import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
+import java.sql.SQLInvalidAuthorizationSpecException;
 import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.util.concurrent.CancellationException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentRpcErrorTest {
+    @Test
+    void expirationRequiresTheTypedRejectionAndPreservesTheServerState() {
+        for (String state : java.util.List.of("01000", "08P02")) {
+            JsonObject expired = errorData(new SQLInvalidAuthorizationSpecException("Expired", state),
+                AgentProtocol.METHOD_TEST_CONNECTION, "fixture");
+            assertEquals(state, expired.get("sqlState").getAsString());
+            assertFalse(expired.get("retryable").getAsBoolean());
+            JsonObject regular = errorData(new SQLException("Other failure", state),
+                AgentProtocol.METHOD_OPEN_SESSION, "fixture");
+            assertTrue(regular.get("retryable").getAsBoolean());
+        }
+        JsonObject other = errorData(new SQLInvalidAuthorizationSpecException("Other authorization error", "28000"),
+            AgentProtocol.METHOD_CONNECT, "fixture");
+        assertTrue(other.get("retryable").getAsBoolean());
+    }
+
     @Test
     void explicitExceptionCapabilityRejectionKeepsRequestNotStartedSemantics() {
         JsonObject data = errorData(AgentRpcError.requestRejected("Exception flags are unavailable in this version"),

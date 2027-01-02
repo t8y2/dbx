@@ -80,12 +80,25 @@ async function mountEditor(existingPrimaryKey?: TableStructureEditorDraft["exist
   };
 }
 
-it("keeps a pending composite key reorder when returning to the columns tab", async () => {
+it("keeps a pending composite key reorder when returning to the columns tab", async ({ onTestFinished }) => {
+  // 主键草稿的 SQL 预览也会读取约束，先单独验证禁用的删除按钮不会发起读取。
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const editor = await mountEditor({ name: pk.name, originalColumns: names, columns: [...names].reverse() });
   try {
     expect(editor.drop().disabled).toBe(true);
     editor.drop().click();
+    await vi.advanceTimersByTimeAsync(0);
     expect(api.listConstraints).not.toHaveBeenCalled();
+
+    await vi.runOnlyPendingTimersAsync();
+    expect(api.listConstraints).toHaveBeenCalledOnce();
+    expect(editor.drop().disabled).toBe(true);
+    editor.drop().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.listConstraints).toHaveBeenCalledOnce();
   } finally {
     editor.dispose();
   }
@@ -117,13 +130,17 @@ it("keeps a column edit made while the primary key metadata is loading", async (
     );
     editor.drop().click();
     await vi.waitFor(() => expect(api.getColumns).toHaveBeenCalledOnce());
-    const name = editor.host.querySelector<HTMLInputElement>("[data-column-name-input]")!;
+    // 虚拟列表的 DOM 顺序会变化，编辑和回读都按草稿中的列位置定位。
+    const columnName = (index: number) => editor.host.querySelector<HTMLInputElement>(`[data-column-row-index="${index}"][data-column-row-active="true"] [data-column-name-input]`)!;
+    const name = columnName(0);
+    expect(name.value).toBe(names[0]);
     expect(name.disabled).toBe(false);
     name.value = "CHANGED";
     name.dispatchEvent(new Event("input", { bubbles: true }));
     finish();
     await vi.waitFor(() => expect(readOracleIndexSnapshot).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(editor.host.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("CHANGED"));
+    await vi.waitFor(() => expect(columnName(0).value).toBe("CHANGED"));
+    expect(columnName(1).value).toBe(names[1]);
     expect(editor.drop().disabled).toBe(true);
     expect(editor.host.querySelector('[data-test="existing-primary-key-apply"]')).toBeNull();
   } finally {

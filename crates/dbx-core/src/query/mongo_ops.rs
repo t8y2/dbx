@@ -545,25 +545,26 @@ pub async fn mongo_count_documents_core(
     Ok(total)
 }
 
-/// Read MongoDB documents as relaxed Extended JSON for MongoDB transfer paths.
-#[allow(clippy::too_many_arguments)]
-pub async fn mongo_find_documents_extended_json_core(
+/// Read a transfer page in the view required by the target.
+pub(crate) async fn mongo_find_documents_for_transfer(
     state: &AppState,
     connection_id: &str,
     database: &str,
     collection: &str,
     skip: u64,
     limit: i64,
-    filter: Option<&str>,
-    projection: Option<&str>,
-    sort: Option<&str>,
+    sql_transfer: bool,
 ) -> Result<MongoDocumentResult, String> {
     ensure_document_pool(state, connection_id).await?;
     let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    let sort = Some(r#"{"_id":1}"#);
     let result = match &pool {
+        PoolKind::MongoDb(client) if sql_transfer => {
+            mongo_driver::find_documents_for_sql_transfer(client, database, collection, skip, limit, sort).await
+        }
         PoolKind::MongoDb(client) => {
             mongo_driver::find_documents_extended_json(
-                client, database, collection, skip, limit, filter, projection, sort, None,
+                client, database, collection, skip, limit, None, None, sort, None,
             )
             .await
         }
@@ -574,11 +575,10 @@ pub async fn mongo_find_documents_extended_json_core(
                 "collection": collection,
                 "skip": skip,
                 "limit": limit,
-                "filter": filter,
                 "sort": sort,
             });
-            if let Some(projection) = projection {
-                params["projection"] = serde_json::json!(projection);
+            if sql_transfer {
+                params["sql_transfer"] = serde_json::Value::Bool(true);
             }
             match client.mongo_find_documents_extended_json(params.clone()).await {
                 Ok(result) => Ok(result),

@@ -370,7 +370,7 @@ import {
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
-import { beginMcpStatusRequest, createMcpStatusRefresh, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, canInstallCliMcp, createMcpStatusRefresh, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
 import { mergeMcpToolsetSelection, setMcpToolsetEnabled, setMcpToolsEnabled, setMcpCategoryEnabled, type McpCapabilityCategoryId } from "@/lib/mcp/mcpToolCatalog";
@@ -8547,10 +8547,7 @@ const aiEndpointHint = computed(() => {
 const aiSupportsApiStyle = computed(() => !aiIsCliProvider.value && (aiEditProvider.value === "openai" || aiEditProvider.value === "openai-compatible" || aiEditProvider.value === "custom"));
 const aiSupportsAnthropicApiStyle = computed(() => aiEditProvider.value === "custom");
 const aiCliMcpNeedsInstall = computed(() => aiIsCliProvider.value && (!mcpStatus.value || !mcpStatus.value.installed));
-const aiCliMcpCanInstall = computed(() => {
-  const status = mcpStatus.value;
-  return !mcpInstalling.value && !mcpUninstalling.value && !!status?.npm_available && (!status.installed || status.update_available);
-});
+const aiCliMcpCanInstall = computed(() => !mcpInstalling.value && !mcpUninstalling.value && !mcpStatusLoading.value && !mcpStatusError.value && canInstallCliMcp(mcpStatus.value));
 const aiCliMcpActionLabel = computed(() => {
   if (!mcpStatus.value?.installed) return t("settings.mcpInstallButton");
   if (mcpStatus.value.update_available) return t("settings.mcpUpdateButton");
@@ -15071,12 +15068,17 @@ LIMIT 100;</pre>
                           {{ mcpStatusLabel }}
                         </Badge>
                       </div>
-                      <p class="leading-relaxed">
+                      <p v-if="aiIsQoderCli && isWindows()" class="leading-relaxed">{{ t("ai.qoderWindowsMcpScope") }}</p>
+                      <p v-else class="leading-relaxed">
                         {{
                           t("ai.cliMcpRequiredDescription", {
                             provider: aiCliProviderLabel,
                           })
                         }}
+                      </p>
+                      <p v-if="mcpInstallError && mcpInstallMessage" role="alert" class="select-text leading-relaxed text-destructive">
+                        {{ mcpInstallMessage }}
+                        <button type="button" class="ml-2 underline" @click="mcpInstallMessage = ''">{{ t("common.close") }}</button>
                       </p>
                       <p v-if="mcpStatus?.error || mcpStatusError" class="select-text leading-relaxed">
                         {{ mcpStatusError || mcpStatus?.error }}

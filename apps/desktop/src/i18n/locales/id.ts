@@ -4584,6 +4584,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "Percobaan ulang maksimum disimpan",
     cliMcpRequiredTitle: "DBX MCP Server diperlukan",
     cliMcpRequiredDescription: "{provider} menggunakan DBX MCP Server untuk mengakses skema database dan alat kueri. Instal sebelum menggunakan provider ini di asisten AI.",
+    qoderWindowsMcpScope: "Status ini hanya untuk DBX MCP Server di Windows. Instalasi WSL tidak digunakan otomatis. Qoder CLI dan MCP harus terinstal di Windows. Anda bisa memeriksa ulang MCP setelah masuk ke Qoder CLI.",
     cliPath: "Path {provider}",
     cliPathHint: "Biarkan kosong untuk menggunakan {command} dari PATH. Masuk secara terpisah dengan {loginCommand}.",
     cliPathEnvError: "Path {provider} hanya boleh berisi path eksekutabel. Tambahkan variabel lingkungan di bawah.",

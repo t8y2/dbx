@@ -5444,6 +5444,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "บันทึกจำนวน Retry สูงสุดแล้ว",
     cliMcpRequiredTitle: "ต้องใช้ DBX MCP Server",
     cliMcpRequiredDescription: "{provider} ใช้ DBX MCP Server เพื่อเข้าถึง Schema ฐานข้อมูลและเครื่องมือ Query ติดตั้งก่อนใช้ Provider นี้ในผู้ช่วย AI",
+    qoderWindowsMcpScope: "ที่นี่แสดงเฉพาะสถานะ DBX MCP Server บน Windows และไม่ใช้โปรแกรมที่ติดตั้งใน WSL โดยอัตโนมัติ ต้องติดตั้งทั้ง Qoder CLI และ MCP บน Windows คุณตรวจสอบ MCP อีกครั้งได้หลังเข้าสู่ระบบ Qoder CLI",
     cliPath: "Path ของ {provider}",
     cliPathHint: "ปล่อยว่างเพื่อใช้ {command} จาก PATH ลงชื่อเข้าใช้แยกต่างหากด้วย {loginCommand}",
     cliPathEnvError: "Path ของ {provider} ควรมีเฉพาะ Path ของ Executable เพิ่ม Environment variables ด้านล่าง",

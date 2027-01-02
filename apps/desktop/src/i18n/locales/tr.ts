@@ -4236,6 +4236,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "En fazla yeniden deneme kaydedildi",
     cliMcpRequiredTitle: "DBX MCP Sunucusu gerekli",
     cliMcpRequiredDescription: "{provider}, veritabanı şemasına ve sorgu araçlarına erişmek için DBX MCP Sunucusu'nu kullanır. Bu sağlayıcıyı yapay zekâ asistanında kullanmadan önce kurun.",
+    qoderWindowsMcpScope: "Bu durum yalnızca Windows üzerindeki DBX MCP Server içindir. WSL kurulumları otomatik kullanılmaz. Qoder CLI ve MCP Windows üzerinde kurulu olmalıdır. Qoder CLI oturumunu açtıktan sonra MCP’yi yeniden denetleyebilirsiniz.",
     cliPath: "{provider} Yolu",
     cliPathHint: "PATH üzerindeki {command} komutunu kullanmak için boş bırakın. {loginCommand} ile ayrıca oturum açın.",
     cliPathEnvError: "{provider} yolu yalnızca çalıştırılabilir dosyanın yolunu içermelidir. Ortam değişkenlerini aşağıya ekleyin.",

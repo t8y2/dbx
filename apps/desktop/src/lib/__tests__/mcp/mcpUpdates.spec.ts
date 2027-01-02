@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComponentUpdates } from "@/composables/useComponentUpdates";
 import type { McpServerStatus } from "@/lib/backend/tauri";
-import { beginMcpStatusRequest, createMcpStatusRefresh, isLatestMcpStatusRequest, mcpUpdateAvailability, windowsMcpCmd } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, canInstallCliMcp, createMcpStatusRefresh, isLatestMcpStatusRequest, mcpUpdateAvailability, windowsMcpCmd } from "@/lib/mcp/mcpUpdateStatus";
 
 const api = vi.hoisted(() => ({
   checkMcpServerStatus: vi.fn<() => Promise<McpServerStatus>>(),
@@ -48,6 +48,20 @@ function status(overrides: Partial<McpServerStatus> = {}): McpServerStatus {
 describe("MCP update compatibility", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+  });
+
+  it.each(["win32-x64", "win32-arm64"] as const)("allows native MCP installation for a CLI provider without npm on %s", (platform) => {
+    const missing = status({ windows_native_platform: platform, installed: false, installation_source: null, current_version: null, update_available: false });
+    expect(canInstallCliMcp(missing)).toBe(true);
+    expect(canInstallCliMcp(status({ windows_native_platform: platform }))).toBe(true);
+    expect(canInstallCliMcp(status({ windows_native_platform: platform, update_available: false }))).toBe(false);
+  });
+
+  it("keeps an unknown desktop status disabled and preserves the npm fallback", () => {
+    expect(canInstallCliMcp(null)).toBe(false);
+    expect(canInstallCliMcp(status({ windows_native_platform: null }))).toBe(false);
+    expect(canInstallCliMcp(status({ npm_available: true, installation_source: "npm" }))).toBe(true);
+    expect(canInstallCliMcp(status({ npm_available: true, update_available: false }))).toBe(false);
   });
 
   it("distinguishes offline or legacy versions from confirmed no-update states", () => {

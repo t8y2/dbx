@@ -110,6 +110,7 @@ const {
   createDatabaseCharsetLoading,
   normalizeCreateDatabaseCharset,
   createDatabaseCollation,
+  sqlServerCollation,
   createDatabaseCollationOptionsForCharset,
   createDatabaseCollationsByCharset,
   createDatabaseUsers,
@@ -689,7 +690,22 @@ watch(
         <DialogTitle>{{ t("contextMenu.createDatabase") }}</DialogTitle>
       </DialogHeader>
       <Input v-model="createDatabaseName" :placeholder="t('contextMenu.createDatabaseNamePlaceholder')" @keydown.enter.prevent="confirmCreateDatabase" />
-      <div v-if="canSetCreateDatabaseCharset || canSetCreatePostgresEncoding" class="grid gap-2">
+      <div v-if="sqlServerCollation" class="grid gap-1.5">
+        <label class="text-xs font-medium text-muted-foreground">{{ t("contextMenu.createDatabaseCollation") }}</label>
+        <SearchableSelect
+          v-model="sqlServerCollation.selected"
+          :options="sqlServerCollation.options"
+          :placeholder="t('common.default')"
+          :search-placeholder="t('contextMenu.createDatabaseCollationSearchPlaceholder')"
+          :empty-text="t('contextMenu.createDatabaseCollationEmpty')"
+          :loading-text="t('contextMenu.createDatabaseCollationLoading')"
+          :loading="sqlServerCollation.loading"
+          clearable
+          trigger-class="h-9 w-full max-w-none justify-between border bg-background px-3 text-sm shadow-xs hover:bg-accent"
+          content-class="w-[var(--reka-popover-trigger-width)]"
+        />
+      </div>
+      <div v-else-if="canSetCreateDatabaseCharset || canSetCreatePostgresEncoding" class="grid gap-2">
         <div class="grid gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">{{ t("contextMenu.createDatabaseCharset") }}</label>
           <SearchableSelect

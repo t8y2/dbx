@@ -8387,6 +8387,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "选择列...",
     filter: "过滤条件",
     concurrent: "并发创建",
+    concurrentTableAccessConflict: "使用 CONCURRENTLY 的操作不能与表所有者或权限变更一起提交，请分开保存。",
     concurrentTooltip: "并发创建索引，避免阻塞写入。构建通常更慢，且不能在事务块内执行。",
     concurrentExistingIndexTooltip: "仅可用于新建索引。尚不支持并发重建已有索引（DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY）。",
     concurrentPartitionedTooltip: "分区父表不可用。PostgreSQL 拒绝在分区父表上并发建索引；请改为并发构建子索引后 attach。",

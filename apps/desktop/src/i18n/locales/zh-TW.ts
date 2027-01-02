@@ -6651,6 +6651,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "選擇欄位……",
     filter: "過濾條件",
     concurrent: "並行建立",
+    concurrentTableAccessConflict: "使用 CONCURRENTLY 的操作不能與資料表擁有者或權限變更一起提交，請分開儲存。",
     concurrentTooltip: "並行建立索引以避免封鎖寫入。通常需要更長時間，且無法在交易區塊內執行。",
     concurrentExistingIndexTooltip: "僅可用於新建索引。尚不支援並行重建既有索引（DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY）。",
     concurrentPartitionedTooltip: "分割父資料表不可用。PostgreSQL 拒絕在分割父資料表上並行建立索引；請改為並行建立子索引後再 attach。",

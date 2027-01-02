@@ -8237,6 +8237,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "เลือก Columns...",
     filter: "ตัวกรอง",
     concurrent: "CONCURRENTLY",
+    concurrentTableAccessConflict: "โปรดบันทึกการดำเนินการที่ใช้ CONCURRENTLY แยกจากการเปลี่ยนเจ้าของตารางหรือสิทธิ์",
     concurrentTooltip: "สร้าง Index แบบ CONCURRENTLY เพื่อหลีกเลี่ยงการบล็อกการเขียน โดยทั่วไปใช้เวลานานกว่าและทำงานภายใน Transaction Block ไม่ได้",
     concurrentExistingIndexTooltip: "ใช้ได้เฉพาะ Index ใหม่ ยังไม่รองรับการ Rebuild Index เดิมแบบ CONCURRENTLY (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY)",
     concurrentPartitionedTooltip: "ใช้ไม่ได้กับ Table แม่ที่แบ่ง Partition PostgreSQL ไม่รองรับการสร้าง Index แบบ CONCURRENTLY บน Table แม่ที่แบ่ง Partition ให้สร้าง Index ของ Table ลูกแบบ CONCURRENTLY แล้ว Attach แทน",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes } from "@/lib/table/concurrentIndexAvailability";
+import { getConcurrentIndexAvailability, isConcurrentStructureDdl, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes } from "@/lib/table/concurrentIndexAvailability";
 
 describe("getConcurrentIndexAvailability (Plan A scope guards)", () => {
   const base = {
@@ -131,5 +131,35 @@ describe("normalizeUnsupportedConcurrentIndexes", () => {
     const result = normalizeUnsupportedConcurrentIndexes(indexes, () => unavailable("partitioned"));
     expect(result.indexes).toEqual([{ id: "a", concurrently: false }]);
     expect(result.invalidatedIds).toEqual(["a"]);
+  });
+});
+
+describe("isConcurrentStructureDdl", () => {
+  it.each([
+    'CREATE UNIQUE INDEX CONCURRENTLY "idx" ON "public"."orders" (id);',
+    "drop index concurrently idx",
+    "ALTER TABLE items DETACH PARTITION items_2025 CONCURRENTLY;",
+    'alter table "public"."a" detach partition "archive"."a""b" /* end */ concurrently;',
+    "ALTER TABLE ONLY public.items DETACH PARTITION archive.items_2025 concurrently;",
+    "REINDEX TABLE CONCURRENTLY items;",
+    "REFRESH MATERIALIZED VIEW CONCURRENTLY mv;",
+  ])("detects non-transactional DDL in %s", (sql) => {
+    expect(isConcurrentStructureDdl(sql)).toBe(true);
+  });
+
+  it.each([
+    'GRANT SELECT ON TABLE "orders" TO "CONCURRENTLY";',
+    'ALTER TABLE "orders" OWNER TO "CONCURRENTLY";',
+    'ALTER TABLE "orders" DETACH PARTITION "archive"."CONCURRENTLY";',
+    "ALTER TABLE orders DETACH PARTITION archive.concurrently;",
+    "REINDEX TABLE public.concurrently;",
+    "DROP INDEX concurrently.idx;",
+    "REFRESH MATERIALIZED VIEW concurrently.mv;",
+    'ALTER TABLE "DETACH PARTITION x CONCURRENTLY" ADD COLUMN id int;',
+    'CREATE INDEX "CONCURRENTLY" ON orders (id);',
+    "ALTER TABLE orders DETACH PARTITION orders_2025 /* CONCURRENTLY */;",
+    "ALTER TABLE orders ALTER COLUMN note SET DEFAULT 'DETACH PARTITION p CONCURRENTLY';",
+  ])("ignores identifiers, literals and comments in %s", (sql) => {
+    expect(isConcurrentStructureDdl(sql)).toBe(false);
   });
 });

@@ -8422,6 +8422,7 @@ export default {
     includedColumnsPlaceholder: "Select columns...",
     filter: "Filter",
     concurrent: "Concurrent",
+    concurrentTableAccessConflict: "Save operations that use CONCURRENTLY separately from changes to the table owner or privileges.",
     concurrentTooltip: "Build the index concurrently to avoid blocking writes. This usually takes longer and cannot run inside a transaction block.",
     concurrentExistingIndexTooltip: "Available only for new indexes. Rebuilding an existing index concurrently (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY) is not supported yet.",
     concurrentPartitionedTooltip: "Not available on partitioned parent tables. PostgreSQL rejects concurrent index creation on partitioned parents; build child indexes concurrently and attach them instead.",

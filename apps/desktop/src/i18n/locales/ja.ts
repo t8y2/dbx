@@ -7537,6 +7537,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "列を選択...",
     filter: "フィルター",
     concurrent: "同時実行",
+    concurrentTableAccessConflict: "CONCURRENTLY を使う操作とテーブルの所有者または権限の変更は、別々に保存してください。",
     concurrentTooltip: "書き込みのブロックを避けるためにインデックスを同時実行で作成します。通常は時間がかかり、トランザクションブロック内では実行できません。",
     concurrentExistingIndexTooltip: "新規インデックスのみ利用可能です。既存インデックスの同時再構築（DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY）には未対応です。",
     concurrentPartitionedTooltip: "パーティション親テーブルでは利用できません。PostgreSQL はパーティション親テーブルへの同時インデックス作成を拒否します。子インデックスを同時作成してアタッチしてください。",

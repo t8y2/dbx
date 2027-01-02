@@ -6658,6 +6658,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "Pilih kolom...",
     filter: "Filter",
     concurrent: "Concurrent",
+    concurrentTableAccessConflict: "Simpan operasi dengan CONCURRENTLY secara terpisah dari perubahan pemilik atau hak akses tabel.",
     concurrentTooltip: "Buat indeks secara concurrent untuk menghindari pemblokiran penulisan. Ini biasanya memakan waktu lebih lama dan tidak dapat dijalankan di dalam blok transaksi.",
     concurrentExistingIndexTooltip: "Hanya tersedia untuk indeks baru. Membangun ulang indeks yang sudah ada secara concurrent (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY) belum didukung.",
     concurrentPartitionedTooltip: "Tidak tersedia pada tabel induk yang dipartisi. PostgreSQL menolak pembuatan indeks concurrent pada induk yang dipartisi; buat indeks anak secara concurrent lalu lampirkan sebagai gantinya.",

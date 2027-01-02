@@ -7604,6 +7604,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "Sélectionner des colonnes...",
     filter: "Filtre",
     concurrent: "Concurrent",
+    concurrentTableAccessConflict: "Enregistrez les opérations avec CONCURRENTLY séparément des modifications du propriétaire ou des privilèges de la table.",
     concurrentTooltip: "Construit l'index en concurrence pour éviter de bloquer les écritures. Cela prend généralement plus de temps et ne peut pas s'exécuter dans un bloc de transaction.",
     concurrentExistingIndexTooltip: "Disponible uniquement pour les nouveaux index. La reconstruction concurrente d'un index existant (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY) n'est pas encore prise en charge.",
     concurrentPartitionedTooltip: "Non disponible sur les tables parentes partitionnées. PostgreSQL refuse la création concurrente d'index sur les parents partitionnés ; construisez les index enfants en concurrence et attachez-les à la place.",

@@ -7971,6 +7971,7 @@ export default withEnglishFallback({
     includedColumnsPlaceholder: "Выберите столбцы...",
     filter: "Фильтр",
     concurrent: "Параллельно",
+    concurrentTableAccessConflict: "Сохраните операции с CONCURRENTLY отдельно от изменений владельца таблицы или прав доступа.",
     concurrentTooltip: "Создать индекс параллельно, чтобы не блокировать запись. Обычно это занимает больше времени и не может выполняться внутри блока транзакции.",
     concurrentExistingIndexTooltip: "Доступно только для новых индексов. Перестроение существующего индекса параллельно (DROP INDEX CONCURRENTLY + CREATE INDEX CONCURRENTLY) пока не поддерживается.",
     concurrentPartitionedTooltip: "Недоступно для секционированных родительских таблиц. PostgreSQL отклоняет параллельное создание индексов для секционированных родителей; создавайте индексы дочерних таблиц параллельно и присоединяйте их.",

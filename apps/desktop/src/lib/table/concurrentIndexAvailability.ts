@@ -1,3 +1,5 @@
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+
 /**
  * Pure decision helper for the PostgreSQL `CREATE INDEX CONCURRENTLY` checkbox
  * in the table structure editor (PR #6361).
@@ -40,6 +42,33 @@ export function getConcurrentIndexAvailability(input: ConcurrentIndexAvailabilit
   if (!input.partitionStatusKnown) return { enabled: false, reason: "unknown" };
   if (!input.supportsIndexConcurrent || !input.supportsCreateIndex) return { enabled: false, reason: "unsupported" };
   return { enabled: true };
+}
+
+/** Match the keyword in a PostgreSQL DDL clause, never inside an identifier, comment or literal. */
+export function isConcurrentStructureDdl(statement: string): boolean {
+  if (!/concurrently/i.test(statement)) return false;
+  const parts = tokenizeSqlSemantic(statement, "postgres", { nestedBlockComments: true })
+    .filter((token) => token.depth === 0 && token.kind !== "comment")
+    .map((token) => token.normalized);
+  const beforeName = (index: number) => parts[index] === "concurrently" && !!parts[index + 1] && ![";", "."].includes(parts[index + 1]);
+  if (parts[0] === "create" || parts[0] === "drop") {
+    const index = parts[1] === "unique" ? 2 : 1;
+    return parts[index] === "index" && beforeName(index + 1);
+  }
+  if (parts[0] === "alter" && parts[1] === "table") {
+    const detach = parts.findIndex((word, index) => word === "detach" && parts[index + 1] === "partition");
+    if (detach < 0) return false;
+    // Consume the partition name (possibly schema-qualified) before testing
+    // the flag. An unquoted partition can itself be named concurrently.
+    let afterName = detach + 3;
+    while (parts[afterName] === ".") afterName += 2;
+    return parts[afterName] === "concurrently";
+  }
+  if (parts[0] === "reindex") {
+    const relation = parts.findIndex((word) => ["index", "table", "database", "schema", "system"].includes(word));
+    return relation > 0 && beforeName(relation + 1);
+  }
+  return parts[0] === "refresh" && parts[1] === "materialized" && parts[2] === "view" && beforeName(3);
 }
 
 /**

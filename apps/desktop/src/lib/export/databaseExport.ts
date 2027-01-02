@@ -58,6 +58,7 @@ export interface BuildExportInsertStatementsOptions {
 
 export interface BuildExportSqlInsertOptions extends BuildExportInsertStatementsOptions {
   insertDialect?: SqlInsertDialect;
+  quoteIdentifiers?: boolean;
 }
 
 export interface BuildExportPageSqlOptions {

@@ -865,6 +865,46 @@ function sqlExclusionOptions(primaryKeyMode: DataGridExtractorOptions["sql"]["pr
   };
 }
 
+test("query INSERT downloads capture the extractor quote preference for the current page and complete result", async () => {
+  const download = installTextDownloadCapture();
+  const extractorOptions = sqlExclusionOptions("include");
+  const completeLocalResult: QueryResult = { columns: ["id", "name"], rows: [[1, "Ada"]], affected_rows: 0, execution_time_ms: 1, truncated: false, has_more: false };
+  apiMock.buildExportSqlInsert.mockResolvedValue("INSERT INTO users (id, name) VALUES (1, 'Ada');");
+  try {
+    const { composable } = buildExportHarness({ extractorOptions, completeLocalResult });
+    for (const enabled of [true, false, true]) {
+      extractorOptions.sql.quoteIdentifiers = enabled;
+      await composable.exportCurrentPageSql();
+      await composable.exportSql();
+    }
+    assert.deepEqual(
+      apiMock.buildExportSqlInsert.mock.calls.map(([request]) => request.quoteIdentifiers),
+      [undefined, undefined, false, false, undefined, undefined],
+    );
+    assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 0);
+  } finally {
+    download.restore();
+  }
+});
+
+test("streaming INSERT snapshots the query preference before the save prompt and leaves table exports alone", async () => {
+  runtimeMock.isTauri = true;
+  const extractorOptions = sqlExclusionOptions("include");
+  extractorOptions.sql.quoteIdentifiers = false;
+  dialogMock.save.mockImplementationOnce(async () => {
+    extractorOptions.sql.quoteIdentifiers = true;
+    return "/tmp/query-result.sql";
+  });
+  const tableMeta = { tableName: "users", columns: [], primaryKeys: [] };
+  await buildExportHarness({ extractorOptions, tableMeta }).composable.exportSql();
+  assert.equal(apiMock.startQueryResultExport.mock.calls[0][0].quoteIdentifiers, false);
+
+  extractorOptions.sql.quoteIdentifiers = false;
+  dialogMock.save.mockResolvedValueOnce("/tmp/users.sql");
+  await buildExportHarness({ context: "table-data", extractorOptions, tableMeta }).composable.exportSql();
+  assert.equal(apiMock.startTableExport.mock.calls[0][0].quoteIdentifiers, undefined);
+});
+
 test("table data SQL export passes primary key exclusion to the backend", async () => {
   runtimeMock.isTauri = true;
   dialogMock.save.mockResolvedValue("/tmp/users.sql");

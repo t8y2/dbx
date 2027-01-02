@@ -100,6 +100,8 @@ const {
   contentSelectedItem,
   contentSearching,
   remoteSearching,
+  remainingRemoteScopes,
+  searchNextRemoteBatch,
   contentSearchError,
   retryContentSearch,
   setContentMode: setSearchContentMode,
@@ -1050,6 +1052,9 @@ watch(selectedIndex, async () => {
           <!-- Footer -->
           <div class="shrink-0 flex flex-wrap justify-between gap-2 px-4 py-2 border-t text-xs text-muted-foreground">
             <div>{{ (contentMode ? contentMatchCount : isHomeView ? displayItems.length : displayedCategoryTotal).toLocaleString() }} {{ t("quickOpen.results") }}</div>
+            <button v-if="remainingRemoteScopes && remoteSearchAffectsVisibleCategory && !contentMode && !previewEditing && !isHomeView" type="button" class="font-medium text-primary hover:underline disabled:opacity-50" :disabled="remoteSearching" @click="searchNextRemoteBatch">
+              {{ t("quickOpen.searchNextBatch", { count: remainingRemoteScopes }) }}
+            </button>
             <div v-if="previewEditing" role="status">{{ t("quickOpen.finishEditing") }}</div>
             <div v-else class="flex flex-wrap gap-x-4 gap-y-2">
               <span

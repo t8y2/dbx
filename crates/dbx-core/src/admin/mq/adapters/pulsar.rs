@@ -644,8 +644,10 @@ impl MessageQueueAdmin for PulsarAdmin {
                     .get_optional_value(&self.profile.topic_dispatch_rate_path(topic_ref.domain(), &topic_path))
                     .await?;
                 let backlog_quota = self
-                    .get_optional_value(&self.profile.topic_backlog_quota_path(topic_ref.domain(), &topic_path))
-                    .await?;
+                    .get_optional_value(&self.profile.topic_backlog_quota_map_path(topic_ref.domain(), &topic_path))
+                    .await?
+                    // A topic without its own quota answers `{}`; the one of the namespace applies.
+                    .filter(|quotas| quotas.as_object().is_none_or(|quotas| !quotas.is_empty()));
                 let retention = self
                     .get_optional_value(&self.profile.topic_retention_path(topic_ref.domain(), &topic_path))
                     .await?;
@@ -1408,6 +1410,32 @@ mod tests {
 
         assert!(err.contains("/admin/v2/persistent/public/default/orders/partitions"));
         assert!(err.contains("403 Forbidden"));
+    }
+
+    #[tokio::test]
+    async fn topic_backlog_quota_is_read_from_the_quota_map() {
+        let quota = r#"{"destination_storage":{"limitSize":5000,"limitTime":-1,"policy":"producer_exception"}}"#;
+        for (body, expected) in [(quota, serde_json::from_str(quota).unwrap()), ("{}", serde_json::Value::Null)] {
+            let topic = "/admin/v2/persistent/acme/events/orders";
+            let get = |path: String, status, body| MockRoute { method: "GET", path: path.leak(), status, body };
+            let server = MockPulsarServer::spawn(vec![
+                get("/admin/v2/namespaces/acme/events".into(), 200, "{}"),
+                get(format!("{topic}/publishRate"), 204, ""),
+                get(format!("{topic}/dispatchRate"), 204, ""),
+                get(format!("{topic}/retention"), 204, ""),
+                get(format!("{topic}/backlogQuota"), 405, ""),
+                get(format!("{topic}/backlogQuotaMap"), 200, body),
+            ])
+            .await;
+            let scope = PolicyScope::Topic {
+                tenant: "acme".into(),
+                namespace: "events".into(),
+                topic: "orders".into(),
+                persistent: true,
+            };
+            let policies = server.admin().await.get_effective_policies(&scope).await.unwrap();
+            assert_eq!(policies["topicPolicies"]["backlogQuota"], expected);
+        }
     }
 
     #[tokio::test]

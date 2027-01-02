@@ -1160,6 +1160,29 @@ func TestFailedStatementLinesDoNotLeakToTheNextStatement(t *testing.T) {
 	}
 }
 
+func TestFailedStatementRPCKeepsDBMSOutputMessages(t *testing.T) {
+	db, drv := openOracleDBMSOutputTestDB(t)
+	s := newServer()
+	s.db = db
+
+	drv.scriptLines([]string{"before failure"})
+	drv.scriptStatementError(oracleRPCCodedError(20002))
+	resp, _ := s.handleLine(`{"id":1,"method":"execute_query","params":{"sql":"BEGIN dbms_output.put_line('before failure'); RAISE_APPLICATION_ERROR(-20002, 'boom'); END;"}}`)
+	if resp.Error == nil || resp.Error.Data == nil {
+		t.Fatalf("failing statement did not return a structured error: %+v", resp)
+	}
+	if resp.Error.Data.VendorCode == nil || *resp.Error.Data.VendorCode != 20002 {
+		t.Fatalf("vendor code lost from the failed statement: %+v", resp.Error.Data)
+	}
+	if len(resp.Error.Data.QueryMessages) != 1 {
+		t.Fatalf("query messages = %+v, want the line written before the failure", resp.Error.Data.QueryMessages)
+	}
+	message := resp.Error.Data.QueryMessages[0]
+	if message.Severity != "INFO" || message.Message != "before failure" {
+		t.Fatalf("query message = %+v, want INFO/before failure", message)
+	}
+}
+
 func TestStatementOutputReadFailureRequiresConfirmedRecovery(t *testing.T) {
 	for _, failures := range []int{1, 2} {
 		t.Run(fmt.Sprintf("failures=%d", failures), func(t *testing.T) {

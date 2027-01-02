@@ -21,12 +21,21 @@ test("classifies searchable database search columns", () => {
   assert.equal(isNumericSearchColumn(col("id", "bigint")), true);
   assert.equal(isTextSearchColumn(col("payload", "blob")), false);
   assert.equal(isNumericSearchColumn(col("payload", "blob")), false);
+  for (const type of ["interval", "point", "integer[]", "int4range", "Array(Int32)", "map<string,int>"]) assert.equal(isNumericSearchColumn(col("c", type)), false, type);
+  for (const type of ["double precision", "Nullable(Int32)", "FLOATING POINT", "money"]) assert.equal(isNumericSearchColumn(col("c", type)), true, type);
 });
 
 test("finds matched columns from returned rows", () => {
   const matches = findMatchedSearchColumns(["id", "email", "note"], [42, "Alice@Example.com", "inactive"], [col("id", "integer", true), col("email", "varchar"), col("note", "text")], "alice");
 
   assert.deepEqual(matches, ["email"]);
+});
+
+test("compares exact numeric values without treating PostgreSQL enum labels as decimals", () => {
+  const columns = [col("amount", "numeric"), col("nearby", "bigint"), col("tag", "paint_kind")];
+  const names = columns.map((column) => column.name);
+  assert.deepEqual(findMatchedSearchColumns(names, ["9007199254740993.00", "9007199254740992", "09007199254740993"], columns, "9007199254740993", "postgres"), ["amount"]);
+  assert.deepEqual(findMatchedSearchColumns(["price"], ["42.00"], [col("price", "money")], "42", "postgres"), ["price"]);
 });
 
 test("treats 200 tables as a resumable batch instead of a search cap", () => {

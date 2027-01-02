@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { normalizedAgentRelease } from "@/lib/driverStore/agentRelease";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Check, Clock3, Download, FileUp, Loader2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -36,6 +38,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   install: [];
+  release: [version: string];
   uninstall: [];
   importFile: [];
   cancelInstall: [];
@@ -44,6 +47,17 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+const desktop = isTauriRuntime();
+const versionOpen = ref(false);
+const release = ref("");
+function chooseRelease() {
+  const tag = normalizedAgentRelease(release.value);
+  if (!tag || uninstallBusy.value || props.progressActive || !desktop || props.managedJdbc) return;
+  if (!window.confirm(t("driverStore.confirmRelease", { name: props.driver.label, release: tag }))) return;
+  versionOpen.value = false;
+  release.value = "";
+  emit("release", tag);
+}
 const progressTitle = computed(() => props.progressText || t(props.driver.installed && props.driver.update_available ? "driverStore.updating" : "driverStore.installing"));
 const queueOrUpgradeBusy = computed(() => props.preparingUpgradeAll || props.upgradingAll || props.packageBusy);
 const uninstallBusy = computed(() => props.installing || props.preparingUpgradeAll || props.upgradingAll || props.packageBusy || props.queued);
@@ -79,6 +93,9 @@ const uninstallBusy = computed(() => props.installing || props.preparingUpgradeA
       <span v-if="sizeLabel" class="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">{{ sizeLabel }}</span>
     </div>
     <div class="driver-store-agent-actions flex shrink-0 items-center gap-2">
+      <template v-if="desktop && !managedJdbc && !progressActive && !driver.db_type.startsWith('sqlite')">
+        <Button variant="ghost" size="sm" class="h-7 text-xs" :disabled="uninstallBusy" :aria-expanded="versionOpen" @click="versionOpen = !versionOpen">{{ t("driverStore.historyRelease") }}</Button>
+      </template>
       <Button v-if="!driver.installed && queued" size="sm" variant="outline" class="h-7 rounded-md border-green-500/30 bg-green-500/10 text-xs text-green-700 hover:bg-green-500/15" :disabled="queueOrUpgradeBusy" @click="emit('removeQueue')">
         <Clock3 class="h-3 w-3 mr-1" />
         {{ t("driverStore.queued") }}
@@ -136,5 +153,9 @@ const uninstallBusy = computed(() => props.installing || props.preparingUpgradeA
         {{ t("driverStore.uninstall") }}
       </Button>
     </div>
+  </div>
+  <div v-if="versionOpen && desktop && !managedJdbc" class="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs">
+    <label>{{ t("driverStore.releaseNumber") }} <input v-model="release" maxlength="40" placeholder="0.2.181" class="rounded border bg-background p-1" /></label>
+    <Button size="sm" :disabled="!normalizedAgentRelease(release) || uninstallBusy || progressActive" @click="chooseRelease">{{ t("driverStore.install") }}</Button>
   </div>
 </template>

@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import DriverInstallProgressCircle from "@/components/config/DriverInstallProgressCircle.vue";
+import { driverInstallAction, type DriverInstallTarget } from "@/lib/driverStore/agentRelease";
 import DriverStoreAgentRow from "@/components/config/DriverStoreAgentRow.vue";
 import AgentOfflineExportDialog from "@/components/config/AgentOfflineExportDialog.vue";
 import { useToast } from "@/composables/useToast";
@@ -88,7 +89,7 @@ const driverStoreTab = computed({
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { DriverStorePathInfo } from "@/lib/backend/api";
 import { driverRuntimeProtocolLabel } from "./driverRuntimeDisplay";
-import { showsInstalledJreRows } from "@/lib/driverStore/javaRuntimePanel";
+import { managedJreRows, showsInstalledJreRows } from "@/lib/driverStore/javaRuntimePanel";
 const settingsStore = useSettingsStore();
 
 type DriverStoreDirKind = "plugin" | "agent";
@@ -235,15 +236,7 @@ let unlisten: (() => void) | null = null;
 const lastAgentProgressPercent: Record<string, number> = {};
 const lastJdbcPluginProgressPercent = ref<number | null>(null);
 
-const installedJres = computed(() => {
-  const jreMap = new Map<string, boolean>();
-  for (const d of drivers.value) {
-    if (driverRequiresJavaRuntime(d) && d.jre && !jreMap.has(d.jre)) {
-      jreMap.set(d.jre, d.jre_installed);
-    }
-  }
-  return [...jreMap.entries()].map(([key, installed]) => ({ key, installed })).sort((a, b) => b.key.localeCompare(a.key));
-});
+const installedJres = computed(() => managedJreRows(drivers.value.filter(driverRequiresJavaRuntime), driverStoreUsage.value?.jres));
 
 function formatProgressText(p: DriverInstallProgress | null | undefined): string {
   return formatDriverInstallProgressText(p, t);
@@ -475,17 +468,24 @@ async function chooseCustomJavaPath() {
   }
 }
 
-async function installDriver(dbType: string) {
-  if (agentPackageBusy.value) return;
-  if (installing.value !== null || preparingUpgradeAll.value || upgradingAll.value) {
-    queueDriverInstall(dbType);
+async function installDriver(target: DriverInstallTarget) {
+  const action = driverInstallAction(target, agentPackageBusy.value, installing.value !== null || preparingUpgradeAll.value || upgradingAll.value);
+  if (action === "busy") {
+    toast(t("driverStore.installBusy"));
     return;
   }
-  await runDriverInstall(dbType);
+  if (action === "queue" && typeof target === "string") {
+    queueDriverInstall(target);
+    return;
+  }
+  await runDriverInstall(target);
   await runQueuedDriverInstalls();
 }
 
-async function runDriverInstall(dbType: string) {
+async function runDriverInstall(target: DriverInstallTarget) {
+  const dbType = typeof target === "string" ? target : target.dbType;
+  const release = typeof target === "string" ? undefined : target.release;
+  if (release && (isWeb || isManagedJdbcBuiltinDriver(dbType))) return;
   const label = driverLabel(dbType);
   installing.value = dbType;
   resetAgentInstallProgress();
@@ -511,7 +511,7 @@ async function runDriverInstall(dbType: string) {
     const operationId = uuid();
     activeAgentOperationId.value = operationId;
     cancellableAgentInstallDbType.value = dbType;
-    await api.installAgent(dbType, operationId);
+    await api.installAgent(dbType, operationId, release);
     notifyComponentUpdatesChanged();
     await refreshAgents();
     toast(t("driverStore.driverInstallSuccess", { label }));
@@ -1652,6 +1652,7 @@ watch(driverStoreTab, (tab) => {
                 :key="driver.db_type"
                 v-bind="agentRowProps(driver)"
                 @install="installDriver(driver.db_type)"
+                @release="installDriver({ dbType: driver.db_type, release: $event })"
                 @uninstall="uninstallDriver(driver.db_type)"
                 @import-file="importDriverFile(driver)"
                 @cancel-install="cancelDriverInstall(driver.db_type)"
@@ -1724,6 +1725,7 @@ watch(driverStoreTab, (tab) => {
                         :key="driver.db_type"
                         v-bind="agentRowProps(driver, { showCategoryBadge: true })"
                         @install="installDriver(driver.db_type)"
+                        @release="installDriver({ dbType: driver.db_type, release: $event })"
                         @uninstall="uninstallDriver(driver.db_type)"
                         @import-file="importDriverFile(driver)"
                         @cancel-install="cancelDriverInstall(driver.db_type)"
@@ -1740,6 +1742,7 @@ watch(driverStoreTab, (tab) => {
                     :key="driver.db_type"
                     v-bind="agentRowProps(driver)"
                     @install="installDriver(driver.db_type)"
+                    @release="installDriver({ dbType: driver.db_type, release: $event })"
                     @uninstall="uninstallDriver(driver.db_type)"
                     @import-file="importDriverFile(driver)"
                     @cancel-install="cancelDriverInstall(driver.db_type)"

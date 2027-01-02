@@ -1,0 +1,37 @@
+{
+  "jres": {
+    "21": {
+      "version": "21.0.12+kerberos.ec.2",
+      "platforms": {
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.181/dbx-jre-21-linux-x64.tar.zst",
+          "sha256": "e6c47ee89ac8a0472673208616e1d12939f0c1af1ec4ae8eea543fd95329305e",
+          "size": 36575022,
+          "format": "tar_zstd"
+        }
+      }
+    }
+  },
+  "drivers": {
+    "hive": {
+      "version": "0.1.65",
+      "label": "Apache Hive",
+      "min_app_version": "0.6.85",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.181/dbx-agent-hive-0.1.65-linux-x64.tar.zst",
+          "sha256": "e1d57addf749c31e6ab25ce7e65a78ace9997da045645e2326cbad8bea1ad485",
+          "size": 2861527,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.181/dbx-agent-hive-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    }
+  }
+}

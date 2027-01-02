@@ -74,6 +74,7 @@ pub async fn restart_driver_runtime(state: State<'_, Arc<AppState>>, runtime_id:
 #[tauri::command]
 pub async fn install_agent(
     app: tauri::AppHandle,
+    release: Option<String>,
     state: State<'_, Arc<AppState>>,
     db_type: String,
     source: Option<DownloadSource>,
@@ -90,6 +91,17 @@ pub async fn install_agent(
         ensure_no_agent_update_blockers(state.inner().as_ref(), std::slice::from_ref(&db_type)).await?;
         let app_handle = app.clone();
         let progress_operation_id = operation_id.clone();
+        if let Some(tag) = release.as_deref() {
+            return dbx_core::agent_service::install_agent_release(
+                &state.agent_manager,
+                &db_type,
+                tag,
+                &app.package_info().version.to_string(),
+                move |event| emit_agent_progress(&app_handle, &progress_operation_id, event),
+                &cancellation,
+            )
+            .await;
+        }
         install_agent_driver_from_claimed(
             &state.agent_manager,
             &db_type,

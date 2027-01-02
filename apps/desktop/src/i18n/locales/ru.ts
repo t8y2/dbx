@@ -13890,6 +13890,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Миграция хранилища драйверов не удалась: {error}",
     driverStoreDirDialogTitle: "Выберите {target}",
     driverStoreDirSuccess: "{target} изменён, перезапуск…",
+    installBusy: "Выполняется другая операция с драйвером. Повторите попытку после её завершения.",
+    historyRelease: "Указанная версия",
+    releaseNumber: "Номер релиза официального пакета драйверов agents-v",
+    confirmRelease: "Использовать драйвер {name} из официального релиза GitHub agents-v{release}? Старые версии драйверов могут быть несовместимы с текущим приложением. Рекомендуется сначала экспортировать текущий драйвер как резервную копию.",
   },
   databaseExport: {
     title: "Экспорт базы данных",

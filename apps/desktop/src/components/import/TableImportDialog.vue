@@ -1297,7 +1297,7 @@ async function applySelectedSources(sources: ImportSource[]) {
   // A Navicat archive restores a whole database, so only a single-file selection may
   // take that path; a mixed batch must stay in the table-import flow for the other files.
   const navicatBackup = supportsNavicatBackupImport.value && sources.length === 1 ? sources.find((source) => sourceName(source).toLowerCase().endsWith(`.${NAVICAT_BACKUP_FORMAT}`)) : undefined;
-  if (navicatBackup) await openSqlFileExecutor(navicatBackup);
+  if (navicatBackup) await openSqlFileExecutor(navicatBackup, "navicat");
   else if (targetMode.value === "create") await prepareBatchSources(sources);
   else assignSelectedSource(sources[0]!);
 }
@@ -1314,14 +1314,14 @@ async function selectNavicatBackupFile() {
   }
   const { open } = await import("@tauri-apps/plugin-dialog");
   const selected = await open({ multiple: false, filters: [NAVICAT_BACKUP_FILTER] });
-  if (typeof selected === "string") await openSqlFileExecutor(selected);
+  if (typeof selected === "string") await openSqlFileExecutor(selected, "navicat");
 }
 
 async function handleNavicatBackupInputChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (file && !running.value) await openSqlFileExecutor(file);
+  if (file && !running.value) await openSqlFileExecutor(file, "navicat");
 }
 
 async function openMultiTableSqlFile(source: ImportSource, error: unknown, requestId: number): Promise<boolean> {
@@ -1334,7 +1334,7 @@ async function openMultiTableSqlFile(source: ImportSource, error: unknown, reque
   sqlScriptFallbackSource.value = source;
   // This only opens the existing preview/target window. The script is not run
   // until the user starts execution there, including its normal write checks.
-  await openSqlFileExecutor(source, requestId);
+  await openSqlFileExecutor(source, "sql", requestId);
   return true;
 }
 
@@ -1343,11 +1343,19 @@ async function openMultiTableSqlFile(source: ImportSource, error: unknown, reque
  * than rows for one table, so they run through the streaming SQL file executor, prefilled
  * with this dialog's target database.
  */
-async function openSqlFileExecutor(source: ImportSource, requestId = previewRequestId) {
+async function openSqlFileExecutor(source: ImportSource, kind: "sql" | "navicat", requestId = previewRequestId) {
   const connectionId = props.prefillConnectionId;
   if (!connectionId) return;
-  const target = { connectionId, database: props.prefillDatabase || "", ...(props.prefillSchema ? { schema: props.prefillSchema } : {}) };
-  const targetIsCurrent = () => open.value && requestId === previewRequestId && props.prefillConnectionId === connectionId && (props.prefillDatabase || "") === target.database && (props.prefillSchema || "") === (target.schema || "");
+  const prefillSchema = props.prefillSchema;
+  // 库级导入可在更换文件前切换模式，转交 SQL 预览时应沿用用户选择的目标。
+  const useSelectedSchema = showSchemaSelector.value && !props.prefillTable && kind === "sql";
+  const schema = useSelectedSchema ? selectedSchema.value : prefillSchema;
+  const target = { connectionId, database: props.prefillDatabase || "", ...(schema ? { schema } : {}) };
+  const targetIsCurrent = () => {
+    if (!open.value || requestId !== previewRequestId) return false;
+    if (props.prefillConnectionId !== connectionId || (props.prefillDatabase || "") !== target.database || props.prefillSchema !== prefillSchema) return false;
+    return !useSelectedSchema || selectedSchema.value === schema;
+  };
   if (!targetIsCurrent()) return;
   if (typeof source === "string") {
     store.sqlFileSource = { ...target, filePath: source };
@@ -3131,7 +3139,7 @@ watch(rawProgressPercent, (percent) => {
         </div>
         <div v-if="sqlScriptFallbackSource && props.prefillConnectionId" class="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           <span class="flex-1">{{ t("tableImport.sqlScriptHint") }}</span>
-          <Button variant="outline" size="sm" class="h-6 shrink-0 px-2 text-xs" :disabled="loadingPreview || running" @click="openSqlFileExecutor(sqlScriptFallbackSource)">
+          <Button variant="outline" size="sm" class="h-6 shrink-0 px-2 text-xs" :disabled="loadingPreview || running" @click="openSqlFileExecutor(sqlScriptFallbackSource, 'sql')">
             {{ t("tableImport.sqlScriptRun") }}
           </Button>
         </div>

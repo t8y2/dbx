@@ -6389,6 +6389,27 @@ async function openCreateDatabase() {
   openCreateDatabaseDialog();
 }
 
+const sqlServerCollation = ref<{ selected: string; options: string[]; loading: boolean }>();
+
+async function loadSqlServerCollations(connectionId: string) {
+  // Each opening owns its list, so a late response cannot replace another server's options.
+  sqlServerCollation.value = { selected: "", options: [], loading: true };
+  const picker = sqlServerCollation.value;
+  const isCurrent = () => showCreateDatabaseDialog.value && sqlServerCollation.value === picker && sidebarFormTarget.value?.connectionId === connectionId;
+  try {
+    await connectionStore.ensureConnected(connectionId);
+    if (!isCurrent()) return;
+    // Unicode-only collations cannot be used as a database default.
+    const sql = "SELECT Name FROM sys.fn_helpcollations() WHERE COLLATIONPROPERTY(Name, 'CodePage') > 0 ORDER BY Name";
+    const result = await api.executeQuery(connectionId, "", sql, undefined, undefined, { maxRows: 10000, timeoutSecs: 15 });
+    picker.options = result.rows.map(([name]) => String(name));
+  } catch (error) {
+    if (isCurrent()) toast(t("contextMenu.tableOperationFailed", { message: translateBackendError(t, error) }), 5000);
+  } finally {
+    picker.loading = false;
+  }
+}
+
 function openCreateDatabaseDialog() {
   createDatabaseName.value = "";
   createDatabaseCharset.value = "utf8mb4";
@@ -6401,8 +6422,12 @@ function openCreateDatabaseDialog() {
   createDatabaseAuthorizationResults.value = [];
   createDatabaseCharsetOptions.value = fallbackCreateDatabaseCharset.charsets;
   createDatabaseCollationsByCharset.value = fallbackCreateDatabaseCharset.collationsByCharset;
+  sqlServerCollation.value = undefined;
   showCreateDatabaseDialog.value = true;
-  if (canSetCreatePostgresEncoding.value) {
+  const connectionId = (sidebarFormTarget.value ?? activeNode.value).connectionId;
+  if (connectionId && connectionStore.getConfig(connectionId)?.db_type === "sqlserver") {
+    void loadSqlServerCollations(connectionId);
+  } else if (canSetCreatePostgresEncoding.value) {
     createDatabaseCharsetOptions.value = ["", ...POSTGRES_DATABASE_ENCODINGS];
     createDatabaseCollationsByCharset.value = {};
     createDatabaseCharset.value = "";
@@ -6690,8 +6715,12 @@ async function confirmCreateDatabase() {
   const node = sidebarFormTarget.value ?? activeNode.value;
   const name = createDatabaseName.value.trim();
   if (!name || !node.connectionId) return;
+  const picker = sqlServerCollation.value;
+  const collation = picker?.selected;
+  const isCurrent = () => showCreateDatabaseDialog.value && node === (sidebarFormTarget.value ?? activeNode.value) && picker === sqlServerCollation.value && picker?.selected === collation && name === createDatabaseName.value.trim();
   try {
     await connectionStore.ensureConnected(node.connectionId);
+    if (!isCurrent()) return;
     const config = connectionStore.getConfig(node.connectionId);
     if (config?.db_type === "mongodb") {
       const plan: AuthorizationPlan = {
@@ -6718,10 +6747,11 @@ async function confirmCreateDatabase() {
       driverProfile: config?.driver_profile,
       target: "database",
       name,
-      charset: createDatabaseCharset.value,
-      collation: createDatabaseCollation.value,
+      charset: config?.db_type === "sqlserver" ? undefined : createDatabaseCharset.value,
+      collation: config?.db_type === "sqlserver" ? collation : createDatabaseCollation.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
     });
+    if (!isCurrent()) return;
     const provider = resolveDatabaseUserAdminProviderForConnection(config);
     const plan: AuthorizationPlan = provider
       ? buildCreateDatabaseAuthorizationPlan({ provider, database: name, createSql: sql, users: createDatabaseSelectedUsers.value })
@@ -6732,7 +6762,7 @@ async function confirmCreateDatabase() {
     showCreateDatabaseDialog.value = false;
     showCreateDatabasePreviewDialog.value = true;
   } catch (e: any) {
-    toast(t("contextMenu.tableOperationFailed", { message: e?.message || String(e) }), { persistent: true });
+    if (isCurrent()) toast(t("contextMenu.tableOperationFailed", { message: e?.message || String(e) }), { persistent: true });
   }
 }
 
@@ -8132,6 +8162,7 @@ function databaseDialogCapabilities() {
     createDatabaseName,
     canSetCreateDatabaseCharset: routedCanSetCreateDatabaseCharset(canSetCreateDatabaseCharset.value, canSetCreateDatabaseLocale.value),
     canSetCreatePostgresEncoding: canSetCreatePostgresEncoding.value,
+    sqlServerCollation,
     createDatabaseCharset,
     createDatabaseCharsetOptions,
     createDatabaseCharsetLoading,

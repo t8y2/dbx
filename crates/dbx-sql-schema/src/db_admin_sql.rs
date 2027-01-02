@@ -393,6 +393,17 @@ fn build_create_database_statement(options: &CreateDatabaseSqlOptions) -> Result
     }
     let name =
         quote_rename_identifier_with_quote(options.database_type, &options.name, options.identifier_quote.as_deref());
+    if options.database_type == Some(DatabaseType::SqlServer) {
+        let collation = options.collation.as_deref().unwrap_or_default().trim();
+        // Older sidebar clients sent the MySQL default even when the picker was hidden.
+        if collation.is_empty() || collation.eq_ignore_ascii_case("utf8mb4_unicode_ci") {
+            return Ok(format!("CREATE DATABASE {name};"));
+        }
+        if collation.len() > 128 || !collation.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+            return Err("Invalid SQL Server database collation.".to_string());
+        }
+        return Ok(format!("CREATE DATABASE {name} COLLATE {collation};"));
+    }
     if options.database_type == Some(DatabaseType::Postgres) {
         let encoding = options.charset.as_deref().unwrap_or_default().trim();
         // Older clients sent the MySQL default even for a PostgreSQL dialog without a picker.
@@ -1885,6 +1896,30 @@ mod tests {
             .unwrap(),
             "CREATE DATABASE \"app_db\";"
         );
+    }
+
+    #[test]
+    fn sqlserver_create_database_uses_only_an_explicit_collation() {
+        let build = |collation: &str| {
+            build_create_database_sql(CreateDatabaseSqlOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                driver_profile: None,
+                target: None,
+                parent: None,
+                name: "analytics db".to_string(),
+                charset: Some("utf8mb4".to_string()),
+                collation: Some(collation.to_string()),
+                identifier_quote: None,
+            })
+        };
+        assert_eq!(
+            build("Latin1_General_100_CI_AS_SC").unwrap(),
+            "CREATE DATABASE [analytics db] COLLATE Latin1_General_100_CI_AS_SC;"
+        );
+        for default in ["", "utf8mb4_unicode_ci"] {
+            assert_eq!(build(default).unwrap(), "CREATE DATABASE [analytics db];");
+        }
+        assert!(build("Latin1_General_CI_AS; SELECT 1").is_err());
     }
 
     #[test]

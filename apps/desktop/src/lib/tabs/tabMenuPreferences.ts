@@ -6,6 +6,7 @@ export const TAB_MENU_ACTIONS = {
   rename: ["contextMenu.renameTab", "top"],
   duplicate: ["contextMenu.duplicateTab", "top"],
   suffix: ["contextMenu.setTabSuffix", "top"],
+  workspace: ["tabs.moveWorkspace", "top"],
   copyName: ["contextMenu.copyTabName", "top"],
   openInNewWindow: ["tabs.openInNewWindow", "top"],
   splitRight: ["contextMenu.splitRight", "group"],

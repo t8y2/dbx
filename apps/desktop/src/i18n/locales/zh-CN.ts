@@ -3046,6 +3046,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "标签工作区",
+    moveWorkspace: "移至工作区",
+    defaultWorkspace: "默认工作区",
+    workspaceHint: "输入名称新建工作区，或选择已有工作区。仅整理当前窗格的标签，清空名称可移回默认工作区。",
+    workspaceSaveFailed: "无法保存工作区，请检查名称或标签状态。",
     sql: "SQL",
     emptyGroup: "暂无打开的页签",
     table: "表",

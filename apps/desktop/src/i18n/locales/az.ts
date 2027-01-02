@@ -2175,6 +2175,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Vərəqlərin iş sahəsi",
+    moveWorkspace: "İş sahəsinə köçür",
+    defaultWorkspace: "Standart iş sahəsi",
+    workspaceHint: "Yeni ad daxil edin və ya mövcud iş sahəsini seçin. Yalnız cari panelin vərəqləri qruplaşır. Standart iş sahəsinə qayıtmaq üçün adı silin.",
+    workspaceSaveFailed: "Saxlamaq mümkün olmadı. Adı və vərəqin vəziyyətini yoxlayın.",
     sql: "SQL",
     emptyGroup: "Açıq vərəq yoxdur",
     table: "Cədvəl",

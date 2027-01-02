@@ -2910,6 +2910,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Espacio de pestañas",
+    moveWorkspace: "Mover al espacio de trabajo",
+    defaultWorkspace: "Espacio predeterminado",
+    workspaceHint: "Escribe un nombre nuevo o elige un espacio. Solo se agrupan las pestañas del panel actual. Borra el nombre para volver al espacio predeterminado.",
+    workspaceSaveFailed: "No se pudo guardar el espacio. Comprueba el nombre y la pestaña.",
     sql: "SQL",
     emptyGroup: "No hay pestañas abiertas",
     table: "Tabla",

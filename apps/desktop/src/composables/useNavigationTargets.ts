@@ -46,7 +46,7 @@ function openMongoCollectionTarget(target: NavigationTarget, reuseMode: DataTabR
   const queryStore = useQueryStore();
   connectionStore.activeConnectionId = target.connectionId;
   const tabTitle = `${target.database}.${target.tableName}`;
-  const sameCollectionTab = reuseMode === "always-new" ? undefined : queryStore.tabs.find((tab) => tab.mode === "mongo" && tab.connectionId === target.connectionId && tab.database === target.database && tab.sql === target.tableName);
+  const sameCollectionTab = reuseMode === "always-new" ? undefined : queryStore.reusableTabs.find((tab) => tab.mode === "mongo" && tab.connectionId === target.connectionId && tab.database === target.database && tab.sql === target.tableName);
   const activeTab = queryStore.tabs.find((tab) => tab.id === queryStore.activeTabId);
   const reusableActiveTab = reuseMode === "active-tab" && !sameCollectionTab && canReuseActiveMongoTab(activeTab, target) ? activeTab : undefined;
   const reusableTab = sameCollectionTab ?? reusableActiveTab;

@@ -2157,7 +2157,7 @@ function findExistingTableDataTab(node: TreeNode = activeNode.value) {
     schema: connectionObjectTreeNodeSchema(config, node.database, node.schema),
     tableName: node.label,
   };
-  return queryStore.tabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
+  return queryStore.reusableTabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
 }
 
 function openTableDataWithReusePolicy(node: TreeNode = activeNode.value) {
@@ -2263,7 +2263,7 @@ function openMongoTreeData(node: TreeNode, fieldName?: string) {
     return;
   }
   if (node.type !== "mongo-collection") return;
-  const existing = queryStore.tabs.find((tab) => tab.mode === "mongo" && tab.connectionId === node.connectionId && tab.database === node.database && tab.tableMeta?.tableName === node.label);
+  const existing = queryStore.reusableTabs.find((tab) => tab.mode === "mongo" && tab.connectionId === node.connectionId && tab.database === node.database && tab.tableMeta?.tableName === node.label);
   if (existing) {
     queryStore.switchTab(existing.id);
     if (fieldName) queryStore.requestGridRevealColumn(existing.id, fieldName);

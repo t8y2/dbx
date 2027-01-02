@@ -1,7 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { initialTabSwitcherSelection, moveTabSwitcherSelection, tabSwitcherOrder } from "@/lib/tabs/tabSwitcher";
+import { initialTabSwitcherSelection, moveTabSwitcherSelection, tabSwitcherOrder, workspaceNavigationTabs } from "@/lib/tabs/tabSwitcher";
+import type { QueryTab } from "@/types/database";
 
 const tabs = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
+
+describe("workspaceNavigationTabs", () => {
+  const tab = (id: string, name = "") => ({ id, uiState: { page: { tabWorkspace: { name } } } }) as QueryTab;
+
+  it("skips hidden tabs in both directions and in recent history without reordering the panes", () => {
+    const all = [tab("old"), tab("a", "A"), tab("b", "B"), tab("other", "A"), tab("c", "A")];
+    const visible = workspaceNavigationTabs(all, [
+      { id: "left", tabIds: ["old", "a", "c"], activeTabId: "a" },
+      { id: "right", tabIds: ["other", "b"], activeTabId: "b" },
+    ]);
+    expect(visible.map(({ id }) => id)).toEqual(["a", "b", "c"]);
+    expect(visible[moveTabSwitcherSelection(0, -1, visible.length)]?.id).toBe("c");
+    expect(visible[moveTabSwitcherSelection(2, 1, visible.length)]?.id).toBe("a");
+    expect(tabSwitcherOrder(visible, ["b", "old", "other", "a"]).map(({ id }) => id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("uses the first remaining tab of a restoring pane and keeps unnamed workspaces separate", () => {
+    const all = [tab("hidden", "A"), tab("default"), tab("named", "B")];
+    const visible = workspaceNavigationTabs(all, [{ id: "left", tabIds: ["gone", "default", "hidden", "named"], activeTabId: null }]);
+    expect(visible.map(({ id }) => id)).toEqual(["default"]);
+  });
+
+  it("preserves all tabs while restoring a session without named workspaces", () => {
+    const all = [tab("a"), tab("b")];
+    expect(workspaceNavigationTabs(all, [])).toBe(all);
+  });
+});
 
 describe("tabSwitcherOrder", () => {
   it("orders tabs by most recent use first", () => {

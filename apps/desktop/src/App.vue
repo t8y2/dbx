@@ -212,7 +212,7 @@ import {
 import { normalizeShortcutSettings } from "@/lib/editor/shortcutRegistry";
 import { DBX_VIM_ACTION_EVENT, type DbxVimActionEvent } from "@/lib/editor/vimDbxActions";
 import { canSaveSqlTab } from "@/lib/tabs/sqlTabSaveTarget";
-import { initialTabSwitcherSelection, moveTabSwitcherSelection, tabSwitcherOrder } from "@/lib/tabs/tabSwitcher";
+import { initialTabSwitcherSelection, moveTabSwitcherSelection, tabSwitcherOrder, workspaceNavigationTabs } from "@/lib/tabs/tabSwitcher";
 import { createModifierDoubleTapShortcutController, isModifierDoubleTapShortcut, matchesModifierDoubleTapShortcut } from "@/lib/editor/modifierDoubleTapShortcut";
 import { createTabSwitcherKeyboardController } from "@/lib/tabs/tabSwitcherKeyboard";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
@@ -5126,17 +5126,14 @@ function activateQueryTab(tabId: string): boolean {
   return true;
 }
 
-function activateTabByIndex(index: number): boolean {
-  const tab = queryStore.tabs[index];
-  return tab ? activateQueryTab(tab.id) : false;
-}
+const navigationTabs = computed(() => workspaceNavigationTabs(queryStore.tabs, queryStore.groups));
 
 function activateAdjacentTab(direction: -1 | 1): boolean {
-  const count = queryStore.tabs.length;
-  if (count < 2) return false;
-  const currentIndex = queryStore.tabs.findIndex((tab) => tab.id === queryStore.activeTabId);
-  const nextIndex = currentIndex < 0 ? (direction > 0 ? 0 : count - 1) : (currentIndex + direction + count) % count;
-  return activateTabByIndex(nextIndex);
+  const tabs = navigationTabs.value;
+  if (tabs.length < 2) return false;
+  const currentIndex = tabs.findIndex((tab) => tab.id === queryStore.activeTabId);
+  const tab = tabs[moveTabSwitcherSelection(currentIndex, direction, tabs.length)];
+  return tab ? activateQueryTab(tab.id) : false;
 }
 
 function isGlobalNavigationEntryAvailable(candidate: GlobalNavigationEntry): boolean {
@@ -5266,7 +5263,7 @@ async function restoreQueryNavigationEntry(entry: GlobalNavigationEntry, isCurre
   return false;
 }
 
-const tabSwitcherTabs = computed(() => tabSwitcherOrder(queryStore.tabs, queryStore.recentTabIds));
+const tabSwitcherTabs = computed(() => tabSwitcherOrder(navigationTabs.value, queryStore.recentTabIds));
 const tabSwitcherShortcut = computed(() => normalizeShortcutSettings(settingsStore.editorSettings.shortcuts).tabSwitcher);
 const tabSwitcherShortcutHint = computed(() => formatShortcutDisplay(tabSwitcherShortcut.value));
 const tabSwitcherReverseShortcutHint = computed(() => {
@@ -5275,7 +5272,7 @@ const tabSwitcherReverseShortcutHint = computed(() => {
 });
 
 function handleTabSwitcherShortcut(direction: -1 | 1, e: KeyboardEvent): boolean {
-  if (!queryStore.tabs.length) return false;
+  if (!navigationTabs.value.length) return false;
   if (!showTabSwitcher.value) {
     tabSwitcherKeyboard.rememberOpeningEvent(e);
     tabSwitcherIndex.value = initialTabSwitcherSelection(tabSwitcherTabs.value.length, direction);
@@ -5720,7 +5717,8 @@ async function handleKeydown(e: KeyboardEvent) {
   }
   if (switchTabIndex != null) {
     const tabIds = contentAreaRef.value?.tabIdsInDisplayOrder() ?? queryStore.groups.flatMap((group) => group.tabIds);
-    const tabId = tabIds[switchTabIndex];
+    const visible = new Set(navigationTabs.value.map((tab) => tab.id));
+    const tabId = tabIds.filter((id) => visible.has(id))[switchTabIndex];
     if (tabId && activateQueryTab(tabId)) {
       e.preventDefault();
       e.stopPropagation();

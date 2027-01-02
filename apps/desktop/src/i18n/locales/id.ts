@@ -2435,6 +2435,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Ruang kerja tab",
+    moveWorkspace: "Pindahkan ke ruang kerja",
+    defaultWorkspace: "Ruang kerja bawaan",
+    workspaceHint: "Masukkan nama baru atau pilih ruang kerja. Hanya tab di panel saat ini yang dikelompokkan. Hapus nama untuk kembali ke ruang kerja bawaan.",
+    workspaceSaveFailed: "Tidak dapat menyimpan. Periksa nama dan status tab.",
     sql: "SQL",
     emptyGroup: "Tidak ada tab terbuka",
     table: "Tabel",

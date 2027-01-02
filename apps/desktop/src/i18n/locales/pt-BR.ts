@@ -2907,6 +2907,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Espaço das abas",
+    moveWorkspace: "Mover para espaço de trabalho",
+    defaultWorkspace: "Espaço padrão",
+    workspaceHint: "Digite um nome novo ou escolha um espaço existente. Apenas as abas do painel atual serão agrupadas. Limpe o nome para voltar ao espaço padrão.",
+    workspaceSaveFailed: "Não foi possível salvar o espaço. Confira o nome e o estado da aba.",
     sql: "SQL",
     emptyGroup: "Nenhuma aba aberta",
     table: "Tabela",

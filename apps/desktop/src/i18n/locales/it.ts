@@ -2820,6 +2820,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Area delle schede",
+    moveWorkspace: "Sposta in area di lavoro",
+    defaultWorkspace: "Area predefinita",
+    workspaceHint: "Inserisci un nome o scegli un’area. Vengono raggruppate solo le schede del riquadro corrente. Cancella il nome per tornare all’area predefinita.",
+    workspaceSaveFailed: "Impossibile salvare. Verifica il nome e lo stato della scheda.",
     sql: "SQL",
     emptyGroup: "Nessuna scheda aperta",
     table: "Tabella",

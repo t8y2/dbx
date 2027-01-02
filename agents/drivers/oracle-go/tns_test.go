@@ -34,6 +34,9 @@ func TestBuildDSNForConnectResolvesTNSAlias(t *testing.T) {
 	if parsed.Query().Get("PREFETCH_ROWS") != oracleDefaultPrefetchRows {
 		t.Fatalf("TNS Oracle DSN should use the DBX prefetch default, got: %s", dsn)
 	}
+	if parsed.Query().Get("PROGRAM") != "DBX" {
+		t.Fatal("TNS Oracle DSN should identify DBX as the client program")
+	}
 }
 
 func TestBuildDSNForConnectPreservesTNSPrefetchRows(t *testing.T) {

@@ -30,7 +30,7 @@ func buildDSNForConnect(params connectParams) (string, error) {
 		return "", err
 	}
 	options := parseURLParams(params.URLParams)
-	setOracleDefaultPrefetchRowsMap(options)
+	setOracleThinDefaultsMap(options)
 	setOracleDefaultConnectTimeoutMap(options, params.ConnectTimeoutSecs)
 	if params.SysDBA {
 		options["AUTH TYPE"] = "SYSDBA"

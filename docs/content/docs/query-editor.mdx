@@ -217,6 +217,17 @@ Before execution, DBX can recognize common placeholders and open a parameter-inp
 | SQL Server style | `@user_id` |
 | Script variable | `@set user_id = 42;` |
 
+With inline variables enabled, DBX can evaluate these two forms locally.
+
+```sql
+@set qd = DateTime.Now.AddDays(-7).ToString('yyyyMMdd');
+@set stock = 100;
+@set threshold = (stock > 50) ? stock : 50;
+SELECT ${qd} AS report_day, ${threshold} AS minimum_stock;
+```
+
+Dates use the local calendar of the device running DBX. The result is a quoted string in `yyyyMMdd` or `yyyy-MM-dd` format. Integer comparisons support `>`, `>=`, `<`, `<=`, `==` and `!=`. Both operands and both branches must be integers or previously declared integer variables. Ordinary SQL fragments still expand verbatim. The evaluator does not run scripts or external commands.
+
 Parameters can be entered as strings, numbers, booleans, `NULL`, or raw SQL values. Per-database settings can disable placeholder forms that conflict with native syntax.
 
 <Callout type="warn">Raw SQL parameters are not quoted automatically. Use them only for reviewed SQL fragments and never concatenate untrusted input.</Callout>

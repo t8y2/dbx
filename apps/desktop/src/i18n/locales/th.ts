@@ -10483,6 +10483,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Data Editor",
   },
   sqlParameters: {
+    invalidInlineExpression: "นิพจน์ไม่ถูกต้อง ตรวจสอบรูปแบบวันที่ จำนวนเต็ม และลำดับการประกาศตัวแปร",
     title: "Parameters ของ SQL",
     description: "กรอกค่าสำหรับ Placeholder ของ SQL Template DBX จะแทนที่ค่าก่อนเรียกใช้ SQL",
     name: "Parameter",

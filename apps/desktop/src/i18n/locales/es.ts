@@ -8892,6 +8892,7 @@ export default withEnglishFallback({
     confirm: "Ejecutar",
   },
   sqlParameters: {
+    invalidInlineExpression: "Expresión no válida. Revise el formato de fecha, los enteros y el orden de las declaraciones.",
     title: "Parámetros SQL",
     description: "Completa valores para marcadores de plantilla SQL. DBX los reemplaza antes de ejecutar el SQL.",
     name: "Parámetro",

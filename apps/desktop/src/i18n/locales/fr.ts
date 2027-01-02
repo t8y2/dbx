@@ -9089,6 +9089,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Éditeur de données",
   },
   sqlParameters: {
+    invalidInlineExpression: "Expression intégrée non valide. Vérifiez les dates, les entiers et l’ordre de déclaration des variables.",
     title: "Paramètres SQL",
     description: "Renseignez les valeurs des espaces réservés du modèle SQL. DBX les remplace avant d'exécuter le SQL.",
     name: "Paramètre",

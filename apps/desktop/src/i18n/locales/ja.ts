@@ -9039,6 +9039,7 @@ export default withEnglishFallback({
     confirm: "実行",
   },
   sqlParameters: {
+    invalidInlineExpression: "インライン式が無効です。日付形式、整数、変数の宣言順を確認してください。",
     title: "SQLパラメーター",
     description: "SQLテンプレートのプレースホルダーに値を入力します。DBXは実行前にSQLリテラルへ置換します。",
     name: "パラメーター",

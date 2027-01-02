@@ -11,6 +11,7 @@
 // reference is only expanded when a matching `@set` declaration exists; any
 // unresolved `${name}` or `@name` remains available to the parameter dialog.
 
+import dayjs from "dayjs";
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
 
@@ -47,9 +48,10 @@ export function expandSqlVariables(sql: string, options: SqlVariableExpansionOpt
   const declarations = collectDeclarations(declarationSql, options.databaseType);
   if (!declarations.length) return { sql, expanded: false };
 
+  const now = Date.now();
   const values = new Map<string, string>();
   for (const declaration of declarations) {
-    values.set(declaration.name.toLowerCase(), declaration.value);
+    values.set(declaration.name.toLowerCase(), declarationValue(declaration.value, values, now));
   }
 
   // Only spans inside the execution target are removed. Declarations supplied
@@ -64,6 +66,39 @@ export function expandSqlVariables(sql: string, options: SqlVariableExpansionOpt
   const dollarReferencesEnabled = options.dollarReferencesEnabled ?? options.databaseType === "duckdb";
   result = replaceReferences(result, values, options.databaseType, dollarReferencesEnabled);
   return { sql: result, expanded: result !== sql };
+}
+
+export class InvalidInlineExpression extends Error {}
+
+function integerOperand(token: string, values: Map<string, string>): bigint {
+  const raw = values.get(token.toLowerCase()) ?? token;
+  if (!/^[+-]?\d{1,65}$/.test(raw)) throw new InvalidInlineExpression();
+  return BigInt(raw);
+}
+
+function declarationValue(value: string, values: Map<string, string>, now: number): string {
+  if (value.startsWith("DateTime.Now.AddDays(")) {
+    const date = /^DateTime\.Now\.AddDays\(\s*([+-]?\d{1,6})\s*\)\.ToString\('(yyyyMMdd|yyyy-MM-dd)'\)$/.exec(value);
+    if (!date) throw new InvalidInlineExpression();
+    const format = date[2] === "yyyyMMdd" ? "YYYYMMDD" : "YYYY-MM-DD";
+    return `'${dayjs(now).add(Number(date[1]), "day").format(format)}'`;
+  }
+
+  // 只解释带比较和两个分支的整数条件式，普通 SQL 片段沿用原样替换。
+  if (!value.startsWith("(") || !value.includes("?")) return value;
+  const condition = /^\(\s*([+\-\p{L}\p{N}_]+)\s*(>=|<=|==|!=|>|<)\s*([+\-\p{L}\p{N}_]+)\s*\)\s*\?\s*([^:]+):(.+)$/u.exec(value);
+  if (!condition) {
+    // 仅将简单比较后的问号认作条件式，保留 JSON 运算符及类型转换。
+    if (/^\(\s*[+\-\p{L}\p{N}_]*\s*(?:[<>!=]=?|<>)\s*[+\-\p{L}\p{N}_]*\s*\)\s*\?/u.test(value)) throw new InvalidInlineExpression();
+    return value;
+  }
+  const [, left, operator, right, yes, no] = condition;
+  const a = integerOperand(left, values);
+  const b = integerOperand(right, values);
+  const whenTrue = integerOperand(yes.trim(), values);
+  const whenFalse = integerOperand(no.trim(), values);
+  const matches = { ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b, "==": a === b, "!=": a !== b };
+  return (matches[operator as keyof typeof matches] ? whenTrue : whenFalse).toString();
 }
 
 function collectDeclarations(sql: string, databaseType?: DatabaseType): DeclarationSpan[] {

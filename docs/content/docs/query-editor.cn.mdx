@@ -217,6 +217,17 @@ SELECT current_database(), current_schema(), to_regclass('ext.orders') AS local_
 | SQL Server 风格 | `@user_id` |
 | 脚本变量 | `@set user_id = 42;` |
 
+启用“内联变量展开”后，可以在客户端计算以下两种表达式。例如：
+
+```sql
+@set qd = DateTime.Now.AddDays(-7).ToString('yyyyMMdd');
+@set stock = 100;
+@set threshold = (stock > 50) ? stock : 50;
+SELECT ${qd} AS report_day, ${threshold} AS minimum_stock;
+```
+
+日期按运行DBX的设备本地日历计算，支持 `yyyyMMdd` 和 `yyyy-MM-dd`，结果是带引号的字符串。整数条件式支持 `>`、`>=`、`<`、`<=`、`==`、`!=`。两个比较值和两个分支都要使用整数或前面声明的整数变量。普通SQL片段仍按原文代入。这里不执行脚本或外部命令。
+
 参数可以按字符串、数字、布尔、`NULL` 或原始 SQL 值输入。每种数据库可以在设置中关闭会与原生语法冲突的占位符形式。
 
 <Callout type="warn">“原始 SQL”参数不会自动加引号。只应填入经过审查的 SQL 片段，不要直接拼接不可信输入。</Callout>

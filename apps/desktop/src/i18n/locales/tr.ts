@@ -7320,6 +7320,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Veri düzenleyici",
   },
   sqlParameters: {
+    invalidInlineExpression: "Geçersiz ifade. Tarih biçimini, tam sayıları ve değişken tanımlama sırasını kontrol edin.",
     title: "SQL Parametreleri",
     description: "SQL şablonu yer tutucuları için değerleri doldurun. DBX, SQL'i çalıştırmadan önce bunları değiştirir.",
     name: "Parametre",

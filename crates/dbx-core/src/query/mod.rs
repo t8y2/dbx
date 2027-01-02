@@ -7954,6 +7954,55 @@ fn postgres_transaction_begin_sql(consistent_snapshot: bool) -> &'static str {
     }
 }
 
+trait MysqlTransactionSetup {
+    fn execute_setup(
+        &mut self,
+        sql: &'static str,
+    ) -> impl std::future::Future<Output = Result<(), mysql_async::Error>> + Send;
+}
+
+impl MysqlTransactionSetup for mysql_async::Conn {
+    async fn execute_setup(&mut self, sql: &'static str) -> Result<(), mysql_async::Error> {
+        self.query_drop(sql).await
+    }
+}
+
+async fn mysql_begin_with_session_settings(
+    consistent_snapshot: bool,
+    mysql_catalog_dialect: Option<db::mysql::MySqlCatalogDialect>,
+    conn: &mut impl MysqlTransactionSetup,
+) -> Result<(), String> {
+    if let Some(isolation_sql) = mysql_transaction_isolation_sql(consistent_snapshot, mysql_catalog_dialect) {
+        conn.execute_setup(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
+    }
+    let mut syntax_errors = Vec::new();
+    let mut rejected_with = false;
+    for begin_sql in mysql_transaction_begin_sql_candidates(consistent_snapshot, mysql_catalog_dialect) {
+        if rejected_with && *begin_sql != "START TRANSACTION" {
+            continue;
+        }
+        match conn.execute_setup(begin_sql).await {
+            Ok(()) => {
+                syntax_errors.clear();
+                break;
+            }
+            Err(error) if mysql_backup_rejects_with_clause(&error, begin_sql, mysql_catalog_dialect) => {
+                // 隔离级别已在本连接设置成功，只跳过同样以 WITH 开头的候选，仍须成功开启事务。
+                rejected_with = true;
+                syntax_errors.push(format!("{begin_sql}: {error}"));
+            }
+            Err(error) if mysql_error_is_syntax_error(&error) => {
+                syntax_errors.push(format!("{begin_sql}: {error}"));
+            }
+            Err(error) => return Err(format!("START TRANSACTION failed: {error}")),
+        }
+    }
+    if !syntax_errors.is_empty() {
+        return Err(format!("START TRANSACTION failed for all compatible forms: {}", syntax_errors.join("; ")));
+    }
+    Ok(())
+}
+
 fn mysql_transaction_begin_sql_candidates(
     consistent_snapshot: bool,
     catalog_dialect: Option<db::mysql::MySqlCatalogDialect>,
@@ -7993,6 +8042,19 @@ fn mysql_transaction_isolation_sql(
         return None;
     }
     Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+}
+
+fn mysql_backup_rejects_with_clause(
+    error: &mysql_async::Error,
+    begin_sql: &str,
+    catalog_dialect: Option<db::mysql::MySqlCatalogDialect>,
+) -> bool {
+    // 崖山通过 MySQL 协议把 WITH 的首字母报为多余文本。仅识别备份入口的这条诊断。
+    catalog_dialect.is_none()
+        && begin_sql.starts_with("START TRANSACTION WITH CONSISTENT SNAPSHOT")
+        && matches!(error, mysql_async::Error::Server(server)
+            if server.code == 207 && server.state == "HY000"
+                && server.message.trim() == "YAS-00207 end of text expected but W found")
 }
 
 fn mysql_error_is_syntax_error(error: &mysql_async::Error) -> bool {
@@ -8160,25 +8222,7 @@ async fn begin_transaction_session(
                 db::mysql::select_session_database(&mut conn, database).await?;
             }
             db::mysql::apply_catalog_database_context(&mut conn, mysql_catalog_dialect, catalog, database).await?;
-            if let Some(isolation_sql) = mysql_transaction_isolation_sql(consistent_snapshot, mysql_catalog_dialect) {
-                conn.query_drop(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
-            }
-            let mut syntax_errors = Vec::new();
-            for begin_sql in mysql_transaction_begin_sql_candidates(consistent_snapshot, mysql_catalog_dialect) {
-                match conn.query_drop(*begin_sql).await {
-                    Ok(()) => {
-                        syntax_errors.clear();
-                        break;
-                    }
-                    Err(error) if mysql_error_is_syntax_error(&error) => {
-                        syntax_errors.push(format!("{begin_sql}: {error}"));
-                    }
-                    Err(error) => return Err(format!("START TRANSACTION failed: {error}")),
-                }
-            }
-            if !syntax_errors.is_empty() {
-                return Err(format!("START TRANSACTION failed for all compatible forms: {}", syntax_errors.join("; ")));
-            }
+            mysql_begin_with_session_settings(consistent_snapshot, mysql_catalog_dialect, &mut conn).await?;
             (TxnConnection::Mysql(Some(conn)), probe_pool_key.clone())
         }
         TxnPoolHandle::Agent => {
@@ -18599,6 +18643,90 @@ for line in sys.stdin:
         assert_eq!(mysql_transaction_isolation_sql(true, doris), None);
         // Manual (non-snapshot) transactions are unaffected.
         assert_eq!(mysql_transaction_begin_sql_candidates(false, doris), ["START TRANSACTION"]);
+    }
+
+    #[tokio::test]
+    async fn mysql_backup_transaction_skips_duplicate_with_and_propagates_final_error() {
+        struct RecordingConnection {
+            calls: Vec<&'static str>,
+            fail_plain: bool,
+        }
+        impl MysqlTransactionSetup for RecordingConnection {
+            async fn execute_setup(&mut self, sql: &'static str) -> Result<(), mysql_async::Error> {
+                self.calls.push(sql);
+                let (code, message) = match sql {
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" => return Ok(()),
+                    "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY" => {
+                        (207, "YAS-00207 end of text expected but W found")
+                    }
+                    "START TRANSACTION" if self.fail_plain => (1017, "transaction refused"),
+                    "START TRANSACTION" => return Ok(()),
+                    other => panic!("unexpected transaction statement: {other}"),
+                };
+                Err(mysql_async::Error::Server(mysql_async::ServerError {
+                    code,
+                    state: "HY000".to_string(),
+                    message: message.to_string(),
+                }))
+            }
+        }
+        for fail_plain in [false, true] {
+            let mut conn = RecordingConnection { calls: Vec::new(), fail_plain };
+            let result = mysql_begin_with_session_settings(true, None, &mut conn).await;
+            assert_eq!(
+                conn.calls,
+                [
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                    "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY",
+                    "START TRANSACTION",
+                ]
+            );
+            if fail_plain {
+                let error = result.unwrap_err();
+                assert!(error.contains("1017") && error.contains("transaction refused"), "{error}");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn mysql_backup_transaction_recognizes_yashan_rejected_with_clause() {
+        let error = mysql_async::Error::Server(mysql_async::ServerError {
+            code: 207,
+            state: "HY000".to_string(),
+            message: "YAS-00207 end of text expected but W found".to_string(),
+        });
+        let candidates = mysql_transaction_begin_sql_candidates(true, None);
+        assert_eq!(
+            mysql_transaction_isolation_sql(true, None),
+            Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        );
+        assert!(mysql_backup_rejects_with_clause(&error, candidates[0], None));
+        assert!(mysql_backup_rejects_with_clause(&error, candidates[1], None));
+        assert!(!mysql_backup_rejects_with_clause(&error, "START TRANSACTION", None));
+        assert!(!mysql_backup_rejects_with_clause(&error, candidates[1], Some(db::mysql::MySqlCatalogDialect::Doris)));
+    }
+
+    #[test]
+    fn mysql_backup_transaction_preserves_other_yashan_errors() {
+        let begin_sql = mysql_transaction_begin_sql_candidates(true, None)[0];
+        let message = "YAS-00207 end of text expected but W found";
+        for (code, state, diagnostic) in [
+            (1044, "HY000", message),
+            (207, "42000", message),
+            (207, "HY000", "YAS-00207 end of text expected but R found"),
+            (207, "HY000", "YAS-00207 permission denied"),
+            (207, "HY000", "end of text expected but W found"),
+        ] {
+            let error = mysql_async::Error::Server(mysql_async::ServerError {
+                code,
+                message: diagnostic.to_string(),
+                state: state.to_string(),
+            });
+            assert!(!mysql_backup_rejects_with_clause(&error, begin_sql, None));
+            assert!(!mysql_error_is_syntax_error(&error));
+        }
     }
 
     #[test]

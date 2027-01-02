@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => {
     connection: {
       connectionGroupOptions: [],
       newConnectionGroupId: null,
+      newConnectionAccountId: null as string | null,
+      groupIdForConnection: vi.fn(() => null),
       selectedConnectionGroupId: null,
       getConfig: vi.fn(),
       connections: [],
@@ -90,6 +92,30 @@ afterEach(() => {
   document.body.replaceChildren();
   mocks.api.listPlugins.mockReset();
   vi.clearAllMocks();
+});
+
+it("opens an independent profile without auto-confirming or copying credentials even when deep links auto-save", async () => {
+  const source = { ...config, db_type: "postgres", driver_profile: "postgres", name: "Audit", port: 6432, username: "old", password: "placeholder", database: "audit", read_only: true, production_databases: ["audit"], ssl: true };
+  mocks.connection.getConfig.mockReturnValue(source);
+  mocks.connection.newConnectionAccountId = source.id;
+  const component = ref<InstanceType<typeof ConnectionDialog>>();
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, ref: component })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  try {
+    app.mount(document.createElement("div"));
+    await vi.waitFor(() => expect(document.querySelector('input[type="password"]')).not.toBeNull());
+    const state = (component.value!.$ as unknown as { setupState: { editingId: string | null; productionProtectionEnabled: boolean; connectionConfigForSubmit: (id: string) => ConnectionConfig } }).setupState;
+    expect(state.editingId).toBeNull();
+    expect(state.productionProtectionEnabled).toBe(true);
+    const draft = state.connectionConfigForSubmit("new");
+    expect(draft).toMatchObject({ id: "new", db_type: "postgres", host: source.host, port: 6432, username: "", password: "", save_password: false, ssl: true, read_only: true, production_databases: ["audit"] });
+    expect(draft.database || "").toBe("");
+    expect(mocks.connection.groupIdForConnection).toHaveBeenCalledWith(source.id);
+    expect(mocks.connection.startEditing).not.toHaveBeenCalled();
+    expect(source).toMatchObject({ username: "old", password: "placeholder", database: "audit" });
+  } finally {
+    mocks.connection.newConnectionAccountId = null;
+  }
 });
 
 async function openRocketMqDialog(extra: Record<string, string | boolean>) {

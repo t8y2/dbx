@@ -16,6 +16,8 @@ import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, DatabaseBack
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
+import ImportTaskTemplates from "./ImportTaskTemplates.vue";
+import { matchesImportTask, readImportTaskTemplates, taskTemplateStorageKey, writeImportTaskTemplates, type SavedImportTask, type ImportTaskTemplate } from "@/lib/table/importTaskTemplates";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import {
@@ -392,7 +394,7 @@ const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | un
     mode: importMode.value,
     conflictPolicy: conflictPolicy.value,
     batchSize: importBatchSize.value,
-    dateTimeFormat: settingsStore.editorSettings.globalDateTimeImportFormat || undefined,
+    dateTimeFormat: importDateTimeFormat.value || undefined,
   };
 });
 const importWritePreviewSql = ref("");
@@ -631,6 +633,11 @@ function startImportElapsedClock() {
 
 function resetState() {
   stopDialogDrag();
+  restoringTask.value = false;
+  selectedTaskTemplate.value = null;
+  templateDateTimeFormat.value = undefined;
+  savingTaskTemplate.value = false;
+  taskTemplateDraft.value = "";
   minimized.value = false;
   backgroundMode.value = false;
   dialogDragOffset.value = { x: 0, y: 0 };
@@ -1027,9 +1034,7 @@ async function loadTargetColumns() {
     const connection = selectedConnection.value;
     const isSqlServerJdbc = connection?.db_type === "jdbc" || connection?.driver_profile?.trim().toLowerCase() === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
     const columnsPromise = withTimeout(
-      structureDatabaseType.value === "sqlserver"
-        ? loadSqlServerGenerateColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value || "dbo", tableName, isSqlServerJdbc)
-        : api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName),
+      structureDatabaseType.value === "sqlserver" ? loadSqlServerGenerateColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value || "dbo", tableName, isSqlServerJdbc) : api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName),
       TARGET_COLUMNS_TIMEOUT_MS,
     );
     const indexesPromise =
@@ -1263,11 +1268,191 @@ async function prepareBatchSources(sources: ImportSource[]) {
   }
 }
 
+const taskKey = computed(() => taskTemplateStorageKey(props.prefillConnectionId ?? "", props.prefillDatabase ?? ""));
+const selectedTaskTemplate = ref<ImportTaskTemplate | null>(null);
+const taskTemplateDraft = ref("");
+const savingTaskTemplate = ref(false);
+const restoringTask = ref(false);
+const templateDateTimeFormat = ref<string>();
+const importDateTimeFormat = computed(() => templateDateTimeFormat.value ?? settingsStore.editorSettings.globalDateTimeImportFormat ?? "");
+
+function saveTaskTemplate() {
+  saveActiveBatchTask();
+  const name = taskTemplateDraft.value.trim();
+  if (!name || !canImport.value || !preview.value || !selectedSource.value) return;
+  const sources: ImportSource[] = [];
+  const tasks: SavedImportTask[] = (
+    isBatchImport.value
+      ? batchTasks.value
+      : [
+          {
+            source: selectedSource.value,
+            selected: true,
+            format: sourceFormat.value,
+            sheetName: selectedSheet.value,
+            tableName: targetTableName.value,
+            preview: preview.value,
+            columnMapping: columnMapping.value,
+            columnGenerators: columnGenerators.value,
+            columnDataTypes: columnDataTypes.value,
+            generatedColumns: generatedColumns.value,
+            skippedTargets: skippedTargets.value,
+          },
+        ]
+  ).map((task) => {
+    if (!sources.includes(task.source)) sources.push(task.source);
+    return {
+      fileIndex: sources.indexOf(task.source),
+      selected: task.selected,
+      format: task.format,
+      sheetName: task.format === "excel" ? task.sheetName || task.preview.sheets?.[0] || "" : "",
+      tableName: task.tableName,
+      columns: task.preview.columns,
+      columnMapping: task.columnMapping,
+      skippedTargets: Object.fromEntries(task.skippedTargets ?? []),
+      columnGenerators: task.columnGenerators,
+      columnDataTypes: task.columnDataTypes,
+      generatedColumns: task.generatedColumns,
+    };
+  });
+  const template: ImportTaskTemplate = {
+    name,
+    tasks,
+    schema: targetSchema.value,
+    targetMode: targetMode.value,
+    mode: importMode.value,
+    conflictPolicy: conflictPolicy.value,
+    batchSize: importBatchSize.value,
+    continueOnError: continueOnError.value,
+    dateTimeFormat: importDateTimeFormat.value,
+    delimiters: delimitersByFormat.value,
+    decimalSeparator: decimalSeparator.value,
+    encoding: textEncoding.value,
+    titleRow: Number(titleRow.value),
+    dataStartRow: Number(dataStartRow.value),
+    lastDataRow: Number(lastDataRow.value),
+    trimValues: trimValues.value,
+    emptyStringAsNull: emptyStringAsNull.value,
+    jsonShape: jsonShape.value,
+    previewLimit: Number(previewLimit.value),
+  };
+  if (!writeImportTaskTemplates(taskKey.value, [...readImportTaskTemplates(taskKey.value), template])) {
+    errorMessage.value = t("tableImport.taskStorageError");
+    return;
+  }
+  errorMessage.value = "";
+  savingTaskTemplate.value = false;
+  taskTemplateDraft.value = "";
+  toast(t("tableImport.taskTemplates") + " · " + name, 2500);
+}
+
+function chooseTaskTemplate(template: ImportTaskTemplate | null) {
+  if (restoringTask.value) return;
+  if (selectedSource.value) void releaseTableImportSources();
+  resetState();
+  selectedTaskTemplate.value = template;
+  if (template) {
+    sourceFormat.value = template.tasks[0]!.format;
+  } else {
+    void loadTargetColumns();
+    void loadDataTypeOptions();
+  }
+}
+
+// A template is applied only after the replacement files and the live destination
+// have been checked. Never fall back to auto-mapping with a saved truncate policy.
+async function restoreTaskTemplate(template: ImportTaskTemplate, sources: ImportSource[]) {
+  if (restoringTask.value) return;
+  const requestId = ++previewRequestId;
+  const current = () => open.value && requestId === previewRequestId;
+  const mismatch = t("tableImport.taskMismatch");
+  const uploads = new Map<number, api.TableImportPreview>();
+  let adopted = false;
+  restoringTask.value = true;
+  loadingPreview.value = true;
+  errorMessage.value = "";
+  try {
+    if (new Set(template.tasks.map((task) => task.fileIndex)).size !== sources.length) throw new Error(mismatch);
+    if (template.conflictPolicy !== "error" && !supportsImportConflictPolicy.value) throw new Error(mismatch);
+    selectedSchema.value = template.schema;
+    targetMode.value = template.targetMode;
+    selectedExistingTable.value = template.targetMode === "existing" ? template.tasks[0]!.tableName : "";
+    decimalSeparator.value = template.decimalSeparator;
+    textEncoding.value = template.encoding;
+    delimitersByFormat.value = { ...template.delimiters };
+    titleRow.value = template.titleRow;
+    dataStartRow.value = template.dataStartRow;
+    lastDataRow.value = template.lastDataRow;
+    trimValues.value = template.trimValues;
+    emptyStringAsNull.value = template.emptyStringAsNull;
+    jsonShape.value = template.jsonShape;
+    previewLimit.value = template.previewLimit;
+    await nextTick();
+    if (!current()) return;
+    if (template.targetMode === "existing") {
+      await loadTargetColumns();
+      if (!current()) return;
+      if (!existingTargetMetadataReady.value || !targetColumns.value.length) throw new Error(errorMessage.value || mismatch);
+    } else void loadDataTypeOptions();
+    const tasks: BatchImportTask[] = [];
+    for (const task of template.tasks) {
+      const source = sources[task.fileIndex]!;
+      const detected = detectFormat(sourceName(source));
+      if ((detected !== task.format && !(isDelimitedFormat(detected) && isDelimitedFormat(task.format))) || !availableFormatOptions.value.some((item) => item.value === task.format)) throw new Error(mismatch);
+      const nextPreview = await previewSelectedImportFile(source, task.format, taskParseOptions(task.format, task.sheetName), uploads.get(task.fileIndex) ?? null);
+      uploads.set(task.fileIndex, nextPreview);
+      if (!current()) return;
+      if (!matchesImportTask(task, nextPreview.columns, template.targetMode === "existing" ? targetColumnNames.value : undefined) || (task.selected && !nextPreview.rows.length)) throw new Error(mismatch);
+      tasks.push({
+        id: uuid(),
+        source,
+        preview: nextPreview,
+        selected: task.selected,
+        format: task.format,
+        tableName: task.tableName,
+        sheetName: task.sheetName,
+        columnMapping: { ...task.columnMapping },
+        columnGenerators: { ...task.columnGenerators },
+        skippedTargets: new Map(Object.entries(task.skippedTargets)),
+        columnDataTypes: { ...task.columnDataTypes },
+        generatedColumns: task.generatedColumns.map((column) => ({ ...column })),
+        status: "pending",
+        rowsFailed: 0,
+        rowsImported: 0,
+      });
+    }
+    batchTasks.value = tasks;
+    activateBatchTask(tasks.findIndex((task) => task.selected));
+    if (tasks.length === 1) batchTasks.value = [];
+    templateDateTimeFormat.value = template.dateTimeFormat;
+    batchSizeOverride.value = template.batchSize;
+    continueOnError.value = template.continueOnError;
+    importMode.value = template.mode;
+    conflictPolicy.value = template.conflictPolicy;
+    selectedTaskTemplate.value = null;
+    adopted = true;
+    wizardStep.value = canImport.value ? "review" : "mapping";
+    await nextTick();
+  } catch (error) {
+    if (!current()) return;
+    resetState();
+    selectedTaskTemplate.value = template;
+    errorMessage.value = error instanceof Error ? error.message : mismatch;
+  } finally {
+    if (!adopted) for (const upload of uploads.values()) if (upload.sourceRef) void api.releaseTableImportSource(upload.sourceRef).catch(() => {});
+    if (current()) {
+      restoringTask.value = false;
+      loadingPreview.value = false;
+    }
+  }
+}
+
 async function selectFile() {
   if (!isTauriRuntime()) {
     fileInput.value?.click();
     return;
   }
+  const taskScope = taskKey.value;
   const { open } = await import("@tauri-apps/plugin-dialog");
   const selected = await open({
     multiple: targetMode.value === "create",
@@ -1281,7 +1466,7 @@ async function selectFile() {
       ...(supportsNavicatBackupImport.value ? [NAVICAT_BACKUP_FILTER] : []),
     ],
   });
-  if (!selected) return;
+  if (!selected || taskScope !== taskKey.value) return;
   await applySelectedSources(Array.isArray(selected) ? selected : [selected]);
 }
 
@@ -1294,6 +1479,13 @@ async function handleFileInputChange(event: Event) {
 }
 
 async function applySelectedSources(sources: ImportSource[]) {
+  if (!open.value || running.value) return;
+  if (selectedTaskTemplate.value) return restoreTaskTemplate(selectedTaskTemplate.value, sources);
+  if (templateDateTimeFormat.value !== undefined) {
+    templateDateTimeFormat.value = undefined;
+    importMode.value = "append";
+    conflictPolicy.value = "error";
+  }
   // A Navicat archive restores a whole database, so only a single-file selection may
   // take that path; a mixed batch must stay in the table-import flow for the other files.
   const navicatBackup = supportsNavicatBackupImport.value && sources.length === 1 ? sources.find((source) => sourceName(source).toLowerCase().endsWith(`.${NAVICAT_BACKUP_FORMAT}`)) : undefined;
@@ -1759,7 +1951,7 @@ function goBack() {
 }
 
 function canOpenStep(step: TableImportWizardStep) {
-  if (running.value || step === "execution") return false;
+  if (running.value || restoringTask.value || step === "execution") return false;
   if (step === "source") return true;
   if (loadingPreview.value) return false;
   if (step === "options") return !!selectedSource.value;
@@ -1911,7 +2103,7 @@ async function startImport() {
         conflictPolicy: conflictPolicy.value,
         skipDuplicateRows: conflictPolicy.value === "skip",
         continueOnError: continueOnError.value,
-        dateTimeFormat: settingsStore.editorSettings.globalDateTimeImportFormat || undefined,
+        dateTimeFormat: importDateTimeFormat.value || undefined,
         preparedSource: preparedImportSource(currentPreview),
       },
       (nextProgress) => {
@@ -2026,7 +2218,7 @@ async function startBatchImport() {
           conflictPolicy: conflictPolicy.value,
           skipDuplicateRows: conflictPolicy.value === "skip",
           continueOnError: continueOnError.value,
-          dateTimeFormat: settingsStore.editorSettings.globalDateTimeImportFormat || undefined,
+          dateTimeFormat: importDateTimeFormat.value || undefined,
           preparedSource: preparedImportSource(task.preview),
           retainSource: true,
         },
@@ -2126,7 +2318,7 @@ async function cancelImport() {
 
 function schedulePreviewReload() {
   // Batch tasks own independent previews and mappings; reloading the active task would overwrite its saved configuration.
-  if (isBatchImport.value || !selectedSource.value || running.value) return;
+  if (restoringTask.value || isBatchImport.value || !selectedSource.value || running.value) return;
   if (previewReloadTimer) clearTimeout(previewReloadTimer);
   previewReloadTimer = setTimeout(() => {
     void loadPreview();
@@ -2134,6 +2326,7 @@ function schedulePreviewReload() {
 }
 
 function schedulePreviewReloadForTextOptions(change: "text" | "delimited" = "text") {
+  if (restoringTask.value) return;
   if (isBatchImport.value) {
     void reloadBatchPreviews(change);
     return;
@@ -2181,6 +2374,14 @@ async function reloadBatchPreviews(change: "text" | "rows" | "delimited") {
   }
 }
 
+watch([taskKey, () => props.prefillTable, () => props.prefillSchema], () => {
+  if (open.value && !running.value) {
+    // Invalidate even a pending preview when the destination context changes.
+    restoringTask.value = false;
+    chooseTaskTemplate(null);
+  }
+});
+
 watch(
   open,
   (value) => {
@@ -2218,11 +2419,13 @@ onBeforeUnmount(() => {
 });
 
 watch(titleRow, (row, previous) => {
+  if (restoringTask.value) return;
   if (!Number.isInteger(row) || row < 0) return;
   // Follow the header unless the user already chose a later valid start row.
   if (dataStartRow.value === previous + 1 || dataStartRow.value <= row) dataStartRow.value = row + 1;
 });
 watch([titleRow, dataStartRow, lastDataRow], () => {
+  if (restoringTask.value) return;
   if (!isBatchImport.value) {
     schedulePreviewReload();
     return;
@@ -2250,6 +2453,7 @@ watch(wizardStep, (step) => {
   }
 });
 watch(targetMode, (mode) => {
+  if (restoringTask.value) return;
   if (mode === "existing") {
     columnDataTypes.value = {};
     dynamicDataTypeOptions.value = [];
@@ -2268,6 +2472,7 @@ watch(targetMode, (mode) => {
   }
 });
 watch(selectedExistingTable, () => {
+  if (restoringTask.value) return;
   if (targetMode.value === "existing") {
     conflictPolicy.value = "error";
     void loadTargetColumns();
@@ -2371,15 +2576,17 @@ watch(rawProgressPercent, (percent) => {
         </nav>
 
         <div v-if="wizardStep === 'source'" class="space-y-4">
+          <ImportTaskTemplates v-if="props.prefillConnectionId" :storage-key="taskKey" :model-value="selectedTaskTemplate" :disabled="loadingPreview" :table="props.prefillTable" :schema="targetSchema" @update:model-value="chooseTaskTemplate" />
           <div class="rounded-md border border-dashed p-6 text-center">
             <FileUp class="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
             <div class="text-sm font-medium">{{ selectedSourceName || t("tableImport.noFileSelected") }}</div>
-            <Button class="mt-4" size="sm" @click="selectFile">
+            <Button class="mt-4" size="sm" :disabled="loadingPreview" @click="selectFile">
               <Upload class="mr-1.5 h-3.5 w-3.5" />
               {{ t("tableImport.selectFile") }}
             </Button>
           </div>
           <div
+            v-if="!selectedTaskTemplate"
             data-testid="table-import-format-options"
             class="grid grid-cols-2 gap-2 sm:grid-cols-3"
             :class="{
@@ -2960,6 +3167,16 @@ watch(rawProgressPercent, (percent) => {
         </div>
 
         <div v-else-if="wizardStep === 'review'" class="space-y-3">
+          <div class="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs" data-save-task>
+            <span class="font-medium">{{ t("tableImport.taskTemplates") }}</span>
+            <Button v-if="!savingTaskTemplate" variant="outline" size="sm" :disabled="!canImport" type="button" @click="savingTaskTemplate = true">{{ t("tableImport.saveTemplate") }}</Button>
+            <template v-else>
+              <Input v-model="taskTemplateDraft" class="w-52" maxlength="100" :aria-label="t('tableImport.templateNamePlaceholder')" :placeholder="t('tableImport.templateNamePlaceholder')" @keydown.enter.prevent="saveTaskTemplate" />
+              <Button type="button" size="sm" :disabled="!taskTemplateDraft.trim() || !canImport" @click="saveTaskTemplate">{{ t("tableImport.templateSave") }}</Button>
+              <Button type="button" size="sm" variant="outline" @click="savingTaskTemplate = false">{{ t("common.cancel") }}</Button>
+            </template>
+            <span v-if="importDateTimeFormat" class="ml-auto text-muted-foreground">{{ importDateTimeFormat }}</span>
+          </div>
           <div class="grid grid-cols-2 gap-3 text-xs">
             <div class="rounded-md border px-3 py-2">
               <div class="text-muted-foreground">{{ t("tableImport.target") }}</div>

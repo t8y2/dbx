@@ -1,3 +1,4 @@
+import type { AiAction } from "@/lib/ai/ai";
 import type { AiConfig } from "@/types/ai";
 import { aiConfigRequiresApiKey } from "@/lib/ai/aiApiKeyPolicy";
 
@@ -28,4 +29,11 @@ export function isAiConfigModelCandidate(config: AiConfig, requiresApiKey: boole
   // CLI providers resolve their model and credentials externally, so keep the existing eligibility bypass.
   if (CLI_PROVIDERS.has(config.provider)) return supportsCliProviders;
   return !!config.endpoint?.trim() && !isAiConfigMissingRequiredApiKey(config.apiKey, requiresApiKey);
+}
+
+/** Reasoning uses the same output budget as the visible answer. */
+export function resolveAiOutputTokens(config: AiConfig, action: AiAction): number {
+  const fallback = ["explain", "query", "exploreSchema", "executeAndExplain"].includes(action) ? 3200 : 2400;
+  const base = config.maxOutputTokens ?? fallback;
+  return config.enableThinking ? Math.max(base, 8192) : base;
 }

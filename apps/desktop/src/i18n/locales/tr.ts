@@ -3938,6 +3938,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "SSH ayrıntıları okunamıyor",
   },
   ai: {
+    askStandalone: "Veritabanı olmadan sor",
+    askStandaloneHint: "Geçici sohbet. Modele yalnızca bu penceredeki mesajlar gönderilir. SQL çalıştırılamaz. Pencere kapatılınca sohbet temizlenir.",
     noConfig: "Yapay zekâ yapılandırılmadı. Lütfen Ayarlar > Yapay Zekâ bölümünden sağlayıcınızı ayarlayın.",
     provider: "Sağlayıcı",
     providerCustom: "Özel",

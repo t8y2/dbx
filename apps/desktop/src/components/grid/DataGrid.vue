@@ -551,7 +551,7 @@ import { buildColumnIndexMap, columnIndexCacheAction, columnIndexColorClass, col
 import { getDatabaseCapability, isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, saveTableDataQueryDefaults, type TableDataQueryDefaultsScope } from "@/lib/table/tableDataQueryDefaults";
 import TableProjectionInput from "./TableProjectionInput.vue";
-import { mysqlTableProjection } from "@/lib/table/mysqlTableProjection";
+import { isAggregateTableProjection, mysqlTableProjection } from "@/lib/table/mysqlTableProjection";
 import { rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { buildDataGridLocalFilterOptions, restoreDataGridLocalColumnFilters, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import { effectiveDatabaseTypeForConnection, gaussdbCountQueryDopHint } from "@/lib/database/jdbcDialect";
@@ -4730,17 +4730,19 @@ const hasKnownPaginationTotalRowCount = computed(() => typeof paginationTotalRow
 const allRowsLoaded = computed(() => isResultsContext.value && props.pageLimit === undefined);
 // Skip re-executing a query when the first page already contains every row.
 // This also covers paginated queries whose first page is shorter than the limit.
-const hasCompleteLocalResult = computed(() =>
-  hasCompleteLocalDataGridResult({
-    isResultsContext: isResultsContext.value,
-    rowCount: props.result.rows.length,
-    pageLimit: props.pageLimit,
-    pageOffset: props.pageOffset,
-    totalRowCount: serverKnownTotalRowCount.value,
-    truncated: props.result.truncated,
-    hasMore: props.result.has_more,
-    pageHasMore: props.result.page_has_more,
-  }),
+const hasCompleteLocalResult = computed(
+  () =>
+    props.result.changes_data === true ||
+    hasCompleteLocalDataGridResult({
+      isResultsContext: isResultsContext.value,
+      rowCount: props.result.rows.length,
+      pageLimit: props.pageLimit,
+      pageOffset: props.pageOffset,
+      totalRowCount: serverKnownTotalRowCount.value,
+      truncated: props.result.truncated,
+      hasMore: props.result.has_more,
+      pageHasMore: props.result.page_has_more,
+    }),
 );
 const canGoNextPage = computed(() => {
   return canGoNextDataGridPage({
@@ -4776,7 +4778,8 @@ const canFetchNextInfiniteScrollSegment = computed(() =>
 const canAppendNextPage = computed(() => (props.pageOffset ?? 0) === 0 && canFetchNextInfiniteScrollSegment.value && props.result.rows.length < infiniteScrollMaxRows.value);
 // Editable query results also carry table metadata, but their SQL predicates
 // are not the table browser's whereInput. Never count that table as a fallback.
-const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta && !projectionInput.value?.includes("("));
+const aggregateProjection = computed(() => isAggregateTableProjection(projectionInput.value));
+const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta && !aggregateProjection.value);
 const canJumpLastPage = computed(() => canGoNextPage.value && (hasKnownPaginationTotalRowCount.value || canCalculateTotalRowCount.value));
 const totalRowCountBusy = computed(() => props.totalRowCountLoading === true || manualTotalRowCountLoading.value);
 const pageJumpBusy = computed(() => !!props.pageJumpProgress && props.pageJumpProgress.totalRequests > 1);
@@ -11473,6 +11476,7 @@ const {
   spatialValues: computed(() => props.result.spatial_values),
   columnTypes: visibleColumnTypes,
   allColumnTypes,
+  aggregateProjection,
   whereInput: computed(() => currentWhereInput()),
   orderBy: computed(() => effectiveOrderBy()),
   exportBatchSize: computed(() => settingsStore.editorSettings.exportBatchSize),

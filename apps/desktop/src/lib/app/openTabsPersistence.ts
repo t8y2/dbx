@@ -65,6 +65,7 @@ export interface SavedOpenTab {
   savedSqlId?: string;
   isDefaultQuery?: boolean;
   externalSqlPath?: string;
+  externalSqlFolderEntry?: QueryTab["externalSqlFolderEntry"];
   externalSqlCustomTitle?: boolean;
   externalSqlFileVersion?: QueryTab["externalSqlFileVersion"];
   externalSqlIgnoredFileVersion?: QueryTab["externalSqlIgnoredFileVersion"];
@@ -80,6 +81,7 @@ export interface SavedOpenTab {
   structuredOrderByInput?: string;
   resultPageLimit?: number;
   resultPageOffset?: number;
+  tableSelectInput?: string;
   whereInput?: string;
   pinned?: boolean;
   mode?: QueryTab["mode"];
@@ -269,6 +271,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       savedSqlId: tab.savedSqlId,
       ...(tab.isDefaultQuery ? { isDefaultQuery: true } : {}),
       externalSqlPath: tab.externalSqlPath,
+      ...(tab.externalSqlFolderEntry ? { externalSqlFolderEntry: tab.externalSqlFolderEntry } : {}),
       ...(tab.externalSqlPath && tab.externalSqlCustomTitle ? { externalSqlCustomTitle: true } : {}),
       ...(tab.externalSqlFileVersion ? { externalSqlFileVersion: tab.externalSqlFileVersion } : {}),
       ...(tab.externalSqlIgnoredFileVersion ? { externalSqlIgnoredFileVersion: tab.externalSqlIgnoredFileVersion } : {}),
@@ -284,6 +287,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.structuredOrderByInput !== undefined ? { structuredOrderByInput: tab.structuredOrderByInput } : {}),
       ...(tab.resultPageLimit !== undefined ? { resultPageLimit: tab.resultPageLimit } : {}),
       ...(tab.resultPageOffset !== undefined ? { resultPageOffset: tab.resultPageOffset } : {}),
+      ...(tab.mode === "data" && tab.tableSelectInput ? { tableSelectInput: tab.tableSelectInput } : {}),
       ...(tab.whereInput !== undefined ? { whereInput: tab.whereInput } : {}),
       pinned: tab.pinned,
       mode: tab.mode,
@@ -390,6 +394,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
       return {
         ...tab,
         mode,
+        tableSelectInput: mode === "data" && typeof tab.tableSelectInput === "string" ? tab.tableSelectInput.trim() || undefined : undefined,
         mongoQueryLanguage: tab.mongoQueryLanguage === "sql" ? "sql" : undefined,
         sql,
         isExecuting: false,

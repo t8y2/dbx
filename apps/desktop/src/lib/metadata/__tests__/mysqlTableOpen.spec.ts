@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
+import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -193,4 +194,21 @@ it("excludes transaction state, views, sorting, editor tabs and compatibility dr
   expect(canShareMysqlTableRead(config, "mysql", tab, "TABLE", "none", undefined, "id DESC")).toBe(false);
   expect(canShareMysqlTableRead({ ...config, db_type: "jdbc" }, "mysql", tab, "TABLE", "none")).toBe(false);
   expect(canShareMysqlTableRead({ ...config, driver_profile: "tidb" }, "mysql", tab, "TABLE", "none")).toBe(false);
+});
+
+it("keeps the projection on session restore and clears it when another table takes over the data tab", async () => {
+  useSettingsStore().updateEditorSettings({ dataTabReuseMode: "active-tab" });
+  const store = useQueryStore();
+  mockServer(false, true).release();
+  await openers.sidebar();
+  const tab = store.tabs[0]!;
+  tab.tableSelectInput = "count(1)";
+  const saved = { tabs: serializeOpenTabs(store.tabs), activeTabId: tab.id };
+  expect(restoreOpenTabsPayload(JSON.parse(JSON.stringify(saved))).tabs[0]?.tableSelectInput).toBe("count(1)");
+  expect(restoreOpenTabsPayload({ tabs: [{ ...saved.tabs[0], tableSelectInput: [] }] }).tabs[0]?.tableSelectInput).toBeUndefined();
+  await useSidebarDataOpenRuntime().openData({ ...target, id: "another-node", type: "table", label: "other" });
+  expect(store.tabs).toHaveLength(1);
+  expect(store.tabs[0]?.id).toBe(tab.id);
+  expect(store.tabs[0]?.tableMeta?.tableName).toBe("other");
+  expect(store.tabs[0]?.tableSelectInput).toBeUndefined();
 });

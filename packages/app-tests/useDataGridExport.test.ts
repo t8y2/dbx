@@ -245,6 +245,7 @@ function buildTableDataExportHarness(
     displayValue?: (value: any, columnIndex: number) => string;
     hasColumnFormatter?: (columnIndex: number) => boolean;
     applyColumnFormattersOnExport?: any;
+    aggregateProjection?: boolean;
     fullExportResult?: any;
   } = {},
 ) {
@@ -262,7 +263,7 @@ function buildTableDataExportHarness(
   const exportCancelHandler = ref<(() => Promise<void>) | null>(null);
 
   const composable = useDataGridExport({
-    columns: computed(() => ["id", "name"]),
+    columns: computed(() => (options.aggregateProjection ? ["COUNT(1)", "MAX(`id`)"] : ["id", "name"])),
     displayItems: computed(() => [
       { id: 1, data: [1, "Ada"], isNew: false, isDeleted: false, isDirtyCol: [false, false], status: "" },
       { id: 2, data: [2, "Lin"], isNew: false, isDeleted: false, isDirtyCol: [false, false], status: "" },
@@ -294,6 +295,7 @@ function buildTableDataExportHarness(
     getRowItem: () => undefined,
     selectedRowIds: ref(new Set<number>()),
     hasRowSelection: computed(() => false),
+    aggregateProjection: computed(() => !!options.aggregateProjection),
     fullExportResult: options.fullExportResult,
     displayValue: options.displayValue,
     hasColumnFormatter: options.hasColumnFormatter,
@@ -1811,4 +1813,19 @@ test("does not offer a target override for results without a unique source", asy
   await composable.exportSql();
   assert.equal(sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0].insertTarget, undefined);
   assert.equal(apiMock.startQueryResultExport.mock.calls.length, 0);
+});
+
+test("MySQL aggregate CSV export replays the projection instead of treating expressions as physical column names", async () => {
+  const restore = installMemoryStorage();
+  try {
+    const columns = ["COUNT(1)", "MAX(`id`)"];
+    const fullExportResult = vi.fn(async () => ({ columns, rows: [[21, 42]], column_types: ["integer", "integer"] }));
+    const { composable } = buildTableDataExportHarness({ databaseType: "mysql", aggregateProjection: true, fullExportResult });
+    await composable.exportCsv();
+    assert.equal(apiMock.startTableExport.mock.calls.length, 0);
+    assert.equal(fullExportResult.mock.calls.length, 1);
+    assert.deepEqual(apiMock.exportQueryResultCsv.mock.calls[0][2], [[21, 42]]);
+  } finally {
+    restore();
+  }
 });

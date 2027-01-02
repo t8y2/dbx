@@ -176,6 +176,7 @@ export interface TableImportParseSettings {
   dataStartRow: number;
   lastDataRow: number;
   trimValues: boolean;
+  decodeFormulaGuard?: boolean;
   emptyStringAsNull: boolean;
   sheetName?: string;
   jsonShape: TableImportJsonShape;
@@ -205,6 +206,7 @@ export function buildTableImportParseOptions(settings: TableImportParseSettings)
     dataStartRow: settings.dataStartRow,
     lastDataRow: settings.lastDataRow,
     trimValues: settings.trimValues,
+    ...(isDelimited && settings.decodeFormulaGuard ? { decodeFormulaGuard: true } : {}),
     emptyStringAsNull: settings.emptyStringAsNull,
     // 勾选「空字符串作为 NULL」= 退回旧行为：关闭 NULL 字面量，空字段一律当 NULL。
     // 不勾选时留空，由后端使用与导出端一致的默认字面量 `\N`。

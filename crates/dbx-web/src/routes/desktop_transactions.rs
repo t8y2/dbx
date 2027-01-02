@@ -135,6 +135,7 @@ async fn execute(
 ) -> Result<Json<Vec<query::ExecuteMultiResult>>, AppError> {
     check(&state, &headers, &req.txn_session_id).await?;
     let options = query::ManualTransactionExecutionOptions {
+        exact_text: false,
         max_rows: req.max_rows,
         table_data_preview: req.table_data_preview.unwrap_or(false),
         page_size: req.page_size,

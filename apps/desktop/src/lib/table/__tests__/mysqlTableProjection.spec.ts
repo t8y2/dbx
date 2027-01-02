@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { mysqlTableProjection } from "../mysqlTableProjection";
+import { isAggregateTableProjection, mysqlTableProjection } from "../mysqlTableProjection";
 import { buildTableSelectSql } from "../tableSelectSql";
 import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import * as api from "@/lib/backend/api";
@@ -35,4 +35,17 @@ it("recalls the latest 20 distinct projections per connection, database, schema 
   expect(history.slice(0, 2)).toEqual(["id20", "id23"]);
   expect(loadDataGridConditionHistory("select", { ...scope, schema: "other" })).toHaveLength(0);
   expect(loadDataGridConditionHistory("where", scope)).toHaveLength(0);
+});
+
+it("distinguishes aggregate functions from literal column names when counting or exporting rows", () => {
+  expect(isAggregateTableProjection("`COUNT(1)`, `a(b`")).toBe(false);
+  expect(isAggregateTableProjection("count (1)")).toBe(true);
+  expect(isAggregateTableProjection("SUM(`a(b`), AVG(id)")).toBe(true);
+  expect(isAggregateTableProjection(undefined)).toBe(false);
+});
+
+it("classifies aggregate results before metadata is available without allowing an unknown column through the SQL builder", () => {
+  const input = "SUM(unloaded_column)";
+  expect(isAggregateTableProjection(input)).toBe(true);
+  expect(mysqlTableProjection(input, ["SUM(unloaded_column)"])).toBeNull();
 });

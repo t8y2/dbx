@@ -517,7 +517,8 @@ fn dependent_views_sql(
              JOIN sys.tables tgt ON tgt.object_id = dep.referenced_id \
              WHERE dep.referencing_class = 1 AND dep.referenced_class = 1 \
                AND SCHEMA_NAME(tgt.schema_id) = {schema} AND tgt.name IN ({names})",
-            schema = quote_sql_literal(schema),
+            schema = sqlserver_literal(schema),
+            names = sqlserver_literal_list(target_tables),
         )),
         _ => None,
     }
@@ -1005,7 +1006,8 @@ fn external_incoming_foreign_keys_sql(
              WHERE SCHEMA_NAME(tgt.schema_id) = {schema} \
                AND tgt.name IN ({name_list}) \
                AND NOT (SCHEMA_NAME(src.schema_id) = {schema} AND src.name IN ({name_list}))",
-            schema = quote_sql_literal(schema),
+            schema = sqlserver_literal(schema),
+            name_list = sqlserver_literal_list(target_tables),
         )),
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => Some(format!(
             "SELECT DISTINCT {schema_value}, src.name, fk.\"table\", 'fk_' || CAST(fk.id AS TEXT) \
@@ -1069,6 +1071,15 @@ fn quote_mysql_metadata_literal(value: &str) -> String {
     // A hex literal has the same value with and without NO_BACKSLASH_ESCAPES.
     let hex = value.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     format!("CONVERT(X'{hex}' USING utf8mb4)")
+}
+
+/// SQL Server reads a literal without `N` in the code page of the database, which loses most non-Latin names.
+fn sqlserver_literal(value: &str) -> String {
+    format!("N{}", quote_sql_literal(value))
+}
+
+fn sqlserver_literal_list(values: &[String]) -> String {
+    values.iter().map(|value| sqlserver_literal(value)).collect::<Vec<_>>().join(", ")
 }
 
 /// Quote a value as a SQL string literal. Local to this module so the metadata

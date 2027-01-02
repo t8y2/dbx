@@ -194,6 +194,7 @@ export function useSidebarDataOpenRuntime() {
     const resetReusedDataTabState = (tab: (typeof queryStore.tabs)[number]) => {
       tab.title = node.label;
       tab.schema = tableSchema;
+      tab.tableSelectInput = undefined;
       tab.whereInput = undefined;
       tab.orderByInput = undefined;
       tab.structuredOrderByInput = undefined;

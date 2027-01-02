@@ -9,7 +9,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { saveTextFile, writeExportText, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
-import { databaseQualifiedTableName, dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
+import { databaseQualifiedTableName, dropsSchemaQualifier, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
 import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
@@ -199,6 +199,7 @@ export interface UseDataGridExportOptions {
   spatialValues?: ComputedRef<QueryResult["spatial_values"] | undefined>;
   columnTypes: ComputedRef<Array<string | undefined> | undefined>;
   allColumnTypes?: ComputedRef<Array<string | undefined> | undefined>;
+  aggregateProjection?: ComputedRef<boolean>;
   whereInput: ComputedRef<string | undefined>;
   orderBy: ComputedRef<string | undefined>;
   exportBatchSize: ComputedRef<number>;
@@ -2071,7 +2072,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const loadedRowCount = displayItems.value.filter((item) => !item.isDraft).length;
     const canRequeryQueryResult =
       rowIds === undefined && context.value === "results" && !hasCompleteLocalResult?.value && loadedRowCount > 0 && ((columnIndexes === undefined && !hasActiveColumnFormatters(columnIndexes) && databaseType.value !== "mongodb" && Boolean(queryResultExportRequest)) || Boolean(fullExportResult));
-    const canStreamTable = rowIds === undefined && context.value === "table-data" && !!tableMeta.value && !tableMeta.value.catalog;
+    const canStreamTable = rowIds === undefined && context.value === "table-data" && !!tableMeta.value && !tableMeta.value.catalog && !options.aggregateProjection?.value;
     const canStreamQuery = rowIds === undefined && context.value === "results" && !hasCompleteLocalResult?.value && columnIndexes === undefined && databaseType.value !== "mongodb" && !!queryResultExportRequest;
     const exportOptions = await showXlsxHeaderDialog(isTauriRuntime() && !openAfterExport, {
       ...(canRequeryQueryResult ? { showExportScope: true, loadedRowCount } : {}),
@@ -2646,7 +2647,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             ...projected,
             databaseType: databaseType.value,
             identifierQuote: identifierQuote?.value,
-            schema: sqlInsertTargetSchema(tableMeta),
+            schema: insertTargetSchema(tableMeta),
             tableName: tableMeta?.tableName ?? `query_result_${index + 1}`,
             qualifiedTableName,
             insertMode: mode.insertMode,
@@ -2790,8 +2791,11 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     }
     const meta = tableMeta.value;
     if (!meta?.tableName) return undefined;
-    const schema = meta.schema && !dropsSchemaQualifier(databaseType.value, options.includeDatabaseName?.value, meta.catalog) ? meta.schema : undefined;
-    return { schema, tableName: meta.tableName };
+    return { schema: insertTargetSchema(meta), tableName: meta.tableName };
+  }
+
+  function insertTargetSchema(meta: { schema?: string; database?: string; catalog?: string } | undefined): string | undefined {
+    return tableMetaWithoutOptionalDatabaseQualifier(meta, databaseType.value, options.includeDatabaseName?.value)?.schema || undefined;
   }
 
   function sqlInsertTargetName(target: SqlExportOptions["insertTarget"]): string {
@@ -2838,6 +2842,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     selectedBatchSize?: number,
   ): Promise<boolean> {
     const meta = tableMeta.value;
+    // Aggregate labels are expressions, not physical column names. Use the
+    // loaded result or fullExportResult, which replays the projected SELECT.
+    if (options.aggregateProjection?.value) return false;
     // The backend table exporter currently builds two-part table names. External
     // Doris/StarRocks catalogs need the data-tab paginator's three-part SQL.
     if (rowIds !== undefined || context.value !== "table-data" || !meta || meta.catalog || !connectionId.value || !database.value) {
@@ -3275,10 +3282,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         true,
       );
       const chosenColumns = columnIndexes !== undefined ? columnIndexes.map((i) => columns.value[i]).filter((c): c is string => !!c) : undefined;
-      const canStreamTable = context.value === "table-data" && !!tableMeta.value && !tableMeta.value.catalog;
+      const canStreamTable = context.value === "table-data" && !!tableMeta.value && !tableMeta.value.catalog && !options.aggregateProjection?.value;
       const canStreamQuery = isTauriRuntime() && context.value === "results" && !hasCompleteLocalResult?.value && databaseType.value !== "mongodb" && !!queryResultExportRequest;
       const selectedSqlExportOptions = (await showSqlInsertModeDialog({
-        allowSplit: rowIds === undefined && columnIndexes === undefined && context.value === "table-data",
+        allowSplit: rowIds === undefined && columnIndexes === undefined && context.value === "table-data" && !options.aggregateProjection?.value,
         columns: sqlExportChoices(rowIds === undefined, chosenColumns),
         insertTarget: context.value === "results" ? sqlInsertTarget() : undefined,
         showExecutionMode: isTauriRuntime(),

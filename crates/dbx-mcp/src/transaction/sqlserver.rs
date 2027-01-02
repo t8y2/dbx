@@ -12,6 +12,7 @@ use super::{TransactionIo, TransactionIoError, TransactionIoSuccess, Transaction
 pub(crate) struct SqlServerTransactionIo {
     client: OwnedMutexGuard<SqlServerClient>,
     database: String,
+    default_schema: Option<String>,
 }
 
 fn transaction_state(status: ManualTransactionStatus) -> Result<TransactionState, String> {
@@ -36,7 +37,10 @@ impl SqlServerTransactionIo {
         // case fold. Bind an unspecified login default to its actual DB_NAME
         // so it receives the same policy checks as an explicit database.
         let binding = client
-            .query("SELECT DB_NAME(), @@OPTIONS & 2, CASE WHEN DB_ID(@P1) = DB_ID() THEN 1 ELSE 0 END", &[&database])
+            .query(
+                "SELECT DB_NAME(), @@OPTIONS & 2, CASE WHEN DB_ID(@P1) = DB_ID() THEN 1 ELSE 0 END, SCHEMA_NAME()",
+                &[&database],
+            )
             .await
             .map_err(|e| e.to_string())?
             .into_row()
@@ -50,6 +54,11 @@ impl SqlServerTransactionIo {
             .ok_or("SQL Server did not report its current database.")?;
         let implicit = binding.try_get::<i32, _>(1).map_err(|e| e.to_string())?;
         let same_database = binding.try_get::<i32, _>(2).map_err(|e| e.to_string())?;
+        let default_schema = binding
+            .try_get::<&str, _>(3)
+            .map_err(|e| e.to_string())?
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned);
         if implicit != Some(0)
             || (!database.is_empty() && same_database != Some(1))
             || probe(&mut client).await? != TransactionState::Idle
@@ -58,7 +67,50 @@ impl SqlServerTransactionIo {
                 "SQL Server requires an idle session in the requested database with IMPLICIT_TRANSACTIONS OFF.".into(),
             );
         }
-        Ok(Self { client, database: actual.to_owned() })
+        Ok(Self { client, database: actual.to_owned(), default_schema })
+    }
+
+    async fn schema_matches_default(&mut self, schema: &str) -> Result<bool, TransactionIoError> {
+        if self.default_schema.as_deref() == Some(schema) {
+            return Ok(true);
+        }
+        let row = self
+            .client
+            .query("SELECT CASE WHEN SCHEMA_ID(@P1) = SCHEMA_ID() THEN 1 ELSE 0 END", &[&schema])
+            .await
+            .map_err(|e| TransactionIoError::Transport(e.to_string()))?
+            .into_row()
+            .await
+            .map_err(|e| TransactionIoError::Transport(e.to_string()))?;
+        Ok(row.and_then(|row| row.try_get::<i32, _>(0).ok().flatten()).is_some_and(|matched| matched == 1))
+    }
+}
+
+/// Apply `schema` to a validated SQL Server pinned-transaction statement by
+/// strictly qualifying unqualified DML/query relations (never silently falling
+/// back to unmodified SQL on parse failure, span failure, or default-schema-
+/// dependent DDL/metadata calls) unless the session's active default schema
+/// already matches `schema`.
+#[cfg(test)]
+pub(crate) fn prepare_sqlserver_transaction_sql(
+    sql: &str,
+    schema: Option<&str>,
+    default_schema_matches: bool,
+) -> Result<String, String> {
+    let Some(requested) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
+        return Ok(sql.to_string());
+    };
+    match dbx_core::query::try_qualify_sql_for_execution_schema(DatabaseType::SqlServer, sql, Some(requested)) {
+        dbx_core::query::SqlExecutionSchemaOutcome::Qualified(rewritten) => Ok(rewritten),
+        dbx_core::query::SqlExecutionSchemaOutcome::Unsupported { reason } => {
+            if default_schema_matches {
+                Ok(sql.to_string())
+            } else {
+                Err(format!(
+                    "SQL Server pinned transactions cannot apply schema \"{requested}\" when the login default schema differs ({reason}); schema-qualify the object (for example [{requested}].table)."
+                ))
+            }
+        }
     }
 }
 
@@ -70,6 +122,24 @@ impl TransactionIo for SqlServerTransactionIo {
 
     fn verified_database(&self) -> Option<&str> {
         Some(&self.database)
+    }
+
+    async fn prepare_sql_for_schema(&mut self, sql: &str, schema: Option<&str>) -> Result<String, TransactionIoError> {
+        let Some(requested) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
+            return Ok(sql.to_string());
+        };
+        match dbx_core::query::try_qualify_sql_for_execution_schema(DatabaseType::SqlServer, sql, Some(requested)) {
+            dbx_core::query::SqlExecutionSchemaOutcome::Qualified(rewritten) => Ok(rewritten),
+            dbx_core::query::SqlExecutionSchemaOutcome::Unsupported { reason } => {
+                if self.schema_matches_default(requested).await? {
+                    Ok(sql.to_string())
+                } else {
+                    Err(TransactionIoError::Policy(format!(
+                        "SQL Server pinned transactions cannot apply schema \"{requested}\" when the login default schema differs ({reason}); schema-qualify the object (for example [{requested}].table)."
+                    )))
+                }
+            }
+        }
     }
 
     async fn execute(
@@ -129,13 +199,20 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
         let FunctionArguments::List(args) = &function.args else { return false };
         match name.value.to_ascii_uppercase().as_str() {
             // Metadata functions can cross a database boundary without a
-            // qualified table in the AST. Require a local literal object.
+            // qualified table in the AST. Require a local literal object
+            // (1-part or 2-part schema.object, using the same delimiter-aware
+            // T-SQL multipart parser as dbx-core, and disallowing temp `#`).
             "OBJECT_ID" | "COL_LENGTH" => {
                 let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(value)))) = args.args.first() else {
                     return false;
                 };
-                matches!(&value.value, Value::SingleQuotedString(name) | Value::NationalStringLiteral(name)
-                    if name.matches('.').count() <= 1 && !name.contains('#'))
+                matches!(
+                    &value.value,
+                    Value::SingleQuotedString(name) | Value::NationalStringLiteral(name)
+                        if dbx_core::query::parse_sqlserver_multipart_object_name(name).is_some_and(|parts| {
+                            (1..=2).contains(&parts.len()) && !parts.iter().any(|part| part.contains('#'))
+                        })
+                )
             }
             "DB_NAME" => args.args.is_empty(),
             "OBJECT_NAME" => args.args.len() == 1,
@@ -345,6 +422,19 @@ mod tests {
             "SELECT * FROM OPENQUERY(remote, 'SELECT 1')",
             "SELECT dbo.fn()",
             "SELECT OBJECT_ID('other.dbo.t')",
+            "SELECT OBJECT_ID('[other].[app_schema].[foo.bar]')",
+            "SELECT OBJECT_ID('other..t')",
+            "SELECT OBJECT_ID('[other]..[foo.bar]')",
+            "SELECT OBJECT_ID('#tmp')",
+            "SELECT OBJECT_ID('[#tmp]')",
+            "SELECT OBJECT_ID('dbo.#tmp')",
+            "SELECT OBJECT_ID('[unclosed')",
+            "SELECT OBJECT_ID('[a]b.c')",
+            "SELECT OBJECT_ID('[foo] bar')",
+            "SELECT OBJECT_ID('\"foo\" bar')",
+            "SELECT OBJECT_ID('foo[bar]')",
+            "SELECT OBJECT_ID('foo;bar')",
+            "SELECT OBJECT_ID('dbo.')",
             "SELECT OBJECT_ID(CONCAT('other.', 'dbo.t'))",
             "SELECT DB_NAME(1)",
             "SELECT OBJECT_NAME(42, 1)",
@@ -368,6 +458,12 @@ mod tests {
         for sql in [
             "SELECT @@SPID, @@TRANCOUNT, XACT_STATE()",
             "SELECT name, max_length FROM sys.columns WHERE object_id = OBJECT_ID('dbo.test_table')",
+            "SELECT OBJECT_ID('[app_schema].[foo.bar]')",
+            "SELECT OBJECT_ID(N'\"app_schema\".\"foo.bar\"')",
+            "SELECT COL_LENGTH('[app_schema].[foo.bar]', 'id')",
+            "SELECT OBJECT_ID('[foo.bar]')",
+            "SELECT OBJECT_ID('my table')",
+            "SELECT OBJECT_ID('app_schema.my table')",
             "SELECT 'ROLLBACK', [commit] FROM dbo.test_table /* BEGIN */",
         ] {
             validate_statement(sql, Some(TransactionState::Idle)).unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -392,5 +488,92 @@ mod tests {
         for (count, value) in [(0, Some(1)), (1, Some(0)), (2, Some(1)), (0, None), (1, None)] {
             assert!(state(count, value).is_err());
         }
+    }
+
+    #[test]
+    fn prepares_sqlserver_transaction_schema_and_rejects_unqualified_default_dependent_ddl() {
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT id FROM invoices", Some("app_schema"), false).unwrap(),
+            "SELECT id FROM [app_schema].invoices"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("UPDATE invoices SET v = 2 WHERE id = 1", Some("app_schema"), false)
+                .unwrap(),
+            "UPDATE [app_schema].invoices SET v = 2 WHERE id = 1"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT id FROM dbo.invoices", Some("app_schema"), false).unwrap(),
+            "SELECT id FROM dbo.invoices"
+        );
+        assert_eq!(prepare_sqlserver_transaction_sql("SELECT 1", Some("app_schema"), false).unwrap(), "SELECT 1");
+        assert_eq!(
+            prepare_sqlserver_transaction_sql(
+                "ALTER TABLE app_schema.invoices ADD note INT",
+                Some("app_schema"),
+                false
+            )
+            .unwrap(),
+            "ALTER TABLE app_schema.invoices ADD note INT"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("ALTER TABLE invoices ADD note INT", Some("app_schema"), true).unwrap(),
+            "ALTER TABLE invoices ADD note INT"
+        );
+        assert!(
+            prepare_sqlserver_transaction_sql("ALTER TABLE invoices ADD note INT", Some("app_schema"), false).is_err()
+        );
+        assert!(prepare_sqlserver_transaction_sql(
+            "ALTER TABLE app_schema.invoices ADD cid INT REFERENCES other(id)",
+            Some("app_schema"),
+            false
+        )
+        .is_err());
+        assert_eq!(
+            prepare_sqlserver_transaction_sql(
+                "ALTER TABLE app_schema.invoices ADD cid INT REFERENCES app_schema.other(id)",
+                Some("app_schema"),
+                false
+            )
+            .unwrap(),
+            "ALTER TABLE app_schema.invoices ADD cid INT REFERENCES app_schema.other(id)"
+        );
+        assert!(prepare_sqlserver_transaction_sql("SELECT OBJECT_ID('invoices')", Some("app_schema"), false).is_err());
+        assert!(prepare_sqlserver_transaction_sql("SELECT OBJECT_ID('my table')", Some("app_schema"), false).is_err());
+        assert!(prepare_sqlserver_transaction_sql("SELECT OBJECT_ID(N'[foo.bar]')", Some("app_schema"), false).is_err());
+        assert!(prepare_sqlserver_transaction_sql(
+            "ALTER TABLE app_schema.invoices ADD obj_id INT DEFAULT OBJECT_ID('[foo.bar]')",
+            Some("app_schema"),
+            false
+        )
+        .is_err());
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT OBJECT_ID('app_schema.invoices')", Some("app_schema"), false)
+                .unwrap(),
+            "SELECT OBJECT_ID('app_schema.invoices')"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT OBJECT_ID('app_schema.my table')", Some("app_schema"), false)
+                .unwrap(),
+            "SELECT OBJECT_ID('app_schema.my table')"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT OBJECT_ID('[app_schema].[foo.bar]')", Some("app_schema"), false)
+                .unwrap(),
+            "SELECT OBJECT_ID('[app_schema].[foo.bar]')"
+        );
+        // Unparseable T-SQL must never silently fall back to unmodified SQL when
+        // the login default schema differs from the requested schema.
+        assert!(prepare_sqlserver_transaction_sql("SELECT * FROM (((( broken", Some("app_schema"), false).is_err());
+        // Production runs the strict qualifier first (avoiding a default-schema
+        // server probe on qualifiable DML) and falls back to `default_schema_matches`
+        // only when qualification returns Unsupported.
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT id FROM invoices", Some("app_schema"), true).unwrap(),
+            "SELECT id FROM [app_schema].invoices"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT OBJECT_ID(N'[foo.bar]')", Some("app_schema"), true).unwrap(),
+            "SELECT OBJECT_ID(N'[foo.bar]')"
+        );
     }
 }

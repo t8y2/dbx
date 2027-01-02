@@ -364,6 +364,25 @@ fn query_result_row_limit(max_rows: Option<usize>) -> usize {
     max_rows.unwrap_or(MAX_ROWS).max(1)
 }
 
+fn effective_sqlserver_row_limit(
+    max_rows: Option<usize>,
+    budget: Option<&mut dbx_driver_support::db::QuerySnapshotBudget>,
+    columns: &[String],
+    column_types: &[String],
+) -> usize {
+    let base_limit = query_result_row_limit(max_rows);
+    match budget {
+        Some(limit) => {
+            let budget_limit = limit.include_columns(columns, column_types);
+            match max_rows {
+                Some(_) => base_limit.min(budget_limit),
+                None => budget_limit,
+            }
+        }
+        None => base_limit,
+    }
+}
+
 /// Session options every DBX SQL Server connection sends before any statement.
 ///
 /// SQL Server inherits these from the database, and most databases (including
@@ -1350,7 +1369,8 @@ async fn collect_first_result_limited(
     progress_clock: Option<&crate::execution::StreamProgressClock>,
     stop_at_row_limit: bool,
 ) -> Result<(QueryResult, bool), String> {
-    let row_limit = query_result_row_limit(max_rows);
+    let mut row_limit = query_result_row_limit(max_rows);
+    let mut budget = dbx_driver_support::db::QuerySnapshotBudget::current();
     let mut remaining_offset = result_offset;
     let mut columns: Vec<String> = vec![];
     let mut column_types: Vec<String> = vec![];
@@ -1369,6 +1389,7 @@ async fn collect_first_result_limited(
                 columns = columns_from_metadata(&metadata);
                 column_types = column_types_from_metadata(&metadata);
                 restore_sqlserver_unsafe_column_types(&mut column_types, query);
+                row_limit = effective_sqlserver_row_limit(max_rows, budget.as_mut(), &columns, &column_types);
             }
             QueryItem::Metadata(_) => {}
             QueryItem::Row(row) if row.result_index() == 0 => {
@@ -1376,11 +1397,29 @@ async fn collect_first_result_limited(
                     remaining_offset -= 1;
                     continue;
                 }
-                if rows.len() < row_limit {
+                if !truncated && rows.len() < row_limit {
                     let (values, srids) =
                         row_to_json_with_spatial_metadata(&row, &query.spatial_columns, |column_index, srid| {
                             spatial_values_builder.observe(column_index, srid);
                         });
+                    if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &[], &[])) {
+                        truncated = true;
+                        if stop_at_row_limit {
+                            return collect_first_result_finish(
+                                columns,
+                                column_types,
+                                rows,
+                                spatial_values,
+                                spatial_values_builder,
+                                query,
+                                sql,
+                                start,
+                                true,
+                                true,
+                            );
+                        }
+                        continue;
+                    }
                     rows.push(values);
                     spatial_values.push(srids);
                 } else {
@@ -10395,5 +10434,31 @@ mod tests {
             assert!(sql.contains("s.name = N'it''s'"));
         }
         assert!(super::sqlserver_object_statistics_dmv_sql("dbo").contains("dm_db_partition_stats"));
+    }
+
+    #[test]
+    fn effective_sqlserver_row_limit_applies_stricter_cap_when_max_rows_and_budget_both_exist() {
+        let columns = vec!["id".to_string()];
+        let column_types = vec!["INT".to_string()];
+
+        // Explicit max_rows < budget.max_rows -> explicit max_rows wins while columns are still charged.
+        let mut larger_budget = dbx_driver_support::db::QuerySnapshotBudget::new(100, 1024 * 1024);
+        let initial_bytes = larger_budget.remaining_bytes;
+        assert_eq!(super::effective_sqlserver_row_limit(Some(5), Some(&mut larger_budget), &columns, &column_types), 5);
+        assert!(larger_budget.remaining_bytes < initial_bytes);
+
+        // budget.max_rows < explicit max_rows -> stricter budget.max_rows wins.
+        let mut smaller_budget = dbx_driver_support::db::QuerySnapshotBudget::new(10, 1024 * 1024);
+        assert_eq!(
+            super::effective_sqlserver_row_limit(Some(50), Some(&mut smaller_budget), &columns, &column_types),
+            10
+        );
+
+        // Omitted max_rows with budget -> budget governs.
+        let mut budget_only = dbx_driver_support::db::QuerySnapshotBudget::new(25, 1024 * 1024);
+        assert_eq!(super::effective_sqlserver_row_limit(None, Some(&mut budget_only), &columns, &column_types), 25);
+
+        // Explicit max_rows without budget -> max_rows governs.
+        assert_eq!(super::effective_sqlserver_row_limit(Some(7), None, &columns, &column_types), 7);
     }
 }

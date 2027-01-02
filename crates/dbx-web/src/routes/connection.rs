@@ -130,6 +130,11 @@ fn rollback_session_credential_writes(app: &AppState, writes: &SessionCredential
 pub struct ConnectRequest {
     pub config: ConnectionConfig,
     pub client_attempt: Option<u64>,
+    /// Optional catalog/database to open for the initial pool without mutating
+    /// `config.database` in shared runtime state (for example when a cold MCP
+    /// client connects directly to an admitted execution catalog).
+    #[serde(default)]
+    pub database: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -634,16 +639,19 @@ pub async fn connect_db_with_info(
                 return Ok(Json(ConnectionConnectResult { id: connection_id, oracle_connect_variant: None }));
             }
 
-            let receipt =
-                match app.get_or_create_pool_for_connection_attempt_with_receipt(&connection_id, None, attempt).await {
-                    Ok(receipt) => receipt,
-                    Err(error) => {
-                        // 连接失败：仅回滚本次请求刚写入的会话凭据，避免前端误判"已记住密码"而用
-                        // 失败密码免弹窗重试；无密码重连复用的既有凭据不受瞬时失败影响。
-                        rollback_session_credential_writes(app, &session_credential_writes);
-                        return Err(AppError::from(error));
-                    }
-                };
+            let initial_database = body.database.as_deref().map(str::trim).filter(|value| !value.is_empty());
+            let receipt = match app
+                .get_or_create_pool_for_connection_attempt_with_receipt(&connection_id, initial_database, attempt)
+                .await
+            {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    // 连接失败：仅回滚本次请求刚写入的会话凭据，避免前端误判"已记住密码"而用
+                    // 失败密码免弹窗重试；无密码重连复用的既有凭据不受瞬时失败影响。
+                    rollback_session_credential_writes(app, &session_credential_writes);
+                    return Err(AppError::from(error));
+                }
+            };
             if let Err(error) = sync_mongo_legacy_driver_fallback(&state, &config, &receipt).await {
                 app.discard_connection_pool_receipt(&receipt).await;
                 rollback_session_credential_writes(app, &session_credential_writes);
@@ -1954,16 +1962,18 @@ mod tests {
 
         let legacy = test_connection(
             State(state.clone()),
-            Json(ConnectRequest { config: config.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: config.clone(), client_attempt: None, database: None }),
         )
         .await
         .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(legacy.0, "Connection successful");
 
-        let detailed =
-            test_connection_with_info(State(state.clone()), Json(ConnectRequest { config, client_attempt: None }))
-                .await
-                .unwrap_or_else(|error| panic!("{}", error.message));
+        let detailed = test_connection_with_info(
+            State(state.clone()),
+            Json(ConnectRequest { config, client_attempt: None, database: None }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(detailed.0.message, "Connection successful");
         let info = detailed.0.database_info.unwrap();
         assert_eq!(info.product_name.as_deref(), Some("SQLite"));
@@ -1994,10 +2004,13 @@ mod tests {
         let (state, dir) = test_web_state().await;
         let config = plugin_config("plugin-connect");
 
-        let error =
-            connect_db(State(state.clone()), HeaderMap::new(), Json(ConnectRequest { config, client_attempt: None }))
-                .await
-                .unwrap_err();
+        let error = connect_db(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(ConnectRequest { config, client_attempt: None, database: None }),
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(error.message, "Plugin connection is missing plugin_id");
         assert!(state.app.with_connection_pools(|pools| !pools.contains_key("plugin-connect")).await);
@@ -2063,7 +2076,7 @@ done
         config.plugin_connection_provider = Some("sample.connection".to_string());
         config.plugin_connection_type = Some("sample".to_string());
 
-        let request = || ConnectRequest { config: config.clone(), client_attempt: None };
+        let request = || ConnectRequest { config: config.clone(), client_attempt: None, database: None };
         let _ = connect_db(State(state.clone()), HeaderMap::new(), Json(request())).await.unwrap();
         let old_handle = match state.app.pool_handle(&config.id).await.unwrap() {
             PoolKind::PluginConnection(handle) => handle,
@@ -2171,7 +2184,7 @@ done
         config.plugin_connection_provider = Some("sample.connection".to_string());
         config.plugin_connection_type = Some("sample".to_string());
 
-        let request = || ConnectRequest { config: config.clone(), client_attempt: None };
+        let request = || ConnectRequest { config: config.clone(), client_attempt: None, database: None };
         let _ = connect_db(State(state.clone()), HeaderMap::new(), Json(request())).await.unwrap();
         let old_handle = match state.app.pool_handle(&config.id).await.unwrap() {
             PoolKind::PluginConnection(handle) => handle,
@@ -2282,9 +2295,12 @@ done
         let admin_url = spawn_pulsar_clusters_server().await;
         let config = mq_config("pulsar-probe", &admin_url);
 
-        let result = test_connection(State(state.clone()), Json(ConnectRequest { config, client_attempt: None }))
-            .await
-            .unwrap_or_else(|error| panic!("{}", error.message));
+        let result = test_connection(
+            State(state.clone()),
+            Json(ConnectRequest { config, client_attempt: None, database: None }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(result.0, "Connection successful");
 
         assert!(state.app.configs.read().await.keys().all(|key| !key.starts_with("__test_")));
@@ -2326,7 +2342,7 @@ done
         let connect_error = connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: invalid.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: invalid.clone(), client_attempt: None, database: None }),
         )
         .await
         .unwrap_err();
@@ -2347,7 +2363,7 @@ done
         let proxy_error = connection_final_proxy_port(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: invalid, client_attempt: None }),
+            Json(ConnectRequest { config: invalid, client_attempt: None, database: None }),
         )
         .await
         .unwrap_err();
@@ -2956,7 +2972,7 @@ done
         let result = connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: updated.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: updated.clone(), client_attempt: None, database: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -2997,7 +3013,7 @@ done
             connect_db(
                 State(connect_guard),
                 headers_a,
-                Json(ConnectRequest { config: config.clone(), client_attempt: None }),
+                Json(ConnectRequest { config: config.clone(), client_attempt: None, database: None }),
             )
             .await
         })
@@ -3174,7 +3190,7 @@ done
         let result = connection_final_proxy_port(
             State(state.clone()),
             cookie_headers("token-a"),
-            Json(ConnectRequest { config, client_attempt: None }),
+            Json(ConnectRequest { config, client_attempt: None, database: None }),
         )
         .await;
         assert!(result.is_ok(), "{result:?}");
@@ -3206,7 +3222,7 @@ done
         let result = connect_db(
             State(state.clone()),
             headers_a,
-            Json(ConnectRequest { config: config.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: config.clone(), client_attempt: None, database: None }),
         )
         .await;
         assert!(result.is_err());
@@ -3710,6 +3726,41 @@ done
         assert!(
             !state.app.session_credentials.has("token-a", &one_time.id),
             "the plaintext session password must be cleared along with the config"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn connect_db_with_bootstrap_database_preserves_shared_runtime_default() {
+        let (state, dir) = test_web_state().await;
+        let db_path = dir.join("bootstrap-default.db");
+        std::fs::File::create(&db_path).unwrap();
+        let mut config = sqlite_config("conn-bootstrap", &db_path.to_string_lossy());
+        config.database = Some("configured_default".to_string());
+
+        // Wire compatibility: omitting `database` deserializes to None;
+        // supplying `database` keeps `config.database` distinct.
+        let legacy_req: ConnectRequest = serde_json::from_value(serde_json::json!({ "config": config })).unwrap();
+        assert_eq!(legacy_req.database, None);
+        let bootstrap_req: ConnectRequest = serde_json::from_value(serde_json::json!({
+            "config": config,
+            "database": "appdb",
+        }))
+        .unwrap();
+        assert_eq!(bootstrap_req.database.as_deref(), Some("appdb"));
+        assert_eq!(bootstrap_req.config.database.as_deref(), Some("configured_default"));
+
+        let connected = connect_db(State(state.clone()), HeaderMap::new(), Json(bootstrap_req))
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(connected.0, "conn-bootstrap");
+
+        // Shared runtime config must keep its original configured default database,
+        // never overwritten by the cold request's bootstrap database.
+        assert_eq!(
+            state.app.configs.read().await.get("conn-bootstrap").and_then(|c| c.database.as_deref()),
+            Some("configured_default")
         );
 
         let _ = std::fs::remove_dir_all(dir);

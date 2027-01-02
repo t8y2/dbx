@@ -17,6 +17,8 @@ use tokio_util::sync::CancellationToken;
 use dbx_core::{connection::AppState, models::connection::DatabaseType};
 
 mod sqlserver;
+#[cfg(test)]
+pub(crate) use sqlserver::prepare_sqlserver_transaction_sql;
 pub(crate) use sqlserver::{validate_statement as validate_sqlserver_statement, SqlServerTransactionIo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,21 @@ pub trait TransactionIo: Send + 'static {
         None
     }
 
+    /// Validate and optionally rewrite `sql` for `schema` before execution.
+    ///
+    /// Default implementations accept absent/blank schemas unchanged and fail
+    /// closed on non-empty schema overrides unless the concrete driver applies
+    /// or verifies them.
+    async fn prepare_sql_for_schema(&mut self, sql: &str, schema: Option<&str>) -> Result<String, TransactionIoError> {
+        match schema.map(str::trim).filter(|schema| !schema.is_empty()) {
+            None => Ok(sql.to_string()),
+            Some(requested) => Err(TransactionIoError::Policy(format!(
+                "Pinned transaction sessions for {:?} do not support applying schema \"{requested}\".",
+                self.database_type()
+            ))),
+        }
+    }
+
     async fn execute(&mut self, sql: &str, max_rows: Option<usize>)
         -> Result<TransactionIoSuccess, TransactionIoError>;
 
@@ -103,6 +120,7 @@ pub struct MysqlTransactionIo {
     state: Arc<AppState>,
     connection_id: String,
     database: String,
+    verified_database: Option<String>,
     client_session_id: String,
     data_charset: Option<dbx_core::db::mysql::MySqlDataCharset>,
 }
@@ -116,7 +134,43 @@ impl MysqlTransactionIo {
         client_session_id: String,
         data_charset: Option<dbx_core::db::mysql::MySqlDataCharset>,
     ) -> Self {
-        Self { conn: Some(conn), state, connection_id, database, client_session_id, data_charset }
+        Self {
+            conn: Some(conn),
+            state,
+            connection_id,
+            database,
+            verified_database: None,
+            client_session_id,
+            data_charset,
+        }
+    }
+
+    pub fn with_verified_database(mut self, verified_database: Option<String>) -> Self {
+        self.verified_database = verified_database.map(|db| db.trim().to_string()).filter(|db| !db.is_empty());
+        self
+    }
+
+    /// Query `SELECT DATABASE()` on the dedicated MySQL connection to capture
+    /// the server's active database spelling before publishing the session.
+    pub async fn new_verified(
+        mut conn: mysql_async::Conn,
+        state: Arc<AppState>,
+        connection_id: String,
+        database: String,
+        client_session_id: String,
+        data_charset: Option<dbx_core::db::mysql::MySqlDataCharset>,
+    ) -> Result<Self, String> {
+        let execution = dbx_core::db::mysql::execute_transaction_statement_on_conn_with_data_charset(
+            &mut conn,
+            "SELECT DATABASE()",
+            Some(1),
+            data_charset,
+        )
+        .await
+        .map_err(|error| format!("Failed to verify active MySQL database: {error:?}"))?;
+        let verified_database = parse_mysql_verified_database_result(&execution.result);
+        Ok(Self::new(conn, state, connection_id, database, client_session_id, data_charset)
+            .with_verified_database(verified_database))
     }
 
     fn conn(&mut self) -> Result<&mut mysql_async::Conn, TransactionIoError> {
@@ -124,8 +178,48 @@ impl MysqlTransactionIo {
     }
 }
 
+pub(crate) fn parse_mysql_verified_database_result(result: &dbx_core::db::QueryResult) -> Option<String> {
+    result
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|db| !db.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn validate_mysql_transaction_schema(
+    verified_database: Option<&str>,
+    schema: Option<&str>,
+) -> Result<(), String> {
+    let Some(requested) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
+        return Ok(());
+    };
+    let Some(pinned_database) = verified_database.map(str::trim).filter(|db| !db.is_empty()) else {
+        return Err(format!(
+            "MySQL pinned transaction session has no verified active database and cannot apply schema \"{requested}\"."
+        ));
+    };
+    if requested != pinned_database {
+        return Err(format!(
+            "MySQL pinned transaction sessions cannot apply schema \"{requested}\" while bound to database \"{pinned_database}\"."
+        ));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl TransactionIo for MysqlTransactionIo {
+    fn verified_database(&self) -> Option<&str> {
+        self.verified_database.as_deref()
+    }
+
+    async fn prepare_sql_for_schema(&mut self, sql: &str, schema: Option<&str>) -> Result<String, TransactionIoError> {
+        validate_mysql_transaction_schema(self.verified_database(), schema).map_err(TransactionIoError::Policy)?;
+        Ok(sql.to_string())
+    }
+
     async fn execute(
         &mut self,
         sql: &str,
@@ -279,16 +373,28 @@ impl Default for TransactionStatus {
 
 enum Operation {
     Begin,
-    Query { sql: String, max_rows: Option<usize>, timeout: Option<Duration> },
+    Query { sql: String, schema: Option<String>, max_rows: Option<usize>, timeout: Option<Duration> },
     Commit,
     Rollback,
 }
 
+enum CommandPayload {
+    Single {
+        operation: Operation,
+        response: oneshot::Sender<Result<TransactionResult, TransactionFailure>>,
+    },
+    PrepareBatch {
+        statements: Vec<String>,
+        schema: Option<String>,
+        timeout: Option<Duration>,
+        response: oneshot::Sender<Result<Vec<String>, (usize, TransactionFailure)>>,
+    },
+}
+
 struct Command {
-    operation: Operation,
+    payload: CommandPayload,
     snapshot_budget: Option<QuerySnapshotBudget>,
     request_cancellation: CancellationToken,
-    response: oneshot::Sender<Result<TransactionResult, TransactionFailure>>,
 }
 
 struct TransactionOwnerInner {
@@ -455,7 +561,17 @@ impl TransactionLease {
         max_rows: Option<usize>,
         timeout: Option<Duration>,
     ) -> Result<TransactionResult, TransactionFailure> {
-        self.run(Operation::Query { sql: sql.into(), max_rows, timeout }).await
+        self.query_with_schema_and_timeout(sql, None, max_rows, timeout).await
+    }
+
+    pub async fn query_with_schema_and_timeout(
+        self,
+        sql: impl Into<String>,
+        schema: Option<String>,
+        max_rows: Option<usize>,
+        timeout: Option<Duration>,
+    ) -> Result<TransactionResult, TransactionFailure> {
+        self.run(Operation::Query { sql: sql.into(), schema, max_rows, timeout }).await
     }
 
     pub async fn commit(self) -> Result<TransactionResult, TransactionFailure> {
@@ -476,15 +592,34 @@ impl TransactionLease {
     }
 
     pub async fn batch_with_timeout(
-        mut self,
+        self,
         statements: Vec<String>,
         max_rows: Option<usize>,
         continue_on_error: bool,
         timeout: Option<Duration>,
     ) -> Vec<Result<TransactionResult, TransactionFailure>> {
-        let mut results = Vec::with_capacity(statements.len());
-        for statement in statements {
-            let result = self.run_ref(Operation::Query { sql: statement, max_rows, timeout }).await;
+        match self.batch_with_schema_and_timeout(statements, None, max_rows, continue_on_error, timeout).await {
+            Ok(results) => results,
+            Err((_, error)) => vec![Err(error)],
+        }
+    }
+
+    pub async fn batch_with_schema_and_timeout(
+        mut self,
+        statements: Vec<String>,
+        schema: Option<String>,
+        max_rows: Option<usize>,
+        continue_on_error: bool,
+        timeout: Option<Duration>,
+    ) -> Result<Vec<Result<TransactionResult, TransactionFailure>>, (usize, TransactionFailure)> {
+        let prepared_statements = if schema.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
+            self.prepare_batch(statements, schema, timeout).await?
+        } else {
+            statements
+        };
+        let mut results = Vec::with_capacity(prepared_statements.len());
+        for statement in prepared_statements {
+            let result = self.run_ref(Operation::Query { sql: statement, schema: None, max_rows, timeout }).await;
             let stop = match &result {
                 Ok(_) => false,
                 Err(error) => {
@@ -497,7 +632,33 @@ impl TransactionLease {
                 break;
             }
         }
-        results
+        Ok(results)
+    }
+
+    async fn prepare_batch(
+        &mut self,
+        statements: Vec<String>,
+        schema: Option<String>,
+        timeout: Option<Duration>,
+    ) -> Result<Vec<String>, (usize, TransactionFailure)> {
+        let request_cancellation = CancellationToken::new();
+        let mut drop_guard = RequestDropGuard { cancellation: request_cancellation.clone(), armed: true };
+        let (response, result) = oneshot::channel();
+        self.owner
+            .inner
+            .sender
+            .send(Command {
+                payload: CommandPayload::PrepareBatch { statements, schema, timeout, response },
+                snapshot_budget: None,
+                request_cancellation,
+            })
+            .await
+            .map_err(|_| (0, self.owner.terminal_failure("TRANSACTION_CLOSED", "Transaction session is closed.")))?;
+        let result = result.await.map_err(|_| {
+            (0, self.owner.terminal_failure("TRANSACTION_CLOSED", "Transaction session closed during the operation."))
+        })?;
+        drop_guard.armed = false;
+        result
     }
 
     async fn run(self, operation: Operation) -> Result<TransactionResult, TransactionFailure> {
@@ -513,10 +674,9 @@ impl TransactionLease {
             .inner
             .sender
             .send(Command {
-                operation,
+                payload: CommandPayload::Single { operation, response },
                 snapshot_budget: QuerySnapshotBudget::current(),
                 request_cancellation,
-                response,
             })
             .await
             .map_err(|_| self.owner.terminal_failure("TRANSACTION_CLOSED", "Transaction session is closed."))?;
@@ -596,7 +756,87 @@ async fn handle_command(
 ) -> bool {
     let request_cancellation = command.request_cancellation.clone();
     let current = *inner.status.lock().expect("transaction status lock");
-    let invalid = match &command.operation {
+    let (operation, response) = match command.payload {
+        CommandPayload::Single { operation, response } => (operation, response),
+        CommandPayload::PrepareBatch { statements, schema, timeout: override_timeout, response } => {
+            if current.state == TransactionState::RollbackOnly {
+                let _ = response.send(Err((
+                    0,
+                    failure(
+                        "TRANSACTION_ROLLBACK_REQUIRED",
+                        "This transaction can only be rolled back.",
+                        None,
+                        current,
+                    ),
+                )));
+                return false;
+            }
+            let effective_timeout = override_timeout.unwrap_or(timeout);
+            let mut prepared = Vec::with_capacity(statements.len());
+            for (index, statement) in statements.into_iter().enumerate() {
+                let outcome = tokio::select! {
+                    _ = inner.cancellation.cancelled() => {
+                        set_unknown(inner);
+                        let status = *inner.status.lock().expect("transaction status lock");
+                        let _ = response.send(Err((index, failure("TRANSACTION_CANCELLED", "Transaction operation was cancelled.", None, status))));
+                        return true;
+                    }
+                    _ = request_cancellation.cancelled() => {
+                        set_unknown(inner);
+                        let status = *inner.status.lock().expect("transaction status lock");
+                        let _ = response.send(Err((index, failure("TRANSACTION_CANCELLED", "Transaction request was dropped before completion.", None, status))));
+                        return true;
+                    }
+                    result = tokio::time::timeout(effective_timeout, io.prepare_sql_for_schema(&statement, schema.as_deref())) => result,
+                };
+                match outcome {
+                    Ok(Ok(sql)) => prepared.push(sql),
+                    Ok(Err(TransactionIoError::Policy(message))) => {
+                        let _ = response.send(Err((index, failure("TRANSACTION_SQL_BLOCKED", message, None, current))));
+                        return false;
+                    }
+                    Ok(Err(TransactionIoError::Transport(message))) => {
+                        set_unknown(inner);
+                        let status = *inner.status.lock().expect("transaction status lock");
+                        let _ =
+                            response.send(Err((index, failure("TRANSACTION_STATE_UNKNOWN", message, None, status))));
+                        return true;
+                    }
+                    Ok(Err(TransactionIoError::Server { code, message })) => {
+                        let _ =
+                            response.send(Err((index, failure("MYSQL_SERVER_ERROR", message, Some(code), current))));
+                        return false;
+                    }
+                    Ok(Err(TransactionIoError::SqlServer { state, message })) => {
+                        let status = TransactionStatus { state, outcome: None };
+                        *inner.status.lock().expect("transaction status lock") = status;
+                        let _ = response.send(Err((index, failure("SQLSERVER_SERVER_ERROR", message, None, status))));
+                        return false;
+                    }
+                    Err(_) => {
+                        set_unknown(inner);
+                        let status = *inner.status.lock().expect("transaction status lock");
+                        let _ = response.send(Err((
+                            index,
+                            failure(
+                                "TRANSACTION_TIMEOUT",
+                                format!(
+                                    "Transaction operation timed out after {} seconds.",
+                                    effective_timeout.as_secs()
+                                ),
+                                None,
+                                status,
+                            ),
+                        )));
+                        return true;
+                    }
+                }
+            }
+            let _ = response.send(Ok(prepared));
+            return false;
+        }
+    };
+    let invalid = match &operation {
         Operation::Rollback if current.state == TransactionState::RollbackOnly => None,
         _ if current.state == TransactionState::RollbackOnly => {
             Some(("TRANSACTION_ROLLBACK_REQUIRED", "This transaction can only be rolled back."))
@@ -610,34 +850,88 @@ async fn handle_command(
         _ => None,
     };
     if let Some((code, message)) = invalid {
-        let _ = command.response.send(Err(failure(code, message, None, current)));
+        let _ = response.send(Err(failure(code, message, None, current)));
         return false;
     }
 
-    let is_begin = matches!(&command.operation, Operation::Begin);
-    let is_commit = matches!(&command.operation, Operation::Commit);
+    let is_begin = matches!(&operation, Operation::Begin);
+    let is_commit = matches!(&operation, Operation::Commit);
     let sql_server = io.database_type() == DatabaseType::SqlServer;
-    let (sql, max_rows, success_outcome, timeout) = match command.operation {
-        Operation::Begin if sql_server => ("BEGIN TRANSACTION".to_string(), None, None, timeout),
-        Operation::Begin => ("START TRANSACTION".to_string(), None, None, timeout),
-        Operation::Query { sql, max_rows, timeout: override_timeout } => {
-            (sql, max_rows, None, override_timeout.unwrap_or(timeout))
+    let (sql, schema, max_rows, success_outcome, timeout) = match operation {
+        Operation::Begin if sql_server => ("BEGIN TRANSACTION".to_string(), None, None, None, timeout),
+        Operation::Begin => ("START TRANSACTION".to_string(), None, None, None, timeout),
+        Operation::Query { sql, schema, max_rows, timeout: override_timeout } => {
+            (sql, schema, max_rows, None, override_timeout.unwrap_or(timeout))
         }
-        Operation::Commit => ("COMMIT".to_string(), None, Some(TransactionOutcome::Committed), timeout),
-        Operation::Rollback => ("ROLLBACK".to_string(), None, Some(TransactionOutcome::RolledBack), timeout),
+        Operation::Commit => ("COMMIT".to_string(), None, None, Some(TransactionOutcome::Committed), timeout),
+        Operation::Rollback => ("ROLLBACK".to_string(), None, None, Some(TransactionOutcome::RolledBack), timeout),
+    };
+
+    let sql = if schema.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
+        let prepared = tokio::select! {
+            _ = inner.cancellation.cancelled() => {
+                set_unknown(inner);
+                let status = *inner.status.lock().expect("transaction status lock");
+                let _ = response.send(Err(failure("TRANSACTION_CANCELLED", "Transaction operation was cancelled.", None, status)));
+                return true;
+            }
+            _ = request_cancellation.cancelled() => {
+                set_unknown(inner);
+                let status = *inner.status.lock().expect("transaction status lock");
+                let _ = response.send(Err(failure("TRANSACTION_CANCELLED", "Transaction request was dropped before completion.", None, status)));
+                return true;
+            }
+            result = tokio::time::timeout(timeout, io.prepare_sql_for_schema(&sql, schema.as_deref())) => result,
+        };
+        match prepared {
+            Ok(Ok(prepared_sql)) => prepared_sql,
+            Ok(Err(TransactionIoError::Policy(message))) => {
+                let _ = response.send(Err(failure("TRANSACTION_SQL_BLOCKED", message, None, current)));
+                return false;
+            }
+            Ok(Err(TransactionIoError::Transport(message))) => {
+                set_unknown(inner);
+                let status = *inner.status.lock().expect("transaction status lock");
+                let _ = response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, None, status)));
+                return true;
+            }
+            Ok(Err(TransactionIoError::Server { code, message })) => {
+                let _ = response.send(Err(failure("MYSQL_SERVER_ERROR", message, Some(code), current)));
+                return false;
+            }
+            Ok(Err(TransactionIoError::SqlServer { state, message })) => {
+                let status = TransactionStatus { state, outcome: None };
+                *inner.status.lock().expect("transaction status lock") = status;
+                let _ = response.send(Err(failure("SQLSERVER_SERVER_ERROR", message, None, status)));
+                return false;
+            }
+            Err(_) => {
+                set_unknown(inner);
+                let status = *inner.status.lock().expect("transaction status lock");
+                let _ = response.send(Err(failure(
+                    "TRANSACTION_TIMEOUT",
+                    format!("Transaction operation timed out after {} seconds.", timeout.as_secs()),
+                    None,
+                    status,
+                )));
+                return true;
+            }
+        }
+    } else {
+        sql
     };
 
     let execution = tokio::select! {
         _ = inner.cancellation.cancelled() => {
             set_unknown(inner);
             let status = *inner.status.lock().expect("transaction status lock");
-            let _ = command.response.send(Err(failure("TRANSACTION_CANCELLED", "Transaction operation was cancelled.", None, status)));
+            let _ = response.send(Err(failure("TRANSACTION_CANCELLED", "Transaction operation was cancelled.", None, status)));
             return true;
         }
         _ = request_cancellation.cancelled() => {
             set_unknown(inner);
             let status = *inner.status.lock().expect("transaction status lock");
-            let _ = command.response.send(Err(failure("TRANSACTION_CANCELLED", "Transaction request was dropped before completion.", None, status)));
+            let _ = response.send(Err(failure("TRANSACTION_CANCELLED", "Transaction request was dropped before completion.", None, status)));
             return true;
         }
         result = tokio::time::timeout(timeout, io.execute(&sql, max_rows)) => result,
@@ -654,7 +948,7 @@ async fn handle_command(
             if success.in_transaction != expected_in_transaction {
                 set_unknown(inner);
                 let status = *inner.status.lock().expect("transaction status lock");
-                let _ = command.response.send(Err(failure(
+                let _ = response.send(Err(failure(
                     "TRANSACTION_STATE_UNKNOWN",
                     "The server acknowledged the operation with an unexpected transaction state.",
                     None,
@@ -667,7 +961,7 @@ async fn handle_command(
                 outcome: success_outcome,
             };
             *inner.status.lock().expect("transaction status lock") = status;
-            let _ = command.response.send(Ok(TransactionResult {
+            let _ = response.send(Ok(TransactionResult {
                 result: success.result,
                 state: status.state,
                 outcome: status.outcome,
@@ -675,7 +969,7 @@ async fn handle_command(
             false
         }
         Ok(Err(TransactionIoError::Policy(message))) => {
-            let _ = command.response.send(Err(failure("TRANSACTION_SQL_BLOCKED", message, None, current)));
+            let _ = response.send(Err(failure("TRANSACTION_SQL_BLOCKED", message, None, current)));
             false
         }
         Ok(Err(TransactionIoError::SqlServer { state, message })) => {
@@ -685,26 +979,26 @@ async fn handle_command(
             if current.state != TransactionState::Idle && state == TransactionState::Idle {
                 set_unknown(inner);
                 let status = *inner.status.lock().expect("transaction status lock");
-                let _ = command.response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, None, status)));
+                let _ = response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, None, status)));
                 return true;
             }
             let status = TransactionStatus { state, outcome: None };
             *inner.status.lock().expect("transaction status lock") = status;
-            let _ = command.response.send(Err(failure("SQLSERVER_SERVER_ERROR", message, None, status)));
+            let _ = response.send(Err(failure("SQLSERVER_SERVER_ERROR", message, None, status)));
             false
         }
         Ok(Err(TransactionIoError::Server { code, message })) => {
             if is_commit {
                 set_unknown(inner);
                 let status = *inner.status.lock().expect("transaction status lock");
-                let _ = command.response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, Some(code), status)));
+                let _ = response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, Some(code), status)));
                 return true;
             }
             let probe = tokio::select! {
                 _ = inner.cancellation.cancelled() => {
                     set_unknown(inner);
                     let status = *inner.status.lock().expect("transaction status lock");
-                    let _ = command.response.send(Err(failure(
+                    let _ = response.send(Err(failure(
                         "TRANSACTION_CANCELLED",
                         "Transaction operation was cancelled during status verification.",
                         Some(code),
@@ -715,7 +1009,7 @@ async fn handle_command(
                 _ = request_cancellation.cancelled() => {
                     set_unknown(inner);
                     let status = *inner.status.lock().expect("transaction status lock");
-                    let _ = command.response.send(Err(failure(
+                    let _ = response.send(Err(failure(
                         "TRANSACTION_CANCELLED",
                         "Transaction request was dropped during status verification.",
                         Some(code),
@@ -736,14 +1030,13 @@ async fn handle_command(
                         },
                     };
                     *inner.status.lock().expect("transaction status lock") = status;
-                    let _ = command.response.send(Err(failure("MYSQL_SERVER_ERROR", message, Some(code), status)));
+                    let _ = response.send(Err(failure("MYSQL_SERVER_ERROR", message, Some(code), status)));
                     false
                 }
                 _ => {
                     set_unknown(inner);
                     let status = *inner.status.lock().expect("transaction status lock");
-                    let _ =
-                        command.response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, Some(code), status)));
+                    let _ = response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, Some(code), status)));
                     true
                 }
             }
@@ -751,13 +1044,13 @@ async fn handle_command(
         Ok(Err(TransactionIoError::Transport(message))) => {
             set_unknown(inner);
             let status = *inner.status.lock().expect("transaction status lock");
-            let _ = command.response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, None, status)));
+            let _ = response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, None, status)));
             true
         }
         Err(_) => {
             set_unknown(inner);
             let status = *inner.status.lock().expect("transaction status lock");
-            let _ = command.response.send(Err(failure(
+            let _ = response.send(Err(failure(
                 "TRANSACTION_TIMEOUT",
                 format!("Transaction operation timed out after {} seconds.", timeout.as_secs()),
                 None,
@@ -1500,5 +1793,73 @@ mod tests {
         assert_eq!(failure.state, TransactionState::Unknown);
         owner.wait_closed().await;
         assert_eq!(probe.disconnects.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn mysql_transaction_schema_validation_accepts_pinned_database_and_rejects_mismatch() {
+        assert!(super::validate_mysql_transaction_schema(Some("dev_orders"), None).is_ok());
+        assert!(super::validate_mysql_transaction_schema(Some("dev_orders"), Some("  ")).is_ok());
+        assert!(super::validate_mysql_transaction_schema(Some("dev_orders"), Some("dev_orders")).is_ok());
+        assert!(super::validate_mysql_transaction_schema(Some("dev_orders"), Some("other_schema")).is_err());
+
+        // When SELECT DATABASE() returns NULL, blank, or unusable/unverified state,
+        // schema overrides must fail closed while empty/absent schemas still pass.
+        assert!(super::validate_mysql_transaction_schema(None, None).is_ok());
+        assert!(super::validate_mysql_transaction_schema(None, Some("   ")).is_ok());
+        assert!(super::validate_mysql_transaction_schema(None, Some("dev_orders")).is_err());
+        assert!(super::validate_mysql_transaction_schema(Some("   "), Some("dev_orders")).is_err());
+
+        let result_with = |rows: Vec<Vec<serde_json::Value>>| dbx_core::db::QueryResult {
+            columns: vec!["DATABASE()".to_string()],
+            rows,
+            ..empty_result()
+        };
+        assert_eq!(super::parse_mysql_verified_database_result(&result_with(vec![])), None);
+        assert_eq!(
+            super::parse_mysql_verified_database_result(&result_with(vec![vec![serde_json::Value::Null]])),
+            None
+        );
+        assert_eq!(
+            super::parse_mysql_verified_database_result(&result_with(vec![vec![serde_json::json!("   ")]])),
+            None
+        );
+        assert_eq!(super::parse_mysql_verified_database_result(&result_with(vec![vec![serde_json::json!(42)]])), None);
+        assert_eq!(
+            super::parse_mysql_verified_database_result(&result_with(vec![vec![serde_json::json!("Dev_Orders")]])),
+            Some("Dev_Orders".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn default_transaction_io_rejects_unsupported_schema_override_without_executing() {
+        let (io, probe) = ScriptedIo::new([]);
+        let owner = TransactionOwner::spawn(io, config());
+        let failure = owner
+            .acquire()
+            .await
+            .unwrap()
+            .query_with_schema_and_timeout("SELECT 1", Some("app_schema".into()), None, None)
+            .await
+            .expect_err("default TransactionIo must fail closed on non-empty schema");
+        assert_eq!(failure.code, "TRANSACTION_SQL_BLOCKED");
+        assert!(probe.executed_sql.lock().unwrap().is_empty());
+
+        let (failed_index, batch_error) = owner
+            .acquire()
+            .await
+            .unwrap()
+            .batch_with_schema_and_timeout(
+                vec!["SELECT 1".into(), "SELECT 2".into()],
+                Some("app_schema".into()),
+                None,
+                true,
+                None,
+            )
+            .await
+            .expect_err("default TransactionIo must fail closed on batch with non-empty schema");
+        assert_eq!(failed_index, 0);
+        assert_eq!(batch_error.code, "TRANSACTION_SQL_BLOCKED");
+        assert!(probe.executed_sql.lock().unwrap().is_empty());
+        owner.close().await.unwrap();
     }
 }

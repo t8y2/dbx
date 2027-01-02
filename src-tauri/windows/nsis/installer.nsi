@@ -501,24 +501,37 @@ Function DbxDataLeave
     ${EndIf}
   ${EndIf}
 
-  ; A UAC restart can write to folders that the normal DBX process cannot.
-  ; In that case use our own linked, non-elevated token for both operations.
-  ; If it is unavailable, do not silently fall back to the admin probe.
+  ; $6 is 0 for an ordinary user. For an admin query TokenElevationType (18).
+  ; Default (1) has no linked token, e.g. with UAC disabled. Full (2) must
+  ; use the linked, limited token that will run DBX after a UAC restart.
+  StrCpy $6 0
   Call DbxUpdateElevationStatus
   ${If} $DbxIsAdmin != 0
     System::Call 'advapi32::OpenProcessToken(p -1, i 8, *p .r1) i .r0'
     ${If} $0 = 0
       Goto dbx_data_invalid
     ${EndIf}
-    System::Call 'advapi32::GetTokenInformation(p r1, i 19, *p .r2, i ${NSIS_PTR_SIZE}, *i .r3) i .r0'
-    System::Call 'kernel32::CloseHandle(p r1)'
+    System::Call 'advapi32::GetTokenInformation(p r1, i 18, *i .r6, i 4, *i .r3) i .r0'
     ${If} $0 = 0
+    ${OrIf} $3 != 4
+      System::Call 'kernel32::CloseHandle(p r1)'
       Goto dbx_data_invalid
-    ${EndIf}
-    System::Call 'advapi32::ImpersonateLoggedOnUser(p r2) i .r0'
-    System::Call 'kernel32::CloseHandle(p r2)'
-    ${If} $0 = 0
-      Goto dbx_data_invalid
+    ${ElseIf} $6 = 2
+      System::Call 'advapi32::GetTokenInformation(p r1, i 19, *p .r2, i ${NSIS_PTR_SIZE}, *i .r3) i .r0'
+      System::Call 'kernel32::CloseHandle(p r1)'
+      ${If} $0 = 0
+        Goto dbx_data_invalid
+      ${EndIf}
+      System::Call 'advapi32::ImpersonateLoggedOnUser(p r2) i .r0'
+      System::Call 'kernel32::CloseHandle(p r2)'
+      ${If} $0 = 0
+        Goto dbx_data_invalid
+      ${EndIf}
+    ${Else}
+      System::Call 'kernel32::CloseHandle(p r1)'
+      ${If} $6 != 1
+        Goto dbx_data_invalid
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 
@@ -526,6 +539,7 @@ Function DbxDataLeave
   StrCpy $5 0
   System::Call 'shell32::IsUserAnAdmin() i .r0'
   ${If} $0 = 0
+  ${OrIf} $6 = 1
     System::Call 'shell32::SHCreateDirectoryExW(p 0, w r4, p 0) i .r0'
     ${If} $0 = 0
     ${OrIf} $0 = 183
@@ -535,7 +549,7 @@ Function DbxDataLeave
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ${If} $DbxIsAdmin != 0
+  ${If} $6 = 2
     System::Call 'advapi32::RevertToSelf() i .r0'
     ${If} $0 = 0
       SetErrorLevel 1

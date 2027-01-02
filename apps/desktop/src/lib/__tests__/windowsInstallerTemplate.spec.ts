@@ -231,16 +231,32 @@ describe("optional per-user DBX data directory", () => {
     expect(uninstall).not.toMatch(/DeleteRegKey.*DBX_DATADIRS_KEY|RMDir.*DbxDataDirectory/i);
   });
 
-  it("uses the unelevated user context for directory creation and the write probe", () => {
-    const leave = template.slice(template.indexOf("Function DbxDataLeave"), template.indexOf("; 6. Start menu shortcut page"));
+  const leave = template.slice(template.indexOf("Function DbxDataLeave"), template.indexOf("; 6. Start menu shortcut page"));
+
+  const commands = leave.replace(/\s+/g, " ");
+
+  it("allows the current admin token only when TokenElevationType confirms there is no linked token", () => {
+    expect(commands).toContain("StrCpy $6 0 Call DbxUpdateElevationStatus ${If} $DbxIsAdmin != 0");
+    expect(commands).toContain(
+      "GetTokenInformation(p r1, i 18, *i .r6, i 4, *i .r3) i .r0' " +
+        "${If} $0 = 0 ${OrIf} $3 != 4 System::Call 'kernel32::CloseHandle(p r1)' Goto dbx_data_invalid",
+    );
+    expect(commands).toContain("${Else} System::Call 'kernel32::CloseHandle(p r1)' ${If} $6 != 1 Goto dbx_data_invalid");
+    expect(commands).toContain("IsUserAnAdmin() i .r0' ${If} $0 = 0 ${OrIf} $6 = 1 System::Call 'shell32::SHCreateDirectoryExW");
+  });
+
+  it("requires a successful limited-token probe after UAC elevation and always reverts it", () => {
     expect(leave).toContain("PathIsUNCW");
     expect(leave).toContain("PathGetDriveNumberW");
-    expect(leave).toContain("GetTokenInformation");
+    expect(commands).toContain(
+      "${ElseIf} $6 = 2 System::Call 'advapi32::GetTokenInformation(p r1, i 19, *p .r2, i ${NSIS_PTR_SIZE}, *i .r3) i .r0' " +
+        "System::Call 'kernel32::CloseHandle(p r1)' ${If} $0 = 0 Goto dbx_data_invalid",
+    );
     expect(leave).toContain("ImpersonateLoggedOnUser");
     const probe = leave.slice(leave.indexOf("ImpersonateLoggedOnUser"), leave.indexOf("RevertToSelf"));
     expect(probe).toMatch(/IsUserAnAdmin[^]*\$0 = 0[^]*SHCreateDirectoryExW[^]*GetTempFileNameW[^]*DeleteFileW/);
     expect(leave).toMatch(/ImpersonateLoggedOnUser[^]*\$0 = 0\s+Goto dbx_data_invalid/);
-    expect(leave).toMatch(/RevertToSelf[^]*\$0 = 0[^]*Quit/);
+    expect(leave).toMatch(/\$\{If\} \$6 = 2\s+System::Call 'advapi32::RevertToSelf[^]*\$0 = 0[^]*Quit/);
     expect(probe.slice(probe.indexOf("IsUserAnAdmin"))).not.toMatch(/Goto|Abort|Return|MessageBox/);
   });
 });

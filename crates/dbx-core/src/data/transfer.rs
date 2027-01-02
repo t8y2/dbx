@@ -2430,7 +2430,7 @@ fn is_oracle_family_transfer_target(db_type: &DatabaseType) -> bool {
     matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
 }
 
-fn is_postgres_transfer_dialect(db_type: &DatabaseType) -> bool {
+pub(crate) fn is_postgres_transfer_dialect(db_type: &DatabaseType) -> bool {
     // KingbaseES supports the PostgreSQL DDL, type, and ON CONFLICT paths used by transfer;
     // other PG-wire databases stay opt-in until their transfer behavior is verified.
     // openGauss runs the native PostgreSQL wire protocol pool and its server-side
@@ -6367,7 +6367,7 @@ fn is_starrocks_json_array_type(column_type: &str) -> bool {
         .eq_ignore_ascii_case("array<json>")
 }
 
-fn is_mysql_bit_type(column_type: &str) -> bool {
+pub(crate) fn is_mysql_bit_type(column_type: &str) -> bool {
     let trimmed = column_type.trim();
     let lower = trimmed.to_ascii_lowercase();
     lower == "bit" || lower.starts_with("bit(") || lower.starts_with("bit ")
@@ -7329,6 +7329,7 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
 fn postgres_bit_string_type_for_mysql(source_type: &str) -> String {
     let length = source_type.split(['(', ')']).nth(1).and_then(|length| length.trim().parse::<u32>().ok());
     match length {
+        None if source_type.trim() == "bit" => "BIT(1)".into(),
         Some(length @ 1..=64) if !source_type.contains("varying") => format!("BIT({length})"),
         // The longest VARCHAR that InnoDB can index whole in utf8mb4.
         Some(length @ 1..=768) => format!("VARCHAR({length})"),
@@ -32885,6 +32886,7 @@ SELECT 1 FROM dual"#
     fn postgres_bit_strings_keep_every_bit_in_mysql() {
         let (postgres, mysql) = (DatabaseType::Postgres, DatabaseType::Mysql);
         for (source, expected) in [
+            ("bit", "BIT(1)"),
             ("bit(1)", "BIT(1)"),
             ("bit(64)", "BIT(64)"),
             ("bit(65)", "VARCHAR(65)"),

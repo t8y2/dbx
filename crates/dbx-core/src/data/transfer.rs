@@ -444,6 +444,10 @@ pub struct TransferRequest {
     /// name the case option produces.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub target_table_names: HashMap<String, String>,
+    /// Source table -> source column -> existing target column. The source
+    /// projection and the order of values must stay unchanged.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub target_column_names: HashMap<String, HashMap<String, String>>,
     #[serde(default)]
     pub target_column_name_case: TransferColumnNameCase,
     #[serde(default = "default_quote_target_column_names")]
@@ -1399,6 +1403,23 @@ fn rewrite_cross_family_schema_qualifier(
 
 pub fn validate_transfer_request(request: &TransferRequest) -> Result<(), String> {
     validate_transfer_target_table_names(request)?;
+    for (table, columns) in &request.target_column_names {
+        if !matches!(request.content, TransferContent::DataOnly)
+            || request.create_table
+            || request.mode == TransferMode::Overwrite
+            || request.drop_target_before_create
+        {
+            return Err("Custom column mappings require a data-only transfer without clearing the target".into());
+        }
+        if !request.tables.contains(table) || columns.is_empty() {
+            return Err(format!("Invalid column mapping for table {table:?}"));
+        }
+        for (source, target) in columns {
+            if [source, target].iter().any(|name| name.trim().is_empty() || name.contains('\0')) {
+                return Err(format!("Invalid column in mapping for table {table:?}"));
+            }
+        }
+    }
     let selection_mode = request.object_selection_mode();
     if matches!(request.content, TransferContent::DataOnly) && !selection_mode.selections().is_empty() {
         return Err("仅数据模式不传输非表对象".to_string());
@@ -1442,6 +1463,13 @@ pub fn validate_transfer_database_pair(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
 ) -> Result<(), String> {
+    if !request.target_column_names.is_empty()
+        && (matches!(target_db_type, DatabaseType::Xugu | DatabaseType::H2)
+            || is_mongodb_transfer_type(source_db_type)
+            || is_mongodb_transfer_type(target_db_type))
+    {
+        return Err("The selected driver requires source column names".into());
+    }
     if request.transaction_per_table
         && (*target_db_type != DatabaseType::Mysql
             || request.mode != TransferMode::Append
@@ -2847,6 +2875,73 @@ fn resolve_transfer_target_column_names_or(
                 .unwrap_or_else(|| fallback.clone())
         })
         .collect()
+}
+
+/// Use exact catalog names for explicit mappings. Only implicit matches
+/// permit case folding, and only when there is a unique candidate.
+// Additional automatically produced values on pre-existing targets. Keep
+// the structure-creation and ordinary (unmapped) transfer rules unchanged.
+fn mapping_only_computed_columns(target: &DatabaseType, columns: &[db::ColumnInfo]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|c| match target {
+            DatabaseType::Mysql => is_mysql_generated_column_extra(c.extra.as_deref()),
+            DatabaseType::SqlServer => {
+                is_sqlserver_rowversion_type(&c.data_type)
+                    || c.extra
+                        .as_deref()
+                        .is_some_and(|extra| extra.split_whitespace().any(|word| word.eq_ignore_ascii_case("computed")))
+            }
+            _ => false,
+        })
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+fn validate_mapping_destinations(
+    mapping: &HashMap<String, String>,
+    generated: &[String],
+    table: &str,
+) -> Result<(), String> {
+    if let Some(name) = mapping.values().find(|name| generated.contains(name)) {
+        return Err(format!("Mapped target column '{name}' is generated on table '{table}'"));
+    }
+    Ok(())
+}
+
+fn mapped_transfer_columns(
+    mapping: &HashMap<String, String>,
+    source: &[String],
+    target: &[db::ColumnInfo],
+    table: &str,
+) -> Result<Vec<String>, String> {
+    if let Some(stale) = mapping.keys().find(|name| !source.contains(name)) {
+        return Err(format!("Unknown or non-writable mapped source column '{stale}' on table '{table}'"));
+    }
+    let mut used = HashSet::new();
+    let mut resolved = Vec::with_capacity(source.len());
+    for name in source {
+        let mapped = mapping.get(name);
+        let wanted = mapped.unwrap_or(name);
+        let exact = target.iter().find(|column| column.name == *wanted);
+        let column = if let Some(found) = exact {
+            found
+        } else {
+            let mut candidates = target.iter().filter(|column| column.name.eq_ignore_ascii_case(wanted));
+            let Some(found) = candidates.next() else {
+                return Err(format!("Target table '{table}' has no column '{wanted}'"));
+            };
+            if mapped.is_some() || candidates.next().is_some() {
+                return Err(format!("Choose an exact target column for '{wanted}' on table '{table}'"));
+            }
+            found
+        };
+        if !used.insert(&column.name) {
+            return Err(format!("More than one source column maps to '{}.{}'", table, column.name));
+        }
+        resolved.push(column.name.clone());
+    }
+    Ok(resolved)
 }
 
 fn transfer_target_column<'a>(target_columns: &'a [db::ColumnInfo], name: &str) -> Option<&'a db::ColumnInfo> {
@@ -17134,7 +17229,10 @@ where
     if columns.is_empty() {
         return Err(format!("No columns found for table {table}"));
     }
-    ensure_target_column_names_unique(request, table, &columns)?;
+    let column_mapping = request.target_column_names.get(table);
+    if column_mapping.is_none() {
+        ensure_target_column_names_unique(request, table, &columns)?;
+    }
     let mysql_to_xugu = mysql_xugu::is_pair(source_db_type, target_db_type);
     let oracle_to_xugu = oracle_xugu::is_pair(source_db_type, target_db_type);
     let mysql_xugu_types = if mysql_to_xugu {
@@ -17365,7 +17463,8 @@ where
     // whether the batch needs the `SET IDENTITY_INSERT` wrapper, and without the
     // target metadata it stays false — SQL Server then rejects the explicit
     // identity values with 544.
-    let needs_target_columns = mysql_to_xugu
+    let needs_target_columns = column_mapping.is_some()
+        || mysql_to_xugu
         || oracle_to_xugu
         || default_rows_only
         || target_table_preexisting
@@ -17458,7 +17557,20 @@ where
 
     // Read SQL keeps the source names (the source table is untouched); write SQL
     // has to use the names the target table actually declares.
-    let mut write_col_names = if target_table_preexisting && !target_columns.is_empty() {
+    let mut generated_columns = target_generated_columns(target_db_type, &target_columns);
+    let mut write_col_names = if let Some(mapping) = column_mapping {
+        generated_columns.extend(mapping_only_computed_columns(target_db_type, &target_columns));
+        validate_mapping_destinations(mapping, &generated_columns, &target_table)?;
+        let resolved = mapped_transfer_columns(mapping, &col_names, &target_columns, &target_table)?;
+        validate_preexisting_target_columns(
+            &target_columns,
+            &resolved,
+            target_db_type,
+            request.quote_target_column_names,
+            &target_table,
+        )?;
+        resolved
+    } else if target_table_preexisting && !target_columns.is_empty() {
         // A preexisting target keeps its own declared spelling (exact, then
         // case-insensitive match against the source name); only columns it does not
         // declare fall back to the requested case.
@@ -17471,12 +17583,19 @@ where
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
     }
 
-    // The target computes its generated expressions. Filter the resolved target names so a computed source
-    // stays writable into a plain target.
-    let generated_columns = target_generated_columns(target_db_type, &target_columns);
-    if write_col_names.iter().any(|name| generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
-    {
-        let keep = |name: &str| !generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
+    // Mapped names already have exact catalog spelling. A generated "x"
+    // must not mask an explicitly selected, writable "X".
+    let computed = |name: &str| {
+        generated_columns.iter().any(|generated| {
+            if column_mapping.is_some() {
+                generated == name
+            } else {
+                generated.eq_ignore_ascii_case(name)
+            }
+        })
+    };
+    if write_col_names.iter().any(|name| computed(name)) {
+        let keep = |name: &str| !computed(name);
         let mut kept_columns = Vec::with_capacity(writable_columns.len());
         let mut kept_names = Vec::with_capacity(write_col_names.len());
         let mut kept_types = Vec::with_capacity(col_types.len());
@@ -17550,6 +17669,7 @@ where
         execute_on_pool(state, target_pool_key, &truncate_sql).await.map_err(|e| format!("Failed to truncate: {e}"))?;
     }
 
+    let identity_names = if column_mapping.is_some() { &write_col_names } else { &col_names };
     // Determine effective mode and PK columns for upsert
     let (effective_mode, pk_columns) = if request.mode == TransferMode::Upsert {
         if transfer_upsert_falls_back_to_append(target_db_type) {
@@ -17559,8 +17679,7 @@ where
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
                 .filter(|name| {
-                    generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
-                        || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
+                    computed(name) || identity_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
                 })
                 .collect();
             if pks.is_empty() {
@@ -17575,10 +17694,10 @@ where
     };
 
     let writes_identity_insert_columns = matches!(target_db_type, DatabaseType::Dameng | DatabaseType::SqlServer)
-        && selected_columns_include_identity_columns(&col_names, &target_columns);
+        && selected_columns_include_identity_columns(identity_names, &target_columns);
     let overrides_postgres_system_values = !target_is_opengauss
         && matches!(target_db_type, DatabaseType::Postgres | DatabaseType::Kingbase | DatabaseType::H2)
-        && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
+        && selected_columns_include_postgres_generated_always_identity_columns(identity_names, &target_columns);
     // Transfer data in batches
     let batch_size = mysql_batch::rows_per_page(
         state,
@@ -17627,14 +17746,16 @@ where
         return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
     }
 
-    if mysql_local_copy::is_candidate(
-        request,
-        *source_db_type,
-        *target_db_type,
-        target_table_preexisting,
-        table_filter.is_some(),
-        &col_names,
-    ) {
+    if column_mapping.is_none()
+        && mysql_local_copy::is_candidate(
+            request,
+            *source_db_type,
+            *target_db_type,
+            target_table_preexisting,
+            table_filter.is_some(),
+            &col_names,
+        )
+    {
         let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(target_pool_key);
         if let Some(copied) = Box::pin(mysql_local_copy::try_copy(
             state,
@@ -18396,7 +18517,7 @@ where
     if kingbase_target || pg_compat_transfer || syncs_postgres_identity {
         // An existing Kingbase identity may receive an ordinary integer source column.
         // Only the resolved, written target columns describe which sequences need advancing.
-        let (sequence_columns, written_names) = if kingbase_target {
+        let (sequence_columns, written_names) = if kingbase_target || column_mapping.is_some() {
             (&target_columns, Some(write_col_names.as_slice()))
         } else {
             (&target_ddl_columns, None)
@@ -20817,6 +20938,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            target_column_names: Default::default(),
             oracle_packages: None,
         };
         let json = serde_json::to_value(&request).unwrap();
@@ -20937,6 +21059,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                target_column_names: Default::default(),
                 oracle_packages: None,
             }
         }
@@ -21121,6 +21244,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                target_column_names: Default::default(),
                 oracle_packages: None,
             };
             assert!(validate_transfer_request(&base).is_ok());
@@ -21167,6 +21291,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                target_column_names: Default::default(),
                 oracle_packages: None,
             };
 
@@ -23100,6 +23225,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            target_column_names: Default::default(),
             oracle_packages: None,
         }
     }
@@ -23221,6 +23347,86 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         request.target_table_names.insert("b".to_string(), "   ".to_string());
         assert!(validate_transfer_request(&request).unwrap_err().contains("Invalid target table name"));
+    }
+
+    #[test]
+    fn mapped_columns_are_written_in_source_order_and_reject_computed_destinations() {
+        let target = vec![test_column("id", "int"), test_column("full_name", "text")];
+        let mut request = test_transfer_request(vec!["t"]);
+        request.content = TransferContent::DataOnly;
+        request.create_table = false;
+        request.target_column_names.insert(
+            "t".into(),
+            [("key".to_string(), "id".to_string()), ("name".to_string(), "full_name".to_string())]
+                .into_iter()
+                .collect(),
+        );
+        let mapping = &request.target_column_names["t"];
+        for (left, right) in
+            [(DatabaseType::MongoDb, DatabaseType::Mysql), (DatabaseType::Mysql, DatabaseType::MongoDb)]
+        {
+            assert!(super::validate_transfer_database_pair(&request, &left, &right).is_err());
+        }
+        let names = super::mapped_transfer_columns(mapping, &["name".into(), "key".into()], &target, "t").unwrap();
+        let sql = generate_transfer_write_sql_batches(
+            &TransferMode::Append,
+            &names,
+            &[Some("varchar(32)".into()), Some("int".into())],
+            &[vec![json!("Ada"), json!(42)]],
+            "users",
+            "",
+            &DatabaseType::Mysql,
+            &[],
+            None,
+            false,
+            false,
+        )
+        .unwrap()
+        .join(" ")
+        .replace([' ', '\n', '`'], "");
+        assert!(sql.contains("(full_name,id)"), "{sql}");
+        assert!(sql.contains("('Ada',42)"), "{sql}");
+        let computed = db::ColumnInfo {
+            extra: Some("GENERATED ALWAYS AS (id + 1) STORED".into()),
+            ..test_column("full_name", "int")
+        };
+        let names = target_generated_columns(&DatabaseType::Postgres, &[computed]);
+        assert!(super::validate_mapping_destinations(mapping, &names, "t").is_err());
+        assert!(super::validate_mapping_destinations(mapping, &["FULL_NAME".into()], "t").is_ok());
+        for (ty, col) in [
+            (
+                DatabaseType::Mysql,
+                db::ColumnInfo { extra: Some("STORED GENERATED".into()), ..test_column("id", "int") },
+            ),
+            (DatabaseType::SqlServer, test_column("full_name", "rowversion")),
+        ] {
+            let names = super::mapping_only_computed_columns(&ty, &[col]);
+            assert!(super::validate_mapping_destinations(mapping, &names, "t").is_err());
+        }
+    }
+
+    #[test]
+    fn custom_column_mapping_keeps_source_order_and_rejects_bad_metadata() {
+        let columns = vec![test_column("A", "int"), test_column("B", "int")];
+        let names = vec!["A".to_string(), "b".to_string()];
+        let mut request = test_transfer_request(vec!["t"]);
+        request.target_column_names.insert(
+            "t".into(),
+            [("A".to_string(), "B".to_string()), ("b".to_string(), "A".to_string())].into_iter().collect(),
+        );
+        assert!(super::validate_transfer_request(&request).is_err());
+        request.create_table = false;
+        request.content = TransferContent::DataOnly;
+        super::validate_transfer_request(&request).unwrap();
+        let mapping = &request.target_column_names["t"];
+        assert_eq!(super::mapped_transfer_columns(mapping, &names, &columns, "t").unwrap(), ["B", "A"]);
+        assert!(super::mapped_transfer_columns(mapping, &names[..1], &columns, "t").is_err());
+        assert!(super::mapped_transfer_columns(mapping, &names, &columns[..1], "t").is_err());
+        let mut duplicate = mapping.clone();
+        duplicate.remove("b");
+        assert!(super::mapped_transfer_columns(&duplicate, &names, &columns, "t").is_err());
+        request.mode = TransferMode::Overwrite;
+        assert!(super::validate_transfer_request(&request).is_err());
     }
 
     #[test]
@@ -28124,6 +28330,7 @@ END; $function$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            target_column_names: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -28706,6 +28913,7 @@ $body$"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                target_column_names: Default::default(),
                 oracle_packages: None,
                 content: TransferContent::DataOnly,
                 objects: None,
@@ -28836,6 +29044,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            target_column_names: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -28966,6 +29175,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            target_column_names: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -29086,6 +29296,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            target_column_names: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -29173,6 +29384,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            target_column_names: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,

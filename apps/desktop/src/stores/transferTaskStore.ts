@@ -1,3 +1,4 @@
+import { normalizeTransferColumnMappings } from "@/components/transfer/transferColumnMapping";
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { uuid } from "@/lib/common/utils";
@@ -135,6 +136,7 @@ function normalizeTask(raw: unknown): TransferTask | null {
       operationTimeoutSecs: normalizeTransferOperationTimeoutSecs(config.operationTimeoutSecs),
       tableFilters: normalizeTransferTableFilters(config.tableFilters),
       targetTableNames: normalizeTransferTableFilters(config.targetTableNames),
+      targetColumnNames: normalizeTransferColumnMappings(config.targetColumnNames),
       dropTargetConfirmed: false,
     },
     createdAt: candidate.createdAt || nowIso(),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Database, Loader2, RefreshCw, Search, Server, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -34,8 +34,9 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const localCache = new Map<string, string[]>();
+const localCache = reactive(new Map<string, string[]>());
 const cache = computed(() => props.databaseCache ?? localCache);
+const cacheVersion = ref(0);
 
 const connSearch = ref("");
 const onlyShowMcpOpen = ref(props.defaultOnlyShowMcpOpen);
@@ -125,6 +126,7 @@ watch(activeConnectionId, () => {
 });
 
 const discoveredDatabases = computed<string[]>(() => {
+  void cacheVersion.value;
   const item = activeItem.value;
   if (!item) return [];
   const cached = cache.value.get(item.connection.id);
@@ -229,6 +231,7 @@ async function ensureDatabasesLoaded(force: boolean) {
     if (revision !== loadRevision) return;
     const sorted = [...new Set(names.map((n) => n.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     cache.value.set(connId, sorted);
+    ++cacheVersion.value;
     const nextSet = new Set(loadedConnectionIds.value);
     nextSet.add(connId);
     loadedConnectionIds.value = nextSet;

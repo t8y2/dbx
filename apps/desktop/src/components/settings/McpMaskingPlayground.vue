@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Database, FlaskConical, Loader2, Pencil, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, ShieldOff, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -78,8 +78,14 @@ const dbPickerLimit = ref(DB_BATCH_SIZE);
 const dbPickerScrollRef = ref<HTMLDivElement | null>(null);
 const dbPickerLoading = ref(false);
 const dbPickerError = ref("");
-const localDbCache = new Map<string, string[]>();
+const localDbCache = reactive(new Map<string, string[]>());
 const dbCache = computed(() => props.databaseCache ?? localDbCache);
+const dbCacheVersion = ref(0);
+let dbLoadRevision = 0;
+
+onBeforeUnmount(() => {
+  ++dbLoadRevision;
+});
 
 // Playground revert snapshot (captured on first Playground-initiated rule tweak for the current editing channel)
 const playgroundSnapshotBaseline = ref<DataMaskingChannelProfile | null>(null);
@@ -173,6 +179,7 @@ watch(dbPickerSearch, () => {
 });
 
 const candidateDatabases = computed<string[]>(() => {
+  void dbCacheVersion.value;
   const item = activeConnItem.value;
   if (!item) return [];
   const cached = dbCache.value.get(item.connection.id);
@@ -193,18 +200,26 @@ async function loadTargetDatabases(force = false) {
   const item = activeConnItem.value;
   if (!item || !props.loadDatabases) return;
   if (!force && dbCache.value.has(item.connection.id)) return;
+  const connId = item.connection.id;
+  const revision = ++dbLoadRevision;
   dbPickerLoading.value = true;
   dbPickerError.value = "";
   try {
     const list = await props.loadDatabases(item.connection);
+    if (revision !== dbLoadRevision) return;
     dbCache.value.set(
-      item.connection.id,
+      connId,
       [...new Set(list.map((s) => s.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     );
+    ++dbCacheVersion.value;
   } catch (error) {
-    dbPickerError.value = error instanceof Error ? error.message : String(error);
+    if (revision === dbLoadRevision) {
+      dbPickerError.value = error instanceof Error ? error.message : String(error);
+    }
   } finally {
-    dbPickerLoading.value = false;
+    if (revision === dbLoadRevision) {
+      dbPickerLoading.value = false;
+    }
   }
 }
 
@@ -824,7 +839,7 @@ defineExpose({ focusPlaygroundForRule });
             <div class="relative flex-1">
               <Database class="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input v-model="targetDatabase" class="h-8 pl-7 pr-7 font-mono text-xs" :placeholder="t('settings.mcpMasking.playgroundDbInputPlaceholder')" :disabled="!targetConnectionId" data-mcp-masking-playground-db />
-              <button type="button" class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="!targetConnectionId" @click="toggleDbPicker">
+              <button type="button" class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="!targetConnectionId" data-mcp-masking-playground-db-picker-trigger @click="toggleDbPicker">
                 <ChevronDown class="size-3.5" />
               </button>
             </div>

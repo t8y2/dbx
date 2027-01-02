@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, Copy, Database, FlaskConical, Globe, Pencil, Plus, Server, Shield, Target, Trash2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -87,8 +87,8 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-// Shared per-open database session cache across all scope pickers & playground
-const sharedDatabaseCache = new Map<string, string[]>();
+// Shared per-open reactive database session cache across all scope pickers & playground
+const sharedDatabaseCache = reactive(new Map<string, string[]>());
 
 const advancedExpanded = ref(false);
 const syncHighlightWithPlayground = ref(false);

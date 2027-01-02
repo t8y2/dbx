@@ -9,6 +9,7 @@ import { normalizeDataMaskingPolicy, type DataMaskingPolicy, type McpCustomMaski
 import { DEFAULT_MCP_GLOBAL_POLICY } from "@/stores/settingsStore";
 import DataMaskingStatusStrip from "./DataMaskingStatusStrip.vue";
 import McpDataMaskingPanel from "./McpDataMaskingPanel.vue";
+import McpMaskingPlayground from "./McpMaskingPlayground.vue";
 import McpMaskingRuleDialog from "./McpMaskingRuleDialog.vue";
 import McpMaskingScopePicker from "./McpMaskingScopePicker.vue";
 
@@ -526,6 +527,129 @@ describe("McpMaskingRuleDialog nested layer stacking & draggable controls", () =
       expect(maskingState.value.enabled).toBe(true);
       expect(maskingState.value.applyToMcp).toBe(true);
       expect(maskingState.value.applyToAiChat).toBe(false);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("renders fetched databases immediately on first switch to specific databases in McpMaskingScopePicker even with a plain Map cache", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const i18n = createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zhCN } });
+    const targets = ref<Array<{ connectionId: string; databaseMode: "all" | "selected"; databases: string[] }>>([]);
+    const plainSharedCache = new Map<string, string[]>();
+    const loadDatabases = vi.fn().mockResolvedValue(["dbxrun", "mysql", "sys", "information_schema", "performance_schema"]);
+
+    const app = createApp({
+      render: () =>
+        h(McpMaskingScopePicker, {
+          modelValue: targets.value,
+          visibleConnections: [
+            {
+              connection: {
+                id: "conn-mysql",
+                name: "MySQL 8.4",
+                db_type: "mysql",
+                host: "127.0.0.1",
+                port: 3306,
+                username: "root",
+                password: "",
+                database: "dbxrun",
+              },
+              groupPath: "",
+              databaseScope: "all",
+              allowedDatabases: [],
+              mcpVisible: true,
+            },
+          ],
+          loadDatabases,
+          databaseCache: plainSharedCache,
+          "onUpdate:modelValue": (next: Array<{ connectionId: string; databaseMode: "all" | "selected"; databases: string[] }>) => {
+            targets.value = next;
+          },
+        }),
+    });
+    app.use(i18n);
+
+    try {
+      app.mount(host);
+      await nextTick();
+      await nextTick();
+
+      expect(loadDatabases).not.toHaveBeenCalled();
+
+      // Switch right pane to "指定库" on first open
+      const selectedBtn = host.querySelector<HTMLButtonElement>("[data-mcp-masking-mode-selected]")!;
+      expect(selectedBtn).toBeTruthy();
+      selectedBtn.click();
+      await Promise.resolve();
+      await nextTick();
+      await nextTick();
+
+      expect(loadDatabases).toHaveBeenCalledTimes(1);
+      const statusText = host.querySelector<HTMLElement>('[role="status"]')?.textContent ?? "";
+      expect(statusText).toContain("5");
+      expect(host.textContent).toContain("dbxrun");
+      expect(host.textContent).toContain("performance_schema");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("renders fetched databases immediately on first open of target database dropdown in McpMaskingPlayground", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const i18n = createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zhCN } });
+    const plainSharedCache = new Map<string, string[]>();
+    const loadDatabases = vi.fn().mockResolvedValue(["dbxrun", "mysql", "sys"]);
+    const profile = normalizeDataMaskingPolicy({ enabled: true });
+
+    const app = createApp({
+      render: () =>
+        h(McpMaskingPlayground, {
+          masking: profile,
+          visibleConnections: [
+            {
+              connection: {
+                id: "conn-mysql",
+                name: "MySQL 8.4",
+                db_type: "mysql",
+                host: "127.0.0.1",
+                port: 3306,
+                username: "root",
+                password: "",
+                database: "dbxrun",
+              },
+              groupPath: "",
+              databaseScope: "all",
+              allowedDatabases: [],
+              mcpVisible: true,
+            },
+          ],
+          loadDatabases,
+          databaseCache: plainSharedCache,
+        }),
+    });
+    app.use(i18n);
+
+    try {
+      app.mount(host);
+      await nextTick();
+      await nextTick();
+
+      const trigger = host.querySelector<HTMLButtonElement>("[data-mcp-masking-playground-db-picker-trigger]")!;
+      expect(trigger).toBeTruthy();
+      trigger.click();
+      await Promise.resolve();
+      await nextTick();
+      await nextTick();
+
+      expect(loadDatabases).toHaveBeenCalledTimes(1);
+      expect(host.textContent).toContain("dbxrun");
+      expect(host.textContent).toContain("mysql");
+      expect(host.textContent).toContain("sys");
     } finally {
       app.unmount();
       host.remove();

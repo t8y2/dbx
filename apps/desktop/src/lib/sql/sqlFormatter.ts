@@ -119,6 +119,141 @@ function resolvePostgresMergeDialect(sqlFormatter: SqlFormatterModule): SqlForma
   return postgresMergeDialect;
 }
 
+// sql-formatter's transactsql dialect registers every `SET` as an `UPDATE ... SET`
+// clause and also lists T-SQL session options (`NOCOUNT`, `ANSI_NULLS`, ...) and
+// DDL object nouns like `TYPE` in `tabularOnelineClauses` (merged into
+// `reservedClauses`). That splits `SET NOCOUNT ON;` across two lines and rewrites
+// ordinary column names such as `WHERE type = 'D'` to `TYPE` even when
+// `identifierCase` is `preserve`. Reclassify standalone `SET` + session options
+// as keywords, demote non-DDL `TYPE` back to an identifier, and register `THROW`.
+const TSQL_SET_OPTION_CLAUSES = new Set([
+  "ANSI_DEFAULTS",
+  "ANSI_NULLS",
+  "ANSI_NULL_DFLT_OFF",
+  "ANSI_NULL_DFLT_ON",
+  "ANSI_PADDING",
+  "ANSI_WARNINGS",
+  "ARITHABORT",
+  "ARITHIGNORE",
+  "CONCAT_NULL_YIELDS_NULL",
+  "CONTEXT_INFO",
+  "CURSOR_CLOSE_ON_COMMIT",
+  "DATEFIRST",
+  "DATEFORMAT",
+  "DEADLOCK_PRIORITY",
+  "FIPS_FLAGGER",
+  "FMTONLY",
+  "FORCEPLAN",
+  "IDENTITY_INSERT",
+  "IMPLICIT_TRANSACTIONS",
+  "LANGUAGE",
+  "LOCK_TIMEOUT",
+  "NOCOUNT",
+  "NOEXEC",
+  "NUMERIC_ROUNDABORT",
+  "OFFSETS",
+  "PARSEONLY",
+  "QUERY_GOVERNOR_COST_LIMIT",
+  "QUOTED_IDENTIFIER",
+  "REMOTE_PROC_TRANSACTIONS",
+  "ROWCOUNT",
+  "SHOWPLAN_ALL",
+  "SHOWPLAN_TEXT",
+  "SHOWPLAN_XML",
+  "STATISTICS",
+  "STATISTICS IO",
+  "STATISTICS PROFILE",
+  "STATISTICS TIME",
+  "STATISTICS XML",
+  "TEXTSIZE",
+  "TRANSACTION ISOLATION LEVEL",
+  "XACT_ABORT",
+]);
+const TSQL_STATEMENT_RESET_WORDS = new Set(["BEGIN", "END", "GO", "SELECT", "INSERT", "INSERT INTO", "DELETE", "DELETE FROM", "DECLARE", "IF", "WHILE", "RETURN", "EXEC", "EXECUTE", "THROW", "PRINT"]);
+const TSQL_TYPE_DDL_PREFIXES = new Set(["CREATE", "DROP", "MESSAGE", "ON"]);
+let sqlServerSafeDialect: SqlFormatterModule["transactsql"] | null = null;
+
+function resolveSqlServerDialect(sqlFormatter: SqlFormatterModule): SqlFormatterModule["transactsql"] {
+  if (sqlServerSafeDialect) return sqlServerSafeDialect;
+
+  const options = sqlFormatter.transactsql.tokenizerOptions;
+  const reservedKeywords = options.reservedKeywords.includes("THROW") ? options.reservedKeywords : [...options.reservedKeywords, "THROW"];
+
+  sqlServerSafeDialect = {
+    ...sqlFormatter.transactsql,
+    tokenizerOptions: {
+      ...options,
+      reservedKeywords,
+      postProcess: (inputTokens) => {
+        const tokens = options.postProcess?.(inputTokens) ?? inputTokens;
+        let inUpdateStatement = false;
+        let afterStandaloneSet = false;
+        let parenDepth = 0;
+
+        const previousSignificant = (index: number) => {
+          for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+            if (tokens[cursor].type !== "LINE_COMMENT" && tokens[cursor].type !== "BLOCK_COMMENT") return tokens[cursor];
+          }
+          return undefined;
+        };
+
+        return tokens.map((token, index) => {
+          if (token.type === "LINE_COMMENT" || token.type === "BLOCK_COMMENT") return token;
+          if (token.type === "OPEN_PAREN") {
+            parenDepth += 1;
+            afterStandaloneSet = false;
+            return token;
+          }
+          if (token.type === "CLOSE_PAREN") {
+            parenDepth = Math.max(0, parenDepth - 1);
+            afterStandaloneSet = false;
+            return token;
+          }
+
+          const upper = token.text.toUpperCase();
+          if (token.type === "DELIMITER") {
+            if (parenDepth === 0) inUpdateStatement = false;
+            afterStandaloneSet = false;
+            return token;
+          }
+
+          if (parenDepth === 0 && token.type === "RESERVED_CLAUSE" && (upper === "UPDATE" || upper === "MERGE" || upper === "MERGE INTO")) {
+            inUpdateStatement = true;
+            afterStandaloneSet = false;
+            return token;
+          }
+
+          if (parenDepth === 0 && TSQL_STATEMENT_RESET_WORDS.has(upper)) {
+            inUpdateStatement = false;
+          }
+
+          if (token.type === "RESERVED_CLAUSE" && upper === "SET" && !inUpdateStatement) {
+            afterStandaloneSet = true;
+            return { ...token, type: "RESERVED_KEYWORD" as (typeof tokens)[number]["type"] };
+          }
+
+          if (afterStandaloneSet) {
+            afterStandaloneSet = false;
+            if (token.type === "RESERVED_CLAUSE" && TSQL_SET_OPTION_CLAUSES.has(upper)) {
+              return { ...token, type: "RESERVED_KEYWORD" as (typeof tokens)[number]["type"] };
+            }
+          }
+
+          if (token.type === "RESERVED_CLAUSE" && upper === "TYPE") {
+            const previous = previousSignificant(index);
+            if (!previous || !TSQL_TYPE_DDL_PREFIXES.has(previous.text.toUpperCase())) {
+              return { ...token, type: "IDENTIFIER" as (typeof tokens)[number]["type"], text: token.raw };
+            }
+          }
+
+          return token;
+        });
+      },
+    },
+  };
+  return sqlServerSafeDialect;
+}
+
 export function canFormatSqlForDatabaseType(dbType: string | null | undefined): boolean {
   return dbType !== "redis" && dbType !== "victoriametrics";
 }
@@ -765,6 +900,59 @@ function protectBlockCommentLineEndings(sql: string, dialect: SqlFormatDialect):
   return { sql: restoreSpans(masked, protectedSpans), markers };
 }
 
+interface TrailingSemicolonCommentProtection {
+  sql: string;
+  comments: string[];
+  namespace: number;
+}
+
+/**
+ * sql-formatter splits statements at `;`, so a trailing `-- ...` comment written
+ * on the same line after `;` gets attached to the start of the following
+ * statement and moved onto the next line. Tag such comments before formatting
+ * and pull them back onto the `;` line after all layout and routine-block
+ * passes complete.
+ */
+function protectTrailingSemicolonComments(sql: string, dialect: SqlFormatDialect): TrailingSemicolonCommentProtection {
+  if (dialect !== "sqlserver" || !sql.includes(";") || !sql.includes("--")) return { sql, comments: [], namespace: 0 };
+
+  let namespace = 0;
+  while (sql.includes(`__DBX_TRAILING_SEMI_COMMENT_${namespace}_`)) namespace += 1;
+
+  const { masked, spans } = maskStringAndCommentSpans(sql, dialect);
+  const comments: string[] = [];
+  const segments = masked.split("\x00");
+  let tagged = segments[0] ?? "";
+  for (let index = 1; index < segments.length; index += 2) {
+    const spanIndex = Number(segments[index]);
+    const span = spans[spanIndex];
+    const trailingSemiMatch = /;[ \t]*$/.exec(tagged);
+    if (trailingSemiMatch && span && span.startsWith("--") && !span.includes("__DBX_PRESERVE_EMPTY_LINE_")) {
+      const marker = `-- __DBX_TRAILING_SEMI_COMMENT_${namespace}_${comments.length}__`;
+      comments.push(span);
+      tagged = `${tagged.slice(0, trailingSemiMatch.index)};\n${marker}${segments[index + 1] ?? ""}`;
+    } else {
+      tagged += `\x00${segments[index]}\x00${segments[index + 1] ?? ""}`;
+    }
+  }
+  if (comments.length === 0) return { sql, comments: [], namespace: 0 };
+  return { sql: restoreSpans(tagged, spans), comments, namespace };
+}
+
+function restoreTrailingSemicolonComments(sql: string, protection: TrailingSemicolonCommentProtection): string {
+  if (protection.comments.length === 0) return sql;
+  const pattern = new RegExp(`(;)([ \\t]*(?:\\r?\\n[ \\t]*)*)-- __DBX_TRAILING_SEMI_COMMENT_${protection.namespace}_(\\d+)__(?=(\\r?\\n|$))`, "g");
+  return sql.replace(pattern, (match, semi: string, between: string, indexText: string, after: string) => {
+    const original = protection.comments[Number(indexText)];
+    if (!original) return match;
+    const newlineMatches = between.match(/\r?\n/g);
+    const newlineCount = newlineMatches?.length ?? 0;
+    const eol = newlineMatches?.[0] ?? "\n";
+    const extraBlankLines = after && newlineCount >= 2 ? eol.repeat(newlineCount - 1) : "";
+    return `${semi} ${original}${extraBlankLines}`;
+  });
+}
+
 export type SqlFormatterDiagnostic = "custom-rules-fallback";
 
 function sqlFormatterEmptyLineMode({ customRulesEnabled, emptyLineMode, preserveEmptyLines }: SqlFormatterSettings) {
@@ -896,9 +1084,10 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
   const commentProtection = protectBlockCommentLineEndings(routineComments?.sql ?? sql, dialect);
   const emptyLineProtection = emptyLineMode === "remove" ? null : protectCodeEmptyLines(commentProtection.sql, dialect, emptyLineMode === "single");
   const sqlWithProtectedEmptyLines = emptyLineProtection?.sql ?? commentProtection.sql;
+  const trailingSemiCommentsProtection = protectTrailingSemicolonComments(sqlWithProtectedEmptyLines, dialect);
   // MySQL `DELIMITER` blocks are not SQL; masking them keeps sql-formatter from
   // reading the delimiter token as a string and swallowing the routine body.
-  const delimiterBlocksProtection = protectMysqlDelimiterBlocks(sqlWithProtectedEmptyLines, dialect);
+  const delimiterBlocksProtection = protectMysqlDelimiterBlocks(trailingSemiCommentsProtection.sql, dialect);
   const protectedInput = dialect === "duckdb" ? protectDuckDbPrefixAliasSeparators(delimiterBlocksProtection.sql) : { sql: delimiterBlocksProtection.sql, marker: null };
   // Doris range-partition value lists (`VALUES [(...), (...)]`) cannot be
   // parsed by either grammar, so mask them before formatting and restore them
@@ -928,7 +1117,9 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
           ? resolveOracleExtendedDialect(sqlFormatter)
           : dialect === "postgres"
             ? postgresParameterDialect(resolvePostgresMergeDialect(sqlFormatter), normalizedSettings.paramTypes?.positional)
-            : undefined;
+            : dialect === "sqlserver"
+              ? resolveSqlServerDialect(sqlFormatter)
+              : undefined;
   const formatWithFallback = (input: string): string => {
     try {
       if (resolvedDialect) {
@@ -1041,7 +1232,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
         return aligned === null ? null : finishLayout(restoreSqlDatabaseLinks(aligned, links.markers), custom !== null);
       });
     }
-    return routineComments?.restore(indented) ?? indented;
+    return restoreTrailingSemicolonComments(routineComments?.restore(indented) ?? indented, trailingSemiCommentsProtection);
   };
 
   try {
@@ -1391,8 +1582,81 @@ function formatLeadingCommas(sql: string, dialect: SqlFormatDialect = "generic")
  * normalizeLikeOperatorCase} is unrelated to either: it corrects a dialect quirk
  * in both paths.
  */
+/**
+ * sql-formatter breaks every top-level comma onto a new line at column 0 when
+ * a statement has no enclosing clause, which splits T-SQL `THROW` arguments
+ * (`THROW 50001,\nN'...',\n1;`) and multi-variable `DECLARE` lists
+ * (`DECLARE @a ...,\n@b ...;`) without indentation. Rejoin short `THROW`
+ * argument lists onto one line and indent continuation lines for `DECLARE`
+ * (and overly long `THROW`) statements.
+ */
+function formatSqlServerStatements(sql: string, settings: SqlFormatterSettings): string {
+  const { masked, spans } = maskStringAndCommentSpans(sql, "sqlserver");
+  const indentUnit = settings.useTabs ? "\t" : " ".repeat(Math.max(1, settings.tabWidth));
+  const lines = masked.split("\n");
+  const output: string[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+
+    // `THROW` may start a line or follow a closing `)` on the same line (e.g. `IF (...) THROW ...`).
+    const throwMatch = /^([ \t]*(?:\)[ \t]+)?)THROW\b(.*)$/i.exec(line);
+    if (throwMatch && line.trimEnd().endsWith(",")) {
+      const baseIndent = /^[ \t]*/.exec(line)?.[0] ?? "";
+      const collected = [line.trimEnd()];
+      let end = i;
+      while (end + 1 < lines.length && collected[collected.length - 1].endsWith(",")) {
+        const nextLine = lines[end + 1];
+        if (!nextLine.trim()) break;
+        collected.push(nextLine.trim());
+        end += 1;
+      }
+      if (collected.length > 1) {
+        const joined = `${baseIndent}${collected.map((part, idx) => (idx === 0 ? part.trimStart() : part)).join(" ")}`;
+        const restoredJoined = restoreSpans(joined, spans);
+        const hasLineComment = collected.some((part) => {
+          const segments = part.split("\x00");
+          for (let k = 1; k < segments.length; k += 2) {
+            if (spans[Number(segments[k])]?.startsWith("--")) return true;
+          }
+          return false;
+        });
+        if (!hasLineComment && restoredJoined.length <= settings.expressionWidth) {
+          output.push(joined);
+        } else {
+          output.push(collected[0]);
+          for (let j = 1; j < collected.length; j += 1) {
+            output.push(`${baseIndent}${indentUnit}${collected[j]}`);
+          }
+        }
+        i = end;
+        continue;
+      }
+    }
+
+    const declareMatch = /^([ \t]*)DECLARE\b/i.exec(line);
+    if (declareMatch && line.trimEnd().endsWith(",")) {
+      const baseIndent = declareMatch[1];
+      output.push(line);
+      while (i + 1 < lines.length) {
+        const nextLine = lines[i + 1];
+        if (!nextLine.trim()) break;
+        output.push(`${baseIndent}${indentUnit}${nextLine.trimStart()}`);
+        i += 1;
+        if (!nextLine.trimEnd().endsWith(",")) break;
+      }
+      continue;
+    }
+
+    output.push(line);
+  }
+
+  return restoreSpans(output.join("\n"), spans);
+}
+
 function applySqlFormatterLayout(sql: string, settings: SqlFormatterSettings, dialect: SqlFormatDialect): string {
   let formatted = normalizeLikeOperatorCase(sql, settings, dialect);
+  if (dialect === "sqlserver") formatted = formatSqlServerStatements(formatted, settings);
   if (settings.logicalOperatorNewline === "none") formatted = keepLogicalOperatorsOnSameLine(formatted, dialect);
   if (settings.fromClauseLayout === "sameLine" && settings.layoutStyle !== "clauseNewline") formatted = keepFromClauseAndFirstSourceOnSameLine(formatted, settings.indentStyle, dialect);
   if (settings.commaPosition === "before") formatted = formatLeadingCommas(formatted, dialect);

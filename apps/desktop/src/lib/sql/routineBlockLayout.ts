@@ -56,21 +56,26 @@ function wordAt(tokens: readonly SqlSemanticToken[], index: number): string {
   return tokenValue?.kind === "word" ? tokenValue.normalized : "";
 }
 
-/** `CREATE [OR ALTER|OR REPLACE] [EDITIONABLE|NONEDITIONABLE] PROCEDURE|PROC|FUNCTION|TRIGGER|PACKAGE ...` */
+/** `CREATE [OR ALTER|OR REPLACE] [EDITIONABLE|NONEDITIONABLE] PROCEDURE|PROC|FUNCTION|TRIGGER|PACKAGE ...` or `ALTER PROCEDURE|PROC|FUNCTION|TRIGGER ...` */
 export function routineDefinitionPosition(tokens: readonly SqlSemanticToken[], start = 0): number {
   let cursor = start;
   while (cursor < tokens.length && tokens[cursor].kind === "comment") cursor += 1;
-  if (wordAt(tokens, cursor) !== "create") return -1;
+  const first = wordAt(tokens, cursor);
+  if (first !== "create" && first !== "alter") return -1;
   cursor += 1;
 
-  const next = wordAt(tokens, cursor);
-  if (next === "or") {
-    const modifier = wordAt(tokens, cursor + 1);
-    if (modifier !== "alter" && modifier !== "replace") return -1;
-    cursor += 2;
+  if (first === "create") {
+    const next = wordAt(tokens, cursor);
+    if (next === "or") {
+      const modifier = wordAt(tokens, cursor + 1);
+      if (modifier !== "alter" && modifier !== "replace") return -1;
+      cursor += 2;
+    }
+    if (wordAt(tokens, cursor) === "editionable" || wordAt(tokens, cursor) === "noneditionable") cursor += 1;
   }
-  if (wordAt(tokens, cursor) === "editionable" || wordAt(tokens, cursor) === "noneditionable") cursor += 1;
-  return ROUTINE_KEYWORDS.has(wordAt(tokens, cursor)) ? cursor : -1;
+  const routineWord = wordAt(tokens, cursor);
+  if (first === "alter" && routineWord === "package") return -1;
+  return ROUTINE_KEYWORDS.has(routineWord) ? cursor : -1;
 }
 
 /** A routine body only needs re-indenting when it actually contains a block. */
@@ -170,6 +175,12 @@ export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth:
   const declarationLevels: number[] = [];
   let cursorHeader = false;
   let cursorQuery = false;
+  const sqlserver = dialectId === "sqlserver";
+  // In T-SQL, `IF <cond>` / `WHILE <cond>` / `ELSE` without `BEGIN ... END`
+  // controls a single statement; track that so the controlled statement indents
+  // one level under the control keyword and pops back after `;`.
+  let inSingleLineControl = false;
+  let singleStatementDepth = 0;
 
   const flush = () => {
     const trimmed = current.replace(/\s+$/, "");
@@ -179,8 +190,8 @@ export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth:
   const startLine = () => {
     if (current.trim()) flush();
   };
-  const write = (text: string) => {
-    current = current.trim() ? current + text : indentUnit.repeat(level) + text;
+  const write = (text: string, extraIndent = "") => {
+    current = current.trim() ? current + text : indentUnit.repeat(level) + extraIndent + text;
   };
 
   for (let index = 0; index < tokens.length; index += 1) {
@@ -224,19 +235,39 @@ export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth:
     const joinsBlockSuffix = (previousWord === "begin" && (word === "try" || word === "catch")) || (previousWord === "end" && (END_SUFFIXES.has(word) || (oracle && previous?.normalized === "end" && (tokenValue.kind === "word" || tokenValue.kind === "quoted_identifier"))));
     if (joinsBlockSuffix) forceBreak = false;
 
+    const startsSingleControlledStatement =
+      sqlserver && inSingleLineControl && tokenValue.depth === 0 && caseDepth === 0 && !isBlockBegin && !isBlockEnd && !breaksBeforeElse && (isStatementStart || (gap.includes("\n") && ["select", "insert", "update", "delete", "merge", "set", "declare"].includes(word)));
+
+    const isStructuralBreak = (forceBreak && !joinsBlockSuffix) || isStatementStart || startsSingleControlledStatement || isBlockBegin || isBlockEnd || closesThenBlock || (isHeaderSeparator && !oraclePackage) || breaksBeforeElse || startsMember;
+
     if ((forceBreak && !joinsBlockSuffix) || (gap.includes("\n") && !joinsHeader && !joinsBlockSuffix)) {
       startLine();
       forceBreak = false;
     }
-    if (isStatementStart || isBlockBegin || isBlockEnd || closesThenBlock || (isHeaderSeparator && !oraclePackage) || breaksBeforeElse) startLine();
+    if (isStatementStart || startsSingleControlledStatement || isBlockBegin || isBlockEnd || closesThenBlock || (isHeaderSeparator && !oraclePackage) || breaksBeforeElse) startLine();
+    if (isBlockBegin) inSingleLineControl = false;
+    if ((isBlockEnd || breaksBeforeElse) && singleStatementDepth > 0) {
+      level = Math.max(0, level - singleStatementDepth);
+      singleStatementDepth = 0;
+      inSingleLineControl = false;
+    }
+    if (startsSingleControlledStatement) {
+      inSingleLineControl = false;
+      singleStatementDepth += 1;
+      level += 1;
+    }
     if (isBlockEnd || closesThenBlock) level = Math.max(0, level - 1);
 
     // The gap is empty exactly where the input had no whitespace (`a.b`, `(x)`),
     // so reusing it keeps the printer's spacing inside a line. A statement
     // terminator never takes a space, even where the printer emitted one.
+    // When a line break came from the formatter's own intra-statement layout,
+    // keep its relative leading indentation instead of flattening every line to
+    // the block level.
     const isTerminator = tokenValue.kind === "punctuation" && tokenValue.text === ";";
     const spacing = isTerminator ? "" : gap.includes("\n") ? " " : gap;
-    write((current.trim() ? spacing : "") + tokenValue.text);
+    const extraIndent = !current.trim() && sqlserver && headerDone && level > 0 && gap.includes("\n") && !joinsHeader && !joinsBlockSuffix && !isStructuralBreak ? gap.slice(gap.lastIndexOf("\n") + 1) : "";
+    write((current.trim() ? spacing : "") + tokenValue.text, extraIndent);
 
     if (closesCase) {
       caseDepth -= 1;
@@ -271,9 +302,17 @@ export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth:
         forceBreak = true;
       }
     } else if (breaksBeforeElse) {
+      if (sqlserver && nextWord !== "begin" && nextWord !== "if") inSingleLineControl = true;
       forceBreak = true;
+    } else if (sqlserver && (word === "if" || word === "while") && isStatementStart) {
+      inSingleLineControl = true;
     } else if (tokenValue.kind === "punctuation" && tokenValue.text === ";" && tokenValue.depth === 0) {
       forceBreak = true;
+      if (singleStatementDepth > 0) {
+        level = Math.max(0, level - singleStatementDepth);
+        singleStatementDepth = 0;
+      }
+      inSingleLineControl = false;
       if (cursorQuery) {
         level = Math.max(0, level - 1);
         cursorQuery = false;

@@ -8,11 +8,11 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
-async function mountGrid(context: "results" | "table-data" = "table-data", tableType = "VIEW", offset = 0, mode: "dom" | "canvas" = "canvas") {
+async function mountGrid(context: "results" | "table-data" = "table-data", tableType = "VIEW", offset = 0, mode: "dom" | "canvas" = "canvas", comparison = false, loadedPageStride?: number) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const settings = useSettingsStore();
-  settings.updateEditorSettings({ dataGridRenderMode: mode, dataGridSearchMode: "filter", infiniteScroll: false, shortcuts: { ...settings.editorSettings.shortcuts, goToPreviousPage: "F7", goToNextPage: "F8" } });
+  settings.updateEditorSettings({ dataGridRenderMode: mode, dataGridSearchMode: "filter", infiniteScroll: false, shortcuts: { ...settings.editorSettings.shortcuts, goToFirstPage: "F6", goToPreviousPage: "F7", goToNextPage: "F8", goToLastPage: "F9" } });
   const grid = shallowRef<InstanceType<typeof DataGrid>>();
   const result: QueryResult = { columns: ["id"], rows: Array.from({ length: 401 }, (_, i) => [i]), has_more: false, page_has_more: false, affected_rows: 0, execution_time_ms: 0 };
   const paginate = vi.fn();
@@ -33,7 +33,8 @@ async function mountGrid(context: "results" | "table-data" = "table-data", table
         pageLimit: limit.value,
         totalRowCount: 401,
         totalRowCountIsExact: true,
-        paginationEnabled: true,
+        paginationEnabled: !comparison,
+        loadedPageStride,
         onPaginate: paginate,
       }),
     ),
@@ -277,6 +278,39 @@ it.each(["canvas", "dom"] as const)("retains the selected page when its %s viewp
     reportScroll();
     await nextTick();
     expect(state.loadedViewRow).toBe(400);
+  } finally {
+    dispose();
+  }
+});
+
+it.each(["dom", "canvas"] as const)("navigates the lower %s pane locally without enabling server pagination", async (mode) => {
+  const { state, shortcut, pager, paginate, dispose } = await mountGrid("results", "TABLE", 0, mode, true, 75);
+  try {
+    expect(pager()).not.toBeNull();
+    shortcut("F8", true);
+    await nextTick();
+    expect(state.loadedViewRow).toBe(75);
+    shortcut("F9", true);
+    await nextTick();
+    expect(state.loadedViewRow).toBe(375);
+    shortcut("F7", true);
+    await nextTick();
+    expect(state.loadedViewRow).toBe(300);
+    shortcut("F6", true);
+    await nextTick();
+    expect(state.loadedViewRow).toBe(0);
+    shortcut("F7", false);
+    expect(paginate).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+  }
+});
+it("keeps shortcuts disabled in comparison grids without a local stride", async () => {
+  const { shortcut, pager, paginate, dispose } = await mountGrid("results", "TABLE", 0, "dom", true);
+  try {
+    expect(pager()).toBeNull();
+    shortcut("F8", false);
+    expect(paginate).not.toHaveBeenCalled();
   } finally {
     dispose();
   }

@@ -49,6 +49,7 @@ import {
   Pin,
   Pencil,
   PencilRuler,
+  Rows2,
   Rows3,
   Hash,
   SquareDashed,
@@ -91,6 +92,8 @@ import { connectionParameterCatalog } from "@/lib/connection/connectionParameter
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
 import QueryResultToolbarActions from "@/components/layout/QueryResultToolbarActions.vue";
+import { useResultSplit } from "./useResultSplit";
+import ResultSplitHeader from "@/components/layout/ResultSplitHeader.vue";
 import ResultSetNavigator from "@/components/layout/ResultSetNavigator.vue";
 import QueryResultViewSwitcher from "@/components/layout/QueryResultViewSwitcher.vue";
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
@@ -186,6 +189,7 @@ const DamengUserAdmin = defineAsyncComponent(() => import("@/components/admin/Da
 const DamengRoleAdmin = defineAsyncComponent(() => import("@/components/admin/DamengRoleAdmin.vue"));
 const SolrAdmin = defineAsyncComponent(() => import("@/components/solr/SolrAdmin.vue"));
 const PluginFilesystemTab = defineAsyncComponent(() => import("@/components/plugins/PluginFilesystemTab.vue"));
+const ResultSetComparisonGrid = defineAsyncComponent(() => import("@/components/layout/ResultSetComparisonGrid.vue"));
 const ResultSetComparisonDialog = defineAsyncComponent(() => import("@/components/layout/ResultSetComparisonDialog.vue"));
 const ExplainPlanViewer = defineAsyncComponent(() => import("@/components/explain/ExplainPlanViewer.vue"));
 const QueryChart = defineAsyncComponent(() => import("@/components/chart/QueryChart.vue"));
@@ -888,6 +892,23 @@ function openQueryComparison() {
   dataGridViewOptionsOpen.value = false;
   queryComparisonOpen.value = true;
 }
+const { splitResults, comparedIndex, otherResults, canSplitResults, companion } = useResultSplit(
+  () => props.activeTab,
+  visibleResultItems,
+  () => props.activeTab.mode === "query" && props.activeOutputView === "result" && redisResultViewMode.value === "grid" && !hasNeo4jNodes.value && !activeElasticsearchJsonResponse.value && !showElasticsearchRawJson.value && !!props.activeTab.result && hasTabularResult.value,
+);
+const companionScope = computed(() => {
+  const target = companion.value?.result.sourceExecutionTarget;
+  const id = target?.connectionId ?? activeResultConnectionId.value;
+  return { connectionId: id, database: target?.database ?? activeResultDatabase.value, schema: target ? target.schema : activeResultSchema.value, databaseType: effectiveDatabaseTypeForConnection(connectionStore.getConfig(id)) };
+});
+const companionRevision = ref(0);
+watch(
+  () => companion.value?.result,
+  () => {
+    companionRevision.value++;
+  },
+);
 const comparisonOpen = computed({
   get: () => comparisonItems.value.length > 0,
   set: (open) => {
@@ -2998,6 +3019,17 @@ defineExpose({
               >
                 <Pin class="h-3.5 w-3.5" :class="{ 'fill-current': resultAutoSave }" />
               </Button>
+              <Button
+                v-if="canSplitResults"
+                variant="ghost"
+                size="icon"
+                class="h-6 w-7 shrink-0"
+                :aria-pressed="splitResults"
+                :aria-label="t(splitResults ? 'contextMenu.unsplit' : 'contextMenu.splitDown')"
+                :title="t(splitResults ? 'contextMenu.unsplit' : 'contextMenu.splitDown')"
+                @click="splitResults = !splitResults"
+                ><Rows2 class="h-3.5 w-3.5"
+              /></Button>
               <Button v-if="canCloseQueryResult" variant="ghost" size="icon" class="h-6 w-7 shrink-0 text-muted-foreground hover:bg-accent hover:text-foreground" :title="t('tabs.closeResult')" :aria-label="t('tabs.closeResult')" @click="closeCurrentQueryResult">
                 <X class="h-3.5 w-3.5" />
               </Button>
@@ -3906,6 +3938,13 @@ defineExpose({
                 <div>{{ t("editor.pressToExecute", { mod: shortcutModifier }) }}</div>
                 <div>{{ t("editor.pressToSaveSql", { mod: shortcutModifier }) }}</div>
               </div>
+              <section v-if="companion" class="min-h-0 min-w-0 flex-1 border-t-2 border-border" data-stacked-result>
+                <ResultSetComparisonGrid :key="companionRevision" :item="companion" :tab-id="activeTab.id" v-bind="companionScope" :loaded-page-stride="100">
+                  <template #header>
+                    <ResultSplitHeader :items="otherResults" :index="companion.index" @select="comparedIndex = $event" @close="splitResults = false" />
+                  </template>
+                </ResultSetComparisonGrid>
+              </section>
             </template>
           </div>
         </Pane>

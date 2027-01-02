@@ -4547,8 +4547,6 @@ defineExpose({
           :target-keyword="activeTab.nacosTargetKeyword"
           :target-request-id="activeTab.nacosTargetRequestId"
           :read-only="connectionIsEffectivelyReadOnly(activeConnection)"
-          :zen-mode="props.zenMode"
-          @toggle-zen-mode="emit('toggleZenMode')"
         />
       </div>
     </template>

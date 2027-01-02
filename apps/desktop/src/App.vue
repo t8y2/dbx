@@ -1229,7 +1229,7 @@ watch(
 );
 
 function supportsZenMode(mode: QueryTab["mode"] | undefined) {
-  return mode === "data" || mode === "nacos";
+  return mode === "data";
 }
 
 watch(activeOutputView, (view) => {

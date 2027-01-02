@@ -47,6 +47,7 @@ import { isObjectDependencySection } from "@/lib/database/objectDependencyDetail
 const DANGER_RE = /^\s*(DROP|DELETE|TRUNCATE|ALTER|UPDATE|MERGE|REPLACE)\b/i;
 
 interface SqlExecutionOptions {
+  parameterTemplate?: string;
   openInNewResultTab?: boolean;
   editorViewportRequestId?: number;
   syntaxDialect?: SqlExecutionSnapshot["syntaxDialect"];
@@ -288,6 +289,7 @@ export function useSqlExecution(deps: {
   const pendingSourceOffset = ref<number | undefined>();
   const pendingManualSelection = ref<true | undefined>();
   const pendingDangerKind = ref<"sql" | "redis">("sql");
+  let pendingDangerParameterTemplate: string | undefined;
   const pendingDangerSourceOffset = ref<number | undefined>();
   const pendingDangerManualSelection = ref<true | undefined>();
   const pendingOpenInNewResultTab = ref(false);
@@ -328,6 +330,7 @@ export function useSqlExecution(deps: {
     dangerSql.value = sql;
     pendingDangerSql.value = "";
     pendingDangerSourceOffset.value = undefined;
+    pendingDangerParameterTemplate = undefined;
     pendingDangerManualSelection.value = undefined;
     pendingDangerKind.value = "sql";
     pendingOpenInNewResultTab.value = false;
@@ -558,6 +561,7 @@ export function useSqlExecution(deps: {
         dangerSql.value = sql;
         pendingDangerSql.value = sql;
         pendingDangerKind.value = "redis";
+        pendingDangerParameterTemplate = undefined;
         pendingDangerSourceOffset.value = sourceOffset;
         pendingDangerManualSelection.value = options.manualSelection;
         pendingOpenInNewResultTab.value = options.openInNewResultTab === true;
@@ -594,6 +598,7 @@ export function useSqlExecution(deps: {
       dangerSql.value = sql;
       pendingDangerSql.value = sql;
       pendingDangerKind.value = "sql";
+      pendingDangerParameterTemplate = options.parameterTemplate;
       pendingDangerSourceOffset.value = sourceOffset;
       pendingDangerManualSelection.value = options.manualSelection;
       pendingOpenInNewResultTab.value = options.openInNewResultTab === true;
@@ -821,6 +826,7 @@ export function useSqlExecution(deps: {
       tabId: executionTabId,
       ...(isRedis ? { skipRedisSafetyCheck: deps.blockDangerousRedisCommands?.value === false } : {}),
       ...(sourceOffset !== undefined ? { sourceOffset } : {}),
+      ...(options.parameterTemplate ? { parameterTemplate: options.parameterTemplate } : {}),
       ...(options.manualSelection ? { manualSelection: true } : {}),
       ...(options.openInNewResultTab ? { openInNewResultTab: true } : {}),
       ...(options.syntaxDialect ? { syntaxDialect: options.syntaxDialect } : {}),
@@ -1401,6 +1407,7 @@ export function useSqlExecution(deps: {
     }
     const sql = pendingDangerSql.value;
     const sourceOffset = pendingDangerSourceOffset.value;
+    const parameterTemplate = pendingDangerParameterTemplate;
     const manualSelection = pendingDangerManualSelection.value;
     const kind = pendingDangerKind.value;
     const openInNewResultTab = pendingOpenInNewResultTab.value;
@@ -1410,6 +1417,7 @@ export function useSqlExecution(deps: {
     const timeoutSecsOverride = pendingDangerTimeoutSecsOverride.value;
     pendingDangerSql.value = "";
     pendingDangerSourceOffset.value = undefined;
+    pendingDangerParameterTemplate = undefined;
     pendingDangerManualSelection.value = undefined;
     pendingDangerKind.value = "sql";
     pendingOpenInNewResultTab.value = false;
@@ -1445,13 +1453,13 @@ export function useSqlExecution(deps: {
       return;
     }
     try {
-      reportDeferredExecution(await doExecute(sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: tab.id, ...(manualSelection ? { manualSelection } : {}), ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
+      reportDeferredExecution(await doExecute(sql, sourceOffset, { parameterTemplate, openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: tab.id, ...(manualSelection ? { manualSelection } : {}), ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
     } catch (error) {
       reportDeferredExecutionFailure(error, tab.id);
     }
   }
 
-  async function onSqlParametersConfirm(sql: string) {
+  async function onSqlParametersConfirm(sql: string, hasRaw = false) {
     const openInNewResultTab = pendingSqlParameterOpenInNewResultTab.value;
     const editorViewportRequestId = pendingSqlParameterEditorViewportRequestId.value;
     const syntaxDialect = pendingSqlParameterSyntaxDialect.value;
@@ -1467,6 +1475,7 @@ export function useSqlExecution(deps: {
       showSqlParameterDialog.value = false;
       return;
     }
+    const parameterTemplate = hasRaw ? undefined : sqlParameterSourceSql.value;
     showSqlParameterDialog.value = false;
     sqlParameterSourceSql.value = "";
     sqlParameterNames.value = [];
@@ -1494,7 +1503,9 @@ export function useSqlExecution(deps: {
       return;
     }
     try {
-      reportDeferredExecution(await continueExecute(context, sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: context.tabId, ...(manualSelection ? { manualSelection } : {}), ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
+      reportDeferredExecution(
+        await continueExecute(context, sql, sourceOffset, { parameterTemplate, openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: context.tabId, ...(manualSelection ? { manualSelection } : {}), ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }),
+      );
     } catch (error) {
       reportDeferredExecutionFailure(error, context.tabId);
     }
@@ -1556,6 +1567,7 @@ export function useSqlExecution(deps: {
     const abandonedTabId = pendingDangerTabId.value;
     pendingDangerSql.value = "";
     pendingDangerSourceOffset.value = undefined;
+    pendingDangerParameterTemplate = undefined;
     pendingDangerManualSelection.value = undefined;
     pendingDangerKind.value = "sql";
     pendingOpenInNewResultTab.value = false;

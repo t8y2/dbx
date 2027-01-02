@@ -173,7 +173,7 @@ import { beginClosingBrowserState, restoreDocumentBrowserState, saveDocumentBrow
 import { clearDataGridStructuredFilterStatesForTab, copyDataGridStructuredFilterStatesForTab } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSearchStatesForTab } from "@/lib/dataGrid/dataGridSearchStatePersistence";
 import { buildTabResultSnapshot, deleteTabResultSnapshot, pruneTabResultSnapshots, readTabResultSnapshot, tabResultCacheKey, writeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
-import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
+import { parameterMarkerLineOffsets, queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { isLegacyOracleMissingCursorPage, isQueryExecutionErrorResult, isQueryPaginationConnectionLost, isQueryResultSessionLost, queryResultFailure, resultPaginationFailures } from "@/lib/query/queryResultError";
 import { batchSqlRecoverySql, batchSqlRecoveryState, mergeBatchQueryResults, offsetBatchQueryResultIndexes, prepareBatchSqlRecovery, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import { decodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
@@ -585,6 +585,7 @@ function annotateQueryResultSources(
   sourceDocumentSql?: string,
   sqlServerBatch?: ReturnType<typeof sqlServerResultBatchRanges>,
   executionTarget?: MultiDbExecutionTarget,
+  parameterSource?: { editorSql: string; template: string },
 ): { results: QueryResult[]; useDatabase?: string } {
   if (executionTarget && results.length > 1) results[0]!.batchExecutionTarget = executionTarget;
   // A connection-level target has an explicit empty database. The saved
@@ -637,6 +638,9 @@ function annotateQueryResultSources(
   }
   if (sqlServerSources) useDatabase = sqlServerUseDatabase;
   const statements = sqlServerSources ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
+  const markerLines = parameterSource && !implicitBatch && !variableSources && statements.length > 1 ? parameterMarkerLineOffsets(parameterSource.editorSql, parameterSource.template, sourceOffset, statements.length, databaseType, parameterOptions) : undefined;
+  // 不完整的手动事务或夹杂消息的返回值只能使用后端给出的语句编号。
+  const oneToOne = markerLines && !endedManualTransaction && statements.length === dataResults.length && dataResults.every((result) => !result.server_message && result.statement_index === undefined);
   // The backend positions errors against the SQL it actually received. When the
   // sent SQL was rewritten (pagination wrapper, injected hidden keys…), record
   // each statement's executed text so the error mapper can project the position
@@ -672,6 +676,7 @@ function annotateQueryResultSources(
       markResultReplayUnavailable(result);
       continue;
     }
+    if (markerLines && !result.server_message && (oneToOne || explicitIndex === sourceIndex)) result.parameterMarkerLine = markerLines[sourceIndex];
     const sourcePreamble = sqlServerSources?.[sourceIndex]?.preamble;
     annotateQueryResultSource(result, statement.sql, statementDatabase || labelDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to }, sourcePreamble);
     const executedStatement = sourcePreamble && dataResults.length === 1 && executedSql && executedSql !== sql ? executedSql : alignedExecutedStatements?.[sourceIndex]?.sql;
@@ -758,15 +763,18 @@ function createBatchSqlExecution(
   parameterOptions?: SqlParameterOptions,
   timeoutSecsOverride?: number,
   manualSelection?: boolean,
+  parameterTemplate?: string,
 ): BatchSqlExecution | undefined {
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
   const statements = databaseType === "mongodb" ? splitMongoCommandRanges(submittedSql).map(({ from, to, text }) => ({ from, to, sql: text })) : splitSqlStatementRanges(submittedSql, databaseType, parameterOptions, mysqlDelimiterCommands);
   if (statements.length === 0) return undefined;
   if (statements.length > 1 && databaseType && NON_STREAMING_BATCH_DATABASE_TYPES.has(databaseType)) return undefined;
   const offset = sourceOffset ?? 0;
+  const parameterMarkerOffsets = parameterTemplate && parameterTemplate !== submittedSql ? parameterMarkerLineOffsets(editorSql, parameterTemplate, sourceOffset, statements.length, databaseType, parameterOptions) : undefined;
   return {
     executionId,
     submittedSql,
+    ...(parameterMarkerOffsets ? { parameterMarkerOffsets } : {}),
     ...(mysqlDelimiterCommands.length > 0 ? { mysqlDelimiterCommands } : {}),
     editorFingerprint: sqlTextFingerprint(editorSql),
     sourceOffset: offset,
@@ -7161,6 +7169,7 @@ export const useQueryStore = defineStore("query", () => {
     tabId?: string;
     skipRedisSafetyCheck?: boolean;
     sourceOffset?: number;
+    parameterTemplate?: string;
     manualSelection?: true;
     openInNewResultTab?: boolean;
     syntaxDialect?: SqlParameterOptions["syntaxDialect"];
@@ -8580,6 +8589,7 @@ export const useQueryStore = defineStore("query", () => {
       retainDisplayedResult?: boolean;
       skipRedisSafetyCheck?: boolean;
       sourceOffset?: number;
+      parameterTemplate?: string;
       /** The executed SQL was an explicit editor selection: only comments inside it name the result (#17237). */
       manualSelection?: boolean;
       syntaxDialect?: SqlParameterOptions["syntaxDialect"];
@@ -9014,6 +9024,7 @@ export const useQueryStore = defineStore("query", () => {
                 sqlStatementParameterOptions,
                 options?.timeoutSecsOverride,
                 options?.manualSelection,
+                options?.parameterTemplate,
               )
             : undefined;
         tab.batchSqlExecution = statementExecution && (tab.autoCommit !== false || statementExecution.total === 1) ? statementExecution : undefined;
@@ -10390,6 +10401,7 @@ export const useQueryStore = defineStore("query", () => {
         options?.sourceOffset === undefined || options?.manualSelection ? undefined : tab.sql,
         sqlServerBatch,
         resultExecutionTarget,
+        !tab.batchSqlExecution && options?.parameterTemplate ? { editorSql: tab.sql, template: options.parameterTemplate } : undefined,
       );
       if (previousResultComments.size > 0) {
         annotatedResults.results.forEach((result, index) => {

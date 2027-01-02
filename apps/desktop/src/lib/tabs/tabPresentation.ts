@@ -10,6 +10,7 @@ import { supportsConnectionDatabaseInfo } from "@/lib/connection/connectionDatab
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
+import { normalizeQueryEditorPasteText } from "@/lib/editor/queryEditorLargePaste";
 import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
@@ -650,13 +651,26 @@ function statementRanges(sql: string, databaseType?: DatabaseType, parameterOpti
   return splitSqlStatementRanges(sql, databaseType, parameterOptions ?? sqlStatementParameterOptionsForCompatibility(databaseType));
 }
 
+// 只把可定位的整篇或连续选区映射回编辑器。重试、错误定位仍使用提交后的文本和区间。
+export function parameterMarkerLineOffsets(editorSql: string, template: string, sourceOffset: number | undefined, count: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): number[] {
+  const document = normalizeQueryEditorPasteText(editorSql);
+  const original = normalizeQueryEditorPasteText(template);
+  const source = sourceOffset === undefined ? original.trim() : original;
+  const start = sourceOffset ?? document.length - document.trimStart().length;
+  if (sourceOffset === undefined ? document.trim() !== source : !document.startsWith(source, start)) return [];
+  const statements = statementRanges(source, databaseType, parameterOptions);
+  if (statements.length !== count) return [];
+  return statements.map((statement) => lineStartOffset(document, start + statement.from));
+}
+
 function liveStatementExecutionMarkers(editorSql: string, batch: BatchSqlExecution): StatementExecutionMarker[] {
   if (sqlTextFingerprint(editorSql) !== batch.editorFingerprint || batch.total === 0) return [];
   const byLine = new Map<number, { success: number; error: number; running: number }>();
   for (const item of batch.items) {
     if (item.status !== "running" && item.status !== "success" && item.status !== "error") continue;
-    if (editorSql.slice(item.from, item.to) !== item.sql) continue;
-    const from = lineStartOffset(editorSql, item.from);
+    if (!batch.parameterMarkerOffsets && editorSql.slice(item.from, item.to) !== item.sql) continue;
+    const from = batch.parameterMarkerOffsets ? batch.parameterMarkerOffsets[item.statementIndex] : lineStartOffset(editorSql, item.from);
+    if (from === undefined) continue;
     const current = byLine.get(from) ?? { success: 0, error: 0, running: 0 };
     current[item.status] += 1;
     byLine.set(from, current);
@@ -700,11 +714,11 @@ export function statementExecutionMarkers(
     // Their preserved editor ranges still identify the executed selection; never
     // infer an unindexed result's position from its order in the result array.
     if (statementIndex === undefined) {
-      if (!absoluteRange || !submittedStatementTexts.has(result.sourceStatement)) continue;
+      if ((!absoluteRange && result.parameterMarkerLine === undefined) || !submittedStatementTexts.has(result.sourceStatement)) continue;
     } else if (submittedStatements[statementIndex]?.sql !== result.sourceStatement) continue;
     const range = absoluteRange ?? (submittedSql === editorSql && statementIndex !== undefined ? submittedStatements[statementIndex] : undefined);
-    if (!range) continue;
-    const from = lineStartOffset(editorSql, range.from);
+    const from = result.parameterMarkerLine ?? (range ? lineStartOffset(editorSql, range.from) : undefined);
+    if (from === undefined) continue;
     const current = byLine.get(from) ?? { success: 0, error: 0 };
     if (result.execution_error === true) current.error += 1;
     else current.success += 1;

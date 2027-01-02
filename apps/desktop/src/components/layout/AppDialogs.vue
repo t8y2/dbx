@@ -71,7 +71,7 @@ const emit = defineEmits<{
   "update:suppressDangerConfirm": [value: boolean];
   "update:showSqlParameterDialog": [value: boolean];
   dangerConfirm: [];
-  sqlParametersConfirm: [sql: string];
+  sqlParametersConfirm: [sql: string, hasRaw?: boolean];
   connectStarted: [name: string];
   connectSucceeded: [name: string];
   connectFailed: [message: string];
@@ -266,7 +266,7 @@ watch(
     :database-type="sqlParameterDatabaseType"
     :enabled-syntaxes="sqlParameterEnabledSyntaxes"
     @update:open="emit('update:showSqlParameterDialog', $event)"
-    @execute="emit('sqlParametersConfirm', $event)"
+    @execute="(sql, hasRaw) => emit('sqlParametersConfirm', sql, hasRaw)"
   />
   <DataTransferDialog
     v-if="transferDialogMounted"

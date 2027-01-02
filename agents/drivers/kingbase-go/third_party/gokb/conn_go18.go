@@ -147,3 +147,8 @@ func (cn *conn) cancel(ctx context.Context) error {
 		return err
 	}
 }
+
+// IsValid lets database/sql discard a desynchronized connection on release.
+// simpleQuery can mark cn.bad while returning the original protocol error
+// instead of ErrBadConn. Returning ErrBadConn in its place could replay writes.
+func (cn *conn) IsValid() bool { return !cn.bad }

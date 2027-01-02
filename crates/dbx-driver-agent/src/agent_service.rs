@@ -2419,6 +2419,17 @@ async fn download_with_progress(
     replace_download(&tmp, dest)
 }
 
+/// Where an artifact can be downloaded, in the order they are tried.
+fn artifact_candidate_urls(source: DownloadSource, github_url: &str, r2_path: &str) -> Result<Vec<String>, String> {
+    // A test serves its artifact itself. The CDN does not have it, and asking there first would
+    // make the test depend on how fast the outside network answers.
+    #[cfg(test)]
+    if github_url.starts_with("http://127.0.0.1:") {
+        return Ok(vec![github_url.to_string()]);
+    }
+    source.download_candidate_urls(github_url, r2_path)
+}
+
 async fn open_agent_download_response(
     client: &reqwest::Client,
     source: DownloadSource,
@@ -2432,7 +2443,7 @@ async fn open_agent_download_response(
     cancellations: &[&AgentInstallCancellation],
 ) -> Result<(reqwest::Response, bool, String), String> {
     let mut errors = Vec::new();
-    for candidate_url in source.download_candidate_urls(github_url, r2_path)? {
+    for candidate_url in artifact_candidate_urls(source, github_url, r2_path)? {
         if rejected_sources.contains(&candidate_url) {
             errors.push(format!("{candidate_url}: skipped after SHA-256 mismatch"));
             continue;
@@ -6313,7 +6324,7 @@ mod agent_registry_install_tests {
         while !started.load(std::sync::atomic::Ordering::SeqCst) {
             if tokio::time::Instant::now() >= deadline {
                 server.abort();
-                panic!("download never started (external mirror probe may have stalled)");
+                panic!("download never started");
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

@@ -44,6 +44,13 @@ This guide gets you through three things:
 
     You can also download a `.msi` installer from [GitHub Releases](https://github.com/t8y2/dbx/releases).
 
+    For a manual Windows 10/11 x64 installation, choose an EXE on the same release page by its filename suffix.
+
+    - `x64-setup.exe` is the standard installer. Use it if a compatible WebView2 runtime is available or the machine can install it online.
+    - `x64-offline-setup.exe` includes the offline WebView2 installer. Use it if the machine is offline and you cannot verify the runtime. Prepare database drivers separately.
+
+    Before switching to the standard package after an offline installation, check the [upgrade conditions and legacy Windows guidance](/en/docs/faq).
+
   </Tab>
   <Tab value="Linux">
     Install with Flatpak from [FlatPark](https://flatpark.org/apps/com.dbxio.dbx/) (works on any distribution):

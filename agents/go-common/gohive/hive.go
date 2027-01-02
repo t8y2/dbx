@@ -1060,13 +1060,8 @@ func (c *cursor) rowMap(ctx context.Context) map[string]interface{} {
 	return m
 }
 
-func (c *cursor) fetchOneDriver(ctx context.Context, dests []driver.Value) {
-	c.Err = nil
-	c.fetchIfEmpty(ctx)
-	if c.Err != nil {
-		return
-	}
-
+// readDriverRow consumes a row already loaded by hasMore.
+func (c *cursor) readDriverRow(dests []driver.Value) {
 	if len(c.queue) != len(dests) {
 		c.Err = errors.Errorf("%d arguments where passed for filling but the number of columns is %d", len(dests), len(c.queue))
 		return

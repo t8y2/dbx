@@ -1,6 +1,6 @@
 #![recursion_limit = "256"]
 
-pub use dbx_sql_core::{sql, sqlserver_temporal, tdsql_mysql, value_literals};
+pub use dbx_sql_core::{sql, sql_risk, sqlserver_temporal, tdsql_mysql, value_literals};
 pub use dbx_sql_dialect::sql_dialect;
 pub use dbx_types::{database_manifest, models, types};
 

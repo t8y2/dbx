@@ -25,6 +25,9 @@ pub enum BackupCommand {
     Import { files: Vec<String> },
 }
 
+/// What a file is called until its export is complete.
+pub(super) const PARTIAL_SUFFIX: &str = ".partial";
+
 /// Source of history entries for backup files created outside DBX, such as Navicat `.nb3` archives.
 pub const IMPORTED_SOURCE: &str = "imported";
 
@@ -222,6 +225,7 @@ impl BackupService {
             return Err("Backup file escaped its destination".into());
         }
         let name = resolved.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let name = name.strip_suffix(PARTIAL_SUFFIX).unwrap_or(&name);
         if !name.ends_with(".sql") && !name.ends_with(".sql.gz") && !name.ends_with(".nb3") {
             return Err("Not a SQL backup file".into());
         }

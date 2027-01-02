@@ -11,6 +11,7 @@ import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearch
 import { matchesSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { syncSidebarTreeNodeExpansion } from "@/lib/sidebar/sidebarTreeExpansion";
 import { filterConnectionIndexes } from "@/lib/sidebar/sidebarIndexSearch";
+import { filterConnectionNacosNamespaces } from "@/lib/sidebar/sidebarNacosNamespaceSearch";
 import {
   filterLocallySearchedTables,
   filterSidebarSearchRootsByConnectionState,
@@ -101,8 +102,10 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     displayedTreeNodes: computed(() => store.treeNodes),
     localTableSearchResults: ref({}),
     indexSearchConnectionIds: ref(new Set<string>()),
+    nacosNamespaceSearchConnectionIds: ref(new Set<string>()),
     connectionIndexSearchQueries: ref({}),
     filterConnectionIndexes,
+    filterConnectionNacosNamespaces,
     collectSidebarRegexIndexScopes,
     filterLocallySearchedTables,
     narrowRemotelySearchedTables,

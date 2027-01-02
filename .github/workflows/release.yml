@@ -28,6 +28,10 @@ jobs:
   release-ready:
     name: Verify draft release
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      # GitHub only exposes draft releases to tokens with push access.
+      contents: write
     outputs:
       agent_tag: ${{ steps.agents.outputs.tag }}
       agent_sha: ${{ steps.agents.outputs.sha }}
@@ -69,6 +73,8 @@ jobs:
       - name: Detect unpublished driver changes
         id: agents
         if: steps.beta-source.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node .github/scripts/plan-beta-agents.mjs
       # The default GITHUB_TOKEN would suppress the agents-v* push workflow.
       - name: Create DBX bot tag token

@@ -250,6 +250,8 @@ fn data_compare_from_tables_preparation_optional_fields_default() {
         target_truncated: false,
         row_budget: 100_000,
         sync_eligible: true,
+        sync_blocked_by_rowversion: false,
+        target_column_info: None,
         degradation_level: None,
         sampling_rate: None,
         confidence_score: None,

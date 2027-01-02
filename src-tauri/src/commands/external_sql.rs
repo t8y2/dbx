@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -258,7 +258,7 @@ fn detected_encoding(bytes: &[u8]) -> &'static str {
     }
 }
 
-fn modified_ns(metadata: &std::fs::Metadata) -> String {
+pub(crate) fn modified_ns(metadata: &std::fs::Metadata) -> String {
     metadata
         .modified()
         .ok()
@@ -278,6 +278,34 @@ fn external_sql_file_version(metadata: &std::fs::Metadata, bytes: &[u8]) -> Exte
         modified_ns: modified_ns(metadata),
         content_hash: content_hash(bytes),
     }
+}
+
+pub(crate) fn external_sql_file_version_with_hash(
+    metadata: &std::fs::Metadata,
+    content_hash: String,
+) -> ExternalSqlFileVersion {
+    ExternalSqlFileVersion { size_bytes: metadata.len(), modified_ns: modified_ns(metadata), content_hash }
+}
+
+pub(crate) fn content_hash_reader(mut reader: impl Read, expected_size: u64) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let read = reader.read(&mut buffer).map_err(|error| format!("Failed to hash SQL file: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > expected_size {
+            return Err("file changed while it was being read".to_string());
+        }
+        digest.update(&buffer[..read]);
+    }
+    if total != expected_size {
+        return Err("file changed while it was being read".to_string());
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 #[cfg(test)]
@@ -304,6 +332,30 @@ fn read_external_sql_file_content_with_limit(
         version,
         encoding: detected_encoding(&bytes).to_string(),
     })
+}
+
+/// Default ceiling for one editor load, used when a caller has no preference.
+pub(crate) fn max_editor_bytes() -> u64 {
+    MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES
+}
+
+/// Builds the editor payload from bytes that were read through a descriptor the
+/// caller already verified — the plugin folder grant hands over exactly that, so
+/// the content and the version describe the file that was checked, and a rename
+/// or symlink swap afterwards cannot change what the tab shows or what a save
+/// compares against.
+pub(crate) fn verified_bytes_snapshot(
+    metadata: &std::fs::Metadata,
+    bytes: &[u8],
+    encoding: Option<&str>,
+) -> Result<(String, ExternalSqlFileVersion, String), String> {
+    let version = external_sql_file_version(metadata, bytes);
+    let content = match encoding.filter(|value| *value != "auto") {
+        Some(value) => decode_sql_file_bytes_with_encoding(bytes, value),
+        None => decode_sql_file_bytes(bytes),
+    }?;
+    let detected = encoding.filter(|value| *value != "auto").unwrap_or(detected_encoding(bytes)).to_string();
+    Ok((content, version, detected))
 }
 
 async fn read_external_sql_file_content_async(
@@ -470,6 +522,27 @@ fn dedupe_paths(paths: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The editor payload built from an already verified descriptor must match
+    /// what the path-based reader produces, so routing a folder entry into a tab
+    /// does not change the content, the encoding or the version a save compares
+    /// against.
+    #[test]
+    fn verified_bytes_snapshot_matches_a_path_read() {
+        let path = std::env::temp_dir().join("dbx-verified-snapshot.sql");
+        std::fs::write(&path, "select 1;\n").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+
+        let (content, version, encoding) = verified_bytes_snapshot(&metadata, &bytes, Some("auto")).unwrap();
+
+        assert_eq!(content, "select 1;\n");
+        assert_eq!(encoding, "utf8");
+        assert_eq!(version.size_bytes, bytes.len() as u64);
+        assert_eq!(version.content_hash, content_hash(&bytes));
+
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn filters_sql_file_args_case_insensitively() {

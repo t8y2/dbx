@@ -255,6 +255,7 @@ mod tests {
             None,
             true,
             false,
+            false,
         );
         let result = metadata(json!([
             ["PRIMARY", "id", 1, 0, "BTREE", null, "A"],
@@ -302,6 +303,7 @@ mod tests {
             None,
             None,
             true,
+            false,
             false,
         );
         let result =

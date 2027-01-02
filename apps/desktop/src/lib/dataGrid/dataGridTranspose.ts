@@ -1,4 +1,4 @@
-import { COLUMN_WIDTH_DENSITY_PRESETS, percentileValue } from "@/lib/dataGrid/dataGridColumnWidth";
+import { COLUMN_WIDTH_DENSITY_PRESETS, estimateTextWidth, percentileValue } from "@/lib/dataGrid/dataGridColumnWidth";
 import { restoredDataGridScrollLeft } from "@/lib/dataGrid/dataGridInfiniteScroll";
 import type { ColumnWidthDensity } from "@/stores/settingsStore";
 
@@ -146,13 +146,17 @@ export function minTransposeInfoWidth(density: ColumnWidthDensity): number {
   return densityScaledWidth(TRANSPOSE_INFO_MIN_WIDTH, density);
 }
 
+// The pinned field and info cells keep px-3 on both sides at every density.
+// Only the scrollable record cells use the data-cell padding preset.
+const TRANSPOSE_PINNED_PADDING = 24;
+
 export function calculateTransposeInfoWidth(texts: readonly string[], options: TransposeFieldWidthOptions = {}): number {
   const density = options.density ?? "standard";
   const preset = COLUMN_WIDTH_DENSITY_PRESETS[density];
   const minWidth = options.minWidth ?? minTransposeInfoWidth(density);
   const maxWidth = options.maxWidth ?? densityScaledWidth(TRANSPOSE_INFO_MAX_WIDTH, density);
   const charWidth = options.charWidth ?? preset.charWidth;
-  const padding = options.padding ?? preset.cellPadding + 16;
+  const padding = options.padding ?? TRANSPOSE_PINNED_PADDING + 16;
   const longest = texts.reduce((max, text) => Math.max(max, text.length), 0);
   if (longest === 0) return defaultTransposeInfoWidth(density);
   return Math.min(maxWidth, Math.max(minWidth, Math.ceil(longest * charWidth + padding)));
@@ -164,8 +168,8 @@ export function calculateTransposeRecordWidth(values: readonly unknown[], densit
   const scale = TRANSPOSE_DENSITY_SCALE[density];
   const valueWidths: number[] = [];
   for (const value of values) {
-    const displayLen = Math.min(transposeDisplayText(value).length, preset.valueTextLimit);
-    valueWidths.push(Math.round((displayLen * preset.charWidth + preset.cellPadding) * scale));
+    const text = transposeDisplayText(value).slice(0, preset.valueTextLimit);
+    valueWidths.push(Math.round(estimateTextWidth(text, preset.cellPadding, preset.charWidth * Math.max(1, scale))));
   }
   const maxWidth = Math.max(minWidth, percentileValue(valueWidths, preset.valueWidthPercentile));
   return Math.max(minWidth, Math.min(preset.maxWidth, Math.round(maxWidth)));
@@ -379,7 +383,7 @@ export function transposeFieldWidth(columns: string[], options: TransposeFieldWi
   const minWidth = options.minWidth ?? minTransposeFieldWidth(density);
   const maxWidth = options.maxWidth ?? densityScaledWidth(TRANSPOSE_FIELD_MAX_WIDTH, density);
   const charWidth = options.charWidth ?? preset.charWidth;
-  const padding = options.padding ?? preset.cellPadding + 4;
+  const padding = options.padding ?? TRANSPOSE_PINNED_PADDING + 4;
   const longest = columns.reduce((max, column) => Math.max(max, column.length), 0);
   return Math.min(maxWidth, Math.max(minWidth, Math.ceil(longest * charWidth + padding)));
 }

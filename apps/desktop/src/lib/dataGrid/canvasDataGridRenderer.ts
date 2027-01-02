@@ -128,6 +128,7 @@ export interface DrawCanvasDataGridOptions {
   devicePixelSize?: CanvasDevicePixelSize | null;
   isDark: boolean;
   styleKey?: string;
+  cellInset?: number;
   rowCount: number;
   rowHeight?: number;
   rowAt: (rowIndex: number) => CanvasDataGridRow | undefined;
@@ -311,11 +312,12 @@ export function canvasDataGridActionOverlayWidth(canQuickDownload: boolean, canN
   return (showCellDetail ? 22 : 0) + (canQuickDownload ? 22 : 0) + (canNavigateForeignKey ? 22 : 0) + (canOpenExternalUrl ? 22 : 0);
 }
 
-export function resolveCanvasCellTextLayout(options: { drawX: number; colWidth: number; dpr: number; isRightAlign: boolean; reservedWidth?: number }): { textAnchorX: number; maxWidth: number } {
+export function resolveCanvasCellTextLayout(options: { drawX: number; colWidth: number; dpr: number; isRightAlign: boolean; cellInset?: number; reservedWidth?: number }): { textAnchorX: number; maxWidth: number } {
+  const inset = options.cellInset ?? 12;
   const reservedWidth = options.isRightAlign ? Math.max(0, options.reservedWidth ?? 0) : 0;
   return {
-    textAnchorX: alignCanvasPixel(options.isRightAlign ? options.drawX + options.colWidth - 12 - reservedWidth : options.drawX + 12, options.dpr),
-    maxWidth: Math.max(0, options.colWidth - 24 - reservedWidth),
+    textAnchorX: alignCanvasPixel(options.isRightAlign ? options.drawX + options.colWidth - inset - reservedWidth : options.drawX + inset, options.dpr),
+    maxWidth: Math.max(0, options.colWidth - 2 * inset - reservedWidth),
   };
 }
 
@@ -770,7 +772,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
       ctx.font = isNullCell ? italicFont : tabularFont;
       setCanvasNumericVariant(ctx, isNullCell ? "normal" : "tabular-nums");
       const reservedWidth = rightAlignedActionCell?.rowIndex === item.displayIndex && rightAlignedActionCell.visibleColIdx === visibleColIdx ? rightAlignedActionCell.reservedWidth : 0;
-      const { textAnchorX, maxWidth: cellMaxWidth } = resolveCanvasCellTextLayout({ drawX, colWidth, dpr: scaleX, isRightAlign, reservedWidth });
+      const { textAnchorX, maxWidth: cellMaxWidth } = resolveCanvasCellTextLayout({ drawX, colWidth, dpr: scaleX, isRightAlign, cellInset: options.cellInset, reservedWidth });
       if (shouldRenderBooleanCheckbox) {
         drawBooleanCheckbox(ctx, { drawX, y, rowHeight, colWidth, scaleX, scaleY, theme, checked: normalizeBooleanCellValue(value) === true });
         if (item.isDeleted) {

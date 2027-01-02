@@ -39,7 +39,7 @@ export const COLUMN_WIDTH_DENSITY_PRESETS: Record<ColumnWidthDensity, ColumnWidt
     charWidth: 7,
     headerControlWidth: 45,
     headerControlWidthCompact: 45,
-    cellPadding: 24,
+    cellPadding: 8,
     valueTextLimit: 20,
     maxWidth: 480,
     sampleRows: 30,
@@ -72,7 +72,7 @@ export const COLUMN_WIDTH_DENSITY_PRESETS: Record<ColumnWidthDensity, ColumnWidt
 };
 
 // 全角字符（CJK 等）按 2 倍宽度估算，确保中文字段名完整显示
-function estimateTextWidth(text: string, padding: number, charWidth: number): number {
+export function estimateTextWidth(text: string, padding: number, charWidth: number): number {
   let width = 0;
   for (const ch of text) {
     width += ch.codePointAt(0)! > 0x7e ? charWidth * 2 : charWidth;
@@ -130,7 +130,7 @@ export function calculateDataGridColumnWidth(options: {
   const headerWidth = Math.min(DATA_GRID_HEADER_MAX_WIDTH, Math.max(headerTextWidth + headerControl + indexIndicatorWidth, headerMetadataWidth));
 
   // Density limits cell content, never the column name and its header controls.
-  if (density === "compact" && !options.includeValues) {
+  if (density === "compact" && options.includeValues === false) {
     return Math.max(DATA_GRID_COL_MIN_WIDTH, Math.round(headerWidth));
   }
 
@@ -138,8 +138,8 @@ export function calculateDataGridColumnWidth(options: {
   for (const value of options.sampleValues.slice(0, preset.sampleRows)) {
     const text = displaySampleValue(value);
     if (text == null) continue;
-    const displayLen = Math.min(text.length, valueTextLimit);
-    valueWidths.push(displayLen * valueCharWidth + preset.cellPadding + DATA_GRID_VALUE_WIDTH_SLACK);
+    const display = text.slice(0, valueTextLimit);
+    valueWidths.push(estimateTextWidth(display, preset.cellPadding, valueCharWidth) + DATA_GRID_VALUE_WIDTH_SLACK);
   }
 
   const valueWidth = percentileValue(valueWidths, preset.valueWidthPercentile);

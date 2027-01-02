@@ -64,6 +64,8 @@ docker compose up -d --pull always
 | `DBX_DISABLE_PASSWORD` | `false` | Disables login protection when set to `true`. Do not use this on an untrusted network. |
 | `DBX_BACKUP_ROOT` | `/app/backups` | Root directory for database backups inside the container. |
 | `DBX_DATA_DIR` | `/app/data` | Directory containing the DBX database, plugins, drivers, and other persistent data. |
+| `DBX_WEB_LOCALE` | Browser language | Default UI locale, for example `zh-CN`, `en` or `pt-BR`. A saved language takes precedence. |
+| `DBX_WEB_THEME` | `light` | Default theme mode, one of `light`, `dark` or `system`. A saved mode takes precedence. |
 | `DBX_SECRET_KEY_FILE` | Not set | Optional external key file. Takes precedence over the managed data-directory key. |
 | `DBX_SECRET_KEY` | Not set | Optional key supplied by a secret manager. Used when no key file is configured. |
 | `DBX_PORT` | `4224` | HTTP port inside the container. |
@@ -72,6 +74,8 @@ docker compose up -d --pull always
 | `DBX_WEB_MCP_TOKEN_FILE` | Not set | Read the native MCP bearer token from a file, for example a mounted Docker secret. Cannot be combined with `DBX_WEB_MCP_TOKEN`. |
 | `DBX_WEB_MCP_ALLOWED_HOSTS` | Not set | Required when native MCP is enabled. Comma-separated public Host authorities, including ports when present. |
 | `DBX_WEB_MCP_ALLOWED_ORIGINS` | Not set | Comma-separated browser Origins allowed to call native MCP. Optional for non-browser MCP clients. |
+
+To start with Simplified Chinese and dark mode, add `-e DBX_WEB_LOCALE=zh-CN -e DBX_WEB_THEME=dark` to the Docker run options. The image entrypoint ignores unsupported values. With either default set, it creates a temporary copy of the start page under `$TMPDIR` (normally `/tmp`). Provide a writable temporary directory for a read-only container. Keep the data volume mounted at the path configured by `DBX_DATA_DIR`.
 
 Persist `/app/data` with a named volume or bind mount. DBX creates `/app/data/.dbx/secret.key` on the first sensitive write or data migration. Back up this file together with `/app/data/dbx.db`; losing it makes existing encrypted credentials unreadable. A key stored in the same volume does not protect against disclosure of the entire volume.
 

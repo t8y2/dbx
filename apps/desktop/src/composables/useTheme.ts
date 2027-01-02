@@ -34,7 +34,7 @@ function isLinuxTauriRuntime() {
 }
 
 const savedThemeMode = safeLocalStorageGet(APP_THEME_STORAGE_KEY);
-const themeMode = ref<AppThemeMode>(normalizeAppThemeMode(savedThemeMode));
+const themeMode = ref<AppThemeMode>(normalizeAppThemeMode(savedThemeMode || globalThis.document?.documentElement?.dataset?.dbxDefaultTheme || null));
 const savedThemePalette = safeLocalStorageGet(APP_THEME_PALETTE_STORAGE_KEY);
 const savedThemePaletteValue = ref<AppThemePalette>(normalizeAppThemePalette(savedThemePalette));
 const previewedThemePalette = ref<AppThemePalette | null>(null);

@@ -138,5 +138,7 @@ ENV DBX_STATIC_DIR=/app/static
 ENV DBX_DATA_DIR=/app/data
 ENV DBX_BACKUP_ROOT=/app/backups
 ENV DBX_JAVA_BIN=/usr/bin/java
+COPY deploy/dbx-web-entrypoint.sh /usr/local/bin/
 EXPOSE 4224
+ENTRYPOINT ["sh", "/usr/local/bin/dbx-web-entrypoint.sh"]
 CMD ["dbx-web"]

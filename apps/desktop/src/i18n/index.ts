@@ -90,7 +90,8 @@ function detectUserLocale(): Locale {
 }
 
 const savedLocale = normalizeLocale(safeLocalStorageGet("dbx-locale"));
-const initialLocale = savedLocale ?? detectUserLocale();
+const deploymentLocale = normalizeLocale(globalThis.document?.documentElement?.dataset?.dbxDefaultLocale ?? null);
+const initialLocale = savedLocale ?? deploymentLocale ?? detectUserLocale();
 localePreference.value = initialLocale;
 let localeRequestId = 0;
 
@@ -116,7 +117,7 @@ export async function loadLocaleMessages(locale: Locale) {
 
 export async function loadSavedLocale() {
   await loadLocaleMessages(initialLocale);
-  persistAppLocale(initialLocale);
+  if (!deploymentLocale || savedLocale) persistAppLocale(initialLocale);
 }
 
 async function applyTransientLocale(locale: Locale) {

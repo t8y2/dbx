@@ -549,3 +549,8 @@ describe("settings search", () => {
     expect(searchSettings(entries, "不区分", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "navigation-duplicate-tab-title-mode", category: "navigation", targetId: "navigation" })]));
   });
 });
+
+it.each(["行内补全", "AI 补全", "inline AI completion"])("finds the inline AI setting for %s", (query) => {
+  const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, translate, categoryLabels);
+  expect(searchSettings(entries, query, "zh-CN")).toContainEqual(expect.objectContaining({ category: "editor", targetId: "editor-inline-ai" }));
+});

@@ -65,6 +65,7 @@ export interface SavedOpenTab {
   savedSqlId?: string;
   isDefaultQuery?: boolean;
   externalSqlPath?: string;
+  externalSqlFolderEntry?: QueryTab["externalSqlFolderEntry"];
   externalSqlCustomTitle?: boolean;
   externalSqlFileVersion?: QueryTab["externalSqlFileVersion"];
   externalSqlIgnoredFileVersion?: QueryTab["externalSqlIgnoredFileVersion"];
@@ -269,6 +270,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       savedSqlId: tab.savedSqlId,
       ...(tab.isDefaultQuery ? { isDefaultQuery: true } : {}),
       externalSqlPath: tab.externalSqlPath,
+      ...(tab.externalSqlFolderEntry ? { externalSqlFolderEntry: tab.externalSqlFolderEntry } : {}),
       ...(tab.externalSqlPath && tab.externalSqlCustomTitle ? { externalSqlCustomTitle: true } : {}),
       ...(tab.externalSqlFileVersion ? { externalSqlFileVersion: tab.externalSqlFileVersion } : {}),
       ...(tab.externalSqlIgnoredFileVersion ? { externalSqlIgnoredFileVersion: tab.externalSqlIgnoredFileVersion } : {}),

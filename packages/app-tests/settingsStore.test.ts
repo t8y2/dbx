@@ -534,6 +534,14 @@ test("defaults sidebar table search to disabled and preserves saved booleans", (
   assert.equal(normalizeEditorSettings({ sidebarGlobalSearchLocal: true }).sidebarGlobalSearchLocal, true);
 });
 
+test("defaults search history to disabled and preserves saved booleans", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.searchHistoryEnabled, false);
+  assert.equal(normalizeEditorSettings({}).searchHistoryEnabled, false);
+  assert.equal(normalizeEditorSettings({ searchHistoryEnabled: true }).searchHistoryEnabled, true);
+  assert.equal(normalizeEditorSettings({ searchHistoryEnabled: false }).searchHistoryEnabled, false);
+  assert.equal(normalizeEditorSettings({ searchHistoryEnabled: "yes" as any }).searchHistoryEnabled, false);
+});
+
 test("defaults shortcut settings", () => {
   const settings = normalizeEditorSettings({});
 

@@ -10,7 +10,7 @@ export async function requestInlineSql(target: AiContextTarget, connection: Conn
   const context = await buildAiContext({ connectionId: target.connectionId, database: target.database, schema: target.schema, sql: prefix + suffix }, connection, { excludeQueryResult: true, maxTables: 12, maxColumnsPerTable: 24, maxIndexesPerTable: 0, maxFksPerTable: 0 });
   if (signal.aborted) return "";
   const tables = context.tables.map((t) => ({ schema: t.schema, name: t.name, columns: t.columns.map((c) => c.name) }));
-  const session = uuid();
+  const session = "inline-sql:" + uuid();
   const stop = () => {
     void aiCancelStream(session).catch(() => {});
   };
@@ -28,8 +28,12 @@ export async function requestInlineSql(target: AiContextTarget, connection: Conn
       (chunk) => {
         if (!signal.aborted && chunk.delta && answer.length < 1024) answer += chunk.delta;
       },
+      signal,
     );
     return signal.aborted ? "" : answer;
+  } catch (error) {
+    if (signal.aborted) return "";
+    throw error;
   } finally {
     signal.removeEventListener("abort", stop);
   }

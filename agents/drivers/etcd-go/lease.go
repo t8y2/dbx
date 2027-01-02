@@ -260,7 +260,10 @@ func (s *etcdSession) leaseGrant(params map[string]json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	requestedID := longOrNull(params, "id")
+	requestedID, err := longOrNull(params, "id")
+	if err != nil {
+		return nil, err
+	}
 	if requestedID != nil && *requestedID < 0 {
 		return nil, errors.New("id must be a positive integer or 0")
 	}

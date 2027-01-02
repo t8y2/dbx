@@ -43,25 +43,55 @@ pub fn clamp_max_retries(value: u32) -> u32 {
 // Stream cancel registry
 // ---------------------------------------------------------------------------
 
-static AI_STREAMS: LazyLock<RwLock<HashMap<String, Arc<Notify>>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+// Inline completion sessions are single-use UUIDs. An abort can arrive before
+// the stream command finishes loading settings, or even before the request.
+// Remember only these cancellations, never arbitrary chat/agent session IDs.
+fn inline_stream_id(session_id: &str) -> Option<Uuid> {
+    session_id.strip_prefix("inline-sql:")?.parse().ok()
+}
+
+#[derive(Default)]
+struct StreamRegistry {
+    active: HashMap<String, Arc<Notify>>,
+    early_cancels: std::collections::VecDeque<Uuid>,
+}
+
+static AI_STREAMS: LazyLock<RwLock<StreamRegistry>> = LazyLock::new(|| RwLock::new(StreamRegistry::default()));
 
 pub async fn register_stream(session_id: &str) -> Arc<Notify> {
     let notify = Arc::new(Notify::new());
-    AI_STREAMS.write().await.insert(session_id.to_string(), notify.clone());
+    let mut streams = AI_STREAMS.write().await;
+    if let Some(id) = inline_stream_id(session_id) {
+        if let Some(index) = streams.early_cancels.iter().position(|other| *other == id) {
+            streams.early_cancels.remove(index);
+            notify.notify_one();
+        }
+    }
+    streams.active.insert(session_id.to_string(), notify.clone());
     notify
 }
 
 pub async fn cancel_stream(session_id: &str) -> bool {
-    if let Some(notify) = AI_STREAMS.read().await.get(session_id) {
+    let mut streams = AI_STREAMS.write().await;
+    if let Some(notify) = streams.active.get(session_id) {
         notify.notify_one();
-        true
-    } else {
-        false
+        return true;
     }
+    if let Some(id) = inline_stream_id(session_id) {
+        // Some aborted HTTP requests never reach registration at all.
+        if !streams.early_cancels.contains(&id) {
+            if streams.early_cancels.len() >= 512 {
+                streams.early_cancels.pop_front();
+            }
+            streams.early_cancels.push_back(id);
+        }
+        return true;
+    }
+    false
 }
 
 pub async fn unregister_stream(session_id: &str) {
-    AI_STREAMS.write().await.remove(session_id);
+    AI_STREAMS.write().await.active.remove(session_id);
 }
 
 /// Error returned by streaming functions when the user cancels mid-stream.
@@ -3982,6 +4012,26 @@ pub async fn complete(request: &AiCompletionRequest) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 pub async fn stream(
+    session_id: &str,
+    request: &AiCompletionRequest,
+    cancelled: &Notify,
+    on_chunk: impl Fn(AiStreamChunk),
+) -> Result<(), String> {
+    let run = stream_provider(session_id, request, cancelled, on_chunk);
+    if inline_stream_id(session_id).is_some() {
+        // A pending cancellation must win before the first provider poll,
+        // including while waiting for response headers or retrying.
+        tokio::select! {
+            biased;
+            _ = cancelled.notified() => Err(AGENT_CANCELLED_ERROR.to_string()),
+            result = run => result,
+        }
+    } else {
+        run.await
+    }
+}
+
+async fn stream_provider(
     session_id: &str,
     request: &AiCompletionRequest,
     cancelled: &Notify,
@@ -9619,6 +9669,34 @@ mod tests {
     // ------------------------------------------------------------------
     // with_retry / with_stream_retry unit tests
     // ------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn inline_cancel_wins_before_registration_and_before_provider_dispatch() {
+        use super::{
+            cancel_stream, inline_stream_id, register_stream, unregister_stream, Uuid, AGENT_CANCELLED_ERROR,
+            AI_STREAMS,
+        };
+        for cancel_first in [false, true] {
+            let id = format!("inline-sql:{}", Uuid::new_v4());
+            if cancel_first {
+                assert!(cancel_stream(&id).await);
+                assert!(cancel_stream(&id).await);
+            }
+            let cancelled = register_stream(&id).await;
+            if !cancel_first {
+                assert!(cancel_stream(&id).await);
+            }
+            // Even validation of this unsupported provider must not run.
+            let request = prompt_cache_test_request(test_config(AiProvider::CodexCli), None);
+            assert_eq!(
+                stream(&id, &request, &cancelled, |_| panic!("unexpected chunk")).await.unwrap_err(),
+                AGENT_CANCELLED_ERROR
+            );
+            unregister_stream(&id).await;
+            assert!(!AI_STREAMS.read().await.early_cancels.contains(&inline_stream_id(&id).unwrap()));
+        }
+        assert!(!cancel_stream(&Uuid::new_v4().to_string()).await);
+    }
 
     fn retry_config(max_retries: Option<u32>) -> AiConfig {
         serde_json::from_value(serde_json::json!({

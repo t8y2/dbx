@@ -27,8 +27,30 @@ it("aborts active streams and avoids sending cancelled or CLI requests", async (
     controller.abort();
   });
   expect(await run(controller.signal)).toBe("");
-  expect(stubs.cancel).toHaveBeenCalledWith("inline-test");
+  expect(stubs.cancel).toHaveBeenCalledWith("inline-sql:inline-test");
+  expect(stubs.stream.mock.calls[0][3]).toBe(controller.signal);
   expect(await run(controller.signal)).toBe("");
   expect(await run(new AbortController().signal, "codex-cli")).toBe("");
   expect(stubs.stream).toHaveBeenCalledOnce();
+});
+
+it("never dispatches after cancellation while waiting for metadata", async () => {
+  const controller = new AbortController();
+  stubs.stream.mockClear();
+  stubs.context.mockImplementationOnce(async () => {
+    controller.abort();
+  });
+  expect(await run(controller.signal)).toBe("");
+  expect(stubs.stream).not.toHaveBeenCalled();
+});
+
+it("ignores aborted transport errors without suppressing provider failures", async () => {
+  const controller = new AbortController();
+  stubs.stream.mockImplementationOnce(async () => {
+    controller.abort();
+    throw new Error("closed");
+  });
+  expect(await run(controller.signal)).toBe("");
+  stubs.stream.mockRejectedValueOnce(new Error("provider"));
+  await expect(run(new AbortController().signal)).rejects.toThrow("provider");
 });

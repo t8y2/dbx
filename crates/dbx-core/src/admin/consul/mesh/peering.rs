@@ -19,13 +19,13 @@ pub struct ConsulPeering {
     pub peer_id: String,
     #[serde(default)]
     pub peer_server_name: String,
-    #[serde(rename = "PeerCAPems", default)]
+    #[serde(rename = "PeerCAPems", default, deserialize_with = "super::super::health::null_as_default")]
     pub peer_ca_pems: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::super::health::null_as_default")]
     pub peer_server_addresses: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::super::health::null_as_default")]
     pub imported_services: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::super::health::null_as_default")]
     pub exported_services: Vec<String>,
     #[serde(default)]
     pub create_index: u64,

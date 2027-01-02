@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { applyDdlStoragePreference, supportsDdlStoragePreference } from "../ddlStorage";
-import { shouldExportPortableDdl } from "../ddlPreferences";
+import { applyTableDdlPreviewPreferences } from "../ddlDisplay";
+import { DEFAULT_DDL_TEXT_PREFERENCES } from "../ddlTextPreferences";
+import { applyDdlTextPreferences, shouldExportPortableDdl } from "../ddlPreferences";
 
 it("requests non-portable DDL only for Oracle tables with storage explicitly enabled (#17728)", () => {
   expect(shouldExportPortableDdl("oracle", true, true)).toBe(false);
@@ -77,7 +79,7 @@ const oracleHeapTableDdlWithoutStorage = `CREATE TABLE "DBX_TEST"."DBX_DDL_PROBE
   "CREATED_AT" DATE, 
    CONSTRAINT "DBX_DDL_PROBE_PK" PRIMARY KEY ("ID")
   USING INDEX ENABLE
-   ) NOCOMPRESS;
+   );
 
 CREATE INDEX "DBX_TEST"."DBX_DDL_PROBE_NAME_IDX" ON "DBX_TEST"."DBX_DDL_PROBE" ("NAME");`;
 
@@ -203,7 +205,7 @@ describe("Oracle DDL storage preference", () => {
     expect(logical).toContain('PARTITION BY RANGE ("ID")');
     expect(logical).toContain('PARTITION "P1" VALUES LESS THAN (100)');
     expect(logical).toContain('PARTITION "P2" VALUES LESS THAN (MAXVALUE)');
-    expect(logical).toContain(") NOCOMPRESS");
+    expect(logical).not.toContain("NOCOMPRESS");
 
     const named = `CREATE TABLE "S"."T" ("A" NUMBER, CONSTRAINT "T_PK" PRIMARY KEY ("A") USING INDEX "T_IDX" ENABLE) PCTFREE 10 TABLESPACE "USERS";`;
     const namedLogical = applyDdlStoragePreference(named, "oracle");
@@ -232,5 +234,37 @@ describe("Oracle DDL storage preference", () => {
     expect(supportsDdlStoragePreference("oceanbase-oracle")).toBe(true);
     expect(supportsDdlStoragePreference("mysql")).toBe(false);
     expect(supportsDdlStoragePreference(undefined)).toBe(false);
+  });
+});
+
+describe("Oracle heap defaults across DDL consumers (#18310)", () => {
+  const hidden = { ...DEFAULT_DDL_TEXT_PREFERENCES, compactDdlSql: false, includeDdlStorage: false };
+  it("removes the table default in the shared preference and preview paths", () => {
+    const definition = `CREATE TABLE "S"."T" ("NOCOMPRESS" VARCHAR2(20) DEFAULT 'NOCOMPRESS')`;
+    const ddl = definition + ' PCTFREE 10 NOCOMPRESS LOGGING TABLESPACE "USERS";';
+    expect(applyDdlTextPreferences(ddl, "oracle", hidden)).toBe(definition + ";");
+    expect(applyTableDdlPreviewPreferences(ddl, "oracle", hidden)).toBe(definition + ";");
+    expect(applyDdlTextPreferences(ddl, "oracle", { ...hidden, includeDdlStorage: true })).toBe(ddl);
+    expect(applyDdlTextPreferences("CREATE TABLE T(A NUMBER) nocompress", "oracle", { ...hidden, compactDdlSql: true })).not.toMatch(/nocompress/i);
+  });
+  it("keeps the partition override and line comment boundary", () => {
+    const ddl = "CREATE TABLE T(A NUMBER) -- keep\nNOCOMPRESS PARTITION BY HASH(A) (PARTITION p1 NOCOMPRESS);";
+    expect(applyDdlStoragePreference(ddl, "oracle")).toBe(ddl.replace("NOCOMPRESS PARTITION", "PARTITION"));
+  });
+  it("retains meaningful clauses, comments, other dialects and quoted words", () => {
+    for (const ddl of [
+      "CREATE TABLE T(A NUMBER) ORGANIZATION INDEX NOCOMPRESS;",
+      "CREATE TABLE T(A NUMBER) PARTITION BY HASH(A) (PARTITION NOCOMPRESS);",
+      "CREATE TABLE T(A NUMBER) COMPRESS;",
+      "CREATE TABLE T(A NUMBER) AS SELECT COUNT(*) nocompress FROM s;",
+      "CREATE INDEX IDX ON T(A) NOCOMPRESS;",
+      "CREATE MATERIALIZED VIEW V(A) NOCOMPRESS AS SELECT A FROM T;",
+      'CREATE TABLE T(A NUMBER) "NOCOMPRESS";',
+      "CREATE TABLE T(A NUMBER) NOCOMPRESS /*unfinished",
+    ])
+      expect(applyDdlTextPreferences(ddl, "oracle", hidden)).toBe(ddl);
+    const ddl = "CREATE TABLE T(A NUMBER) NOCOMPRESS; -- NOCOMPRESS\nCREATE INDEX I ON T(A) NOCOMPRESS;";
+    expect(applyDdlTextPreferences(ddl, "postgres", hidden)).toBe(ddl);
+    expect(applyDdlTextPreferences(ddl, "oracle", hidden)).toBe(ddl.replace(") NOCOMPRESS;", ");"));
   });
 });

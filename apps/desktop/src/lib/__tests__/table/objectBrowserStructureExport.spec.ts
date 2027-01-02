@@ -31,3 +31,11 @@ it.each(["oracle", "oceanbase-oracle"] as const)("aligns non-compact %s table ex
   const qualified = await objectBrowserStructureExport(row, context, { ...preferences, includeDdlSchema: true });
   expect(qualified).toBe('CREATE TABLE "APP".A (\n  ID         NUMBER(12,0),\n  FULL_NAME  VARCHAR2(64)\n);\nCREATE INDEX "APP".IX ON "APP".A(ID);\nCOMMENT ON TABLE "APP".A IS \'a  b\';\n');
 });
+
+it.each([true, false])("exports the Oracle heap default according to includeDdlStorage=%s without stripping index options", async (includeDdlStorage) => {
+  const index = "CREATE INDEX IX ON A(ID) NOCOMPRESS;";
+  getTableDdl.mockResolvedValueOnce("CREATE TABLE A (ID NUMBER) PCTFREE 10 NOCOMPRESS PARTITION BY HASH(ID) PARTITIONS 4;\n" + index);
+  const content = await objectBrowserStructureExport({ name: "A", type: "TABLE", schema: "APP" }, { connectionId: "c", database: "db", databaseType: "oracle" }, { includeDdlStorage, separateDdlIndexes: true, compactDdlSql: false, includeDdlSchema: false });
+  expect(content).toContain(includeDdlStorage ? ") PCTFREE 10 NOCOMPRESS PARTITION BY HASH(ID)" : ") PARTITION BY HASH(ID)");
+  expect(content).toContain(index);
+});

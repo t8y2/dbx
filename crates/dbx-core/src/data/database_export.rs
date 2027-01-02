@@ -2173,16 +2173,38 @@ fn is_mysql_zero_auto_increment_value(value: &Value) -> bool {
     }
 }
 
-/// Keeps a stored `0` in an `AUTO_INCREMENT` column when the script is replayed.
+/// Whether `value` is a date with a zero month or day, such as `0000-00-00`.
+fn is_mysql_zero_date_value(value: &Value) -> bool {
+    value.as_str().and_then(|text| text.as_bytes().get(..10)).is_some_and(|date| {
+        date.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        }) && (&date[5..7] == b"00" || &date[8..] == b"00")
+    })
+}
+
+/// Runs a statement of the script under a `sql_mode` that stores its values unchanged.
 ///
-/// By default MySQL treats an inserted `0` like `NULL` and generates a new id, which breaks
-/// every reference to the row. `mysqldump` sets the same mode for its whole dump. Here it
-/// surrounds single statements, so that routines and triggers in the script don't record it.
-fn wrap_mysql_zero_auto_increment_insert_sql(insert_sql: &str) -> String {
+/// By default MySQL treats a `0` inserted into an `AUTO_INCREMENT` column like `NULL` and
+/// generates a new id, which breaks every reference to the row. It also refuses dates such as
+/// `0000-00-00`, both as values and as column defaults. `mysqldump` changes the mode for its
+/// whole dump. Here it surrounds single statements, so that routines and triggers in the
+/// script don't record it.
+fn wrap_mysql_export_sql_mode(sql: &str, keep_zero_id: bool, allow_zero_dates: bool) -> String {
+    let mut mode = "@@SESSION.sql_mode".to_string();
+    if allow_zero_dates {
+        mode = format!(
+            "TRIM(BOTH ',' FROM REPLACE(REPLACE(CONCAT(',', {mode}, ','), \
+             ',NO_ZERO_IN_DATE,', ','), ',NO_ZERO_DATE,', ','))"
+        );
+    }
+    if keep_zero_id {
+        mode = format!("CONCAT({mode}, ',NO_AUTO_VALUE_ON_ZERO')");
+    }
     format!(
         "SET @dbx_export_sql_mode = @@SESSION.sql_mode;\n\
-         SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO');\n\
-         {insert_sql}\n\
+         SET SESSION sql_mode = {mode};\n\
+         {sql}\n\
          SET SESSION sql_mode = @dbx_export_sql_mode;"
     )
 }
@@ -2316,6 +2338,21 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         } else {
             None
         };
+    let mysql_date_indexes =
+        if insert_dialect == SqlInsertDialect::Source && options.database_type == Some(DatabaseType::Mysql) {
+            insert_columns
+                .iter()
+                .map(|(index, _, _)| *index)
+                .filter(|index| {
+                    options.column_types.get(*index).and_then(|value| value.as_deref()).is_some_and(|column_type| {
+                        let base = column_type.split('(').next().unwrap_or_default().trim().to_ascii_lowercase();
+                        matches!(base.as_str(), "date" | "datetime" | "timestamp")
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
     // Multi-row batches are written one tuple per line (issue #9814) so exported
     // `.sql` files stay readable in plain text editors. Statements that hold a
     // single tuple keep the compact `VALUES (..);` form, which also preserves
@@ -2340,6 +2377,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     let mut current_values_bytes = 0usize;
     let mut current_row_count = 0usize;
     let batch_has_zero_id = std::cell::Cell::new(false);
+    let batch_has_zero_date = std::cell::Cell::new(false);
 
     let flush_values =
         |statements: &mut Vec<String>, values: &mut String, values_bytes: &mut usize, row_count: &mut usize| {
@@ -2356,10 +2394,11 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
                     insert_sql = statement;
                 }
             }
+            let (zero_id, zero_date) = (batch_has_zero_id.take(), batch_has_zero_date.take());
             if needs_identity_insert_wrapper {
                 statements.push(wrap_dameng_identity_insert_sql_for_table(&insert_sql, &table));
-            } else if batch_has_zero_id.take() {
-                statements.push(wrap_mysql_zero_auto_increment_insert_sql(&insert_sql));
+            } else if zero_id || zero_date {
+                statements.push(wrap_mysql_export_sql_mode(&insert_sql, zero_id, zero_date));
             } else {
                 statements.push(insert_sql);
             }
@@ -2443,6 +2482,9 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         current_row_count += 1;
         if mysql_auto_increment_index.and_then(|index| row.get(index)).is_some_and(is_mysql_zero_auto_increment_value) {
             batch_has_zero_id.set(true);
+        }
+        if mysql_date_indexes.iter().filter_map(|index| row.get(*index)).any(is_mysql_zero_date_value) {
+            batch_has_zero_date.set(true);
         }
     }
     flush_values(&mut statements, &mut current_values, &mut current_values_bytes, &mut current_row_count);
@@ -2912,8 +2954,12 @@ fn format_export_table_ddl(ddl: &str, database_type: Option<DatabaseType>, opts:
     } else {
         ddl
     };
-    let ddl = ddl.trim().trim_end_matches(';').trim_end();
-    format!("{ddl};")
+    let ddl = format!("{};", ddl.trim().trim_end_matches(';').trim_end());
+    // A default such as '0000-00-00 00:00:00' is refused like the value itself.
+    if database_type == Some(DatabaseType::Mysql) && crate::transfer::MYSQL_ZERO_DATE_LITERAL_RE.is_match(&ddl) {
+        return wrap_mysql_export_sql_mode(&ddl, false, true);
+    }
+    ddl
 }
 
 pub(crate) fn is_dameng_auto_increment_ddl(ddl: &str) -> bool {
@@ -14202,6 +14248,52 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             assert_eq!(inserts.len(), 2, "{sql}");
             // Only the statement that holds the zero runs under the changed mode.
             assert_eq!(sql, format!("{}\n{enable}\n{}\n{restore}", inserts[0], inserts[1]));
+        }
+    }
+
+    #[test]
+    fn mysql_export_keeps_zero_dates() {
+        let export = |column_type: &str, rows: Value| {
+            let options = serde_json::from_value(json!({
+                "databaseType": "mysql", "tableName": "orders", "columns": ["id", "day"],
+                "columnTypes": ["int", column_type], "columnExtras": ["auto_increment", null], "rows": rows,
+                "batchSize": 1
+            }))
+            .unwrap();
+            build_export_sql_insert(options).unwrap()
+        };
+        for (column_type, zero) in [
+            ("date", "0000-00-00"),
+            ("datetime(6)", "0000-00-00 00:00:00.000000"),
+            ("timestamp", "0000-00-00 00:00:00"),
+            ("date", "2024-00-00"),
+            ("date", "2024-05-00"),
+        ] {
+            let sql = export(column_type, json!([[1, "2024-10-10"], [2, zero]]));
+            assert!(sql.starts_with("INSERT INTO"), "{sql}");
+            assert_eq!(sql.matches(",NO_ZERO_DATE,").count(), 1, "{sql}");
+            assert!(!sql.contains("NO_AUTO_VALUE_ON_ZERO"), "{sql}");
+            assert!(sql.ends_with("SET SESSION sql_mode = @dbx_export_sql_mode;"), "{sql}");
+        }
+        let both = export("date", json!([[0, "0000-00-00"]]));
+        assert!(both.contains(",NO_ZERO_DATE,") && both.contains(",NO_AUTO_VALUE_ON_ZERO"), "{both}");
+        for (column_type, value) in [("date", "2024-10-10"), ("date", "2000-01-01"), ("varchar(20)", "0000-00-00")] {
+            let sql = export(column_type, json!([[1, value]]));
+            assert!(!sql.contains("sql_mode"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_export_keeps_zero_date_defaults() {
+        let format = |ddl: &str, database_type| format_export_table_ddl(ddl, Some(database_type), Default::default());
+        let ddl = "CREATE TABLE `t` (`d` datetime NOT NULL DEFAULT '0000-00-00 00:00:00')";
+        let sql = format(ddl, DatabaseType::Mysql);
+        assert!(sql.starts_with("SET @dbx_export_sql_mode") && sql.contains(&format!("\n{ddl};\n")), "{sql}");
+        for (ddl, database_type) in [
+            ("CREATE TABLE `t` (`d` date NOT NULL DEFAULT '2024-10-10')", DatabaseType::Mysql),
+            ("CREATE TABLE t (d text DEFAULT '0000-00-00')", DatabaseType::Postgres),
+        ] {
+            assert_eq!(format(ddl, database_type), format!("{ddl};"));
         }
     }
 

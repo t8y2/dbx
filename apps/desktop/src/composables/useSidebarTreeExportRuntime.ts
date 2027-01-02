@@ -19,7 +19,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
-import { joinExportedDdls } from "@/lib/export/ddlExport";
+import { allowMysqlZeroDateDefaults, joinExportedDdls } from "@/lib/export/ddlExport";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { translateBackendError } from "@/i18n/backend-errors";
@@ -201,12 +201,15 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   function renderStructurePreview() {
     structurePreviewSql.value = joinExportedDdls(
       structureSource.map(({ ddl, databaseType, schema, identifierQuote }) =>
-        applyTableDdlPreviewPreferences(ddl, databaseType, structurePreviewDdlPreferences.value, {
-          dialect: sqlFormatDialectForDbType(databaseType),
-          schema,
-          quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
-          identifierQuote,
-        }),
+        allowMysqlZeroDateDefaults(
+          applyTableDdlPreviewPreferences(ddl, databaseType, structurePreviewDdlPreferences.value, {
+            dialect: sqlFormatDialectForDbType(databaseType),
+            schema,
+            quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+            identifierQuote,
+          }),
+          databaseType,
+        ),
       ),
     );
   }

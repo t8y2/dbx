@@ -705,3 +705,80 @@ async fn live_mysql_database_export_restores_zero_auto_increment_ids() {
             .to_vec()
     );
 }
+
+/// The default `sql_mode` refuses `0000-00-00`, both as a value and as a column default, so an
+/// export of a table that has them stopped at its `CREATE TABLE` or first row on restore.
+#[tokio::test]
+#[ignore = "requires a disposable MySQL endpoint"]
+async fn live_mysql_database_export_restores_zero_dates() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let connection_id = format!("live-mysql-export-zero-date-{suffix}");
+    let database = format!("dbx_export_zdate_{suffix}");
+    let dir = std::env::temp_dir().join(format!("dbx-live-mysql-export-zero-date-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
+
+    let test_result = async {
+        for sql in [
+            format!("CREATE DATABASE `{database}`"),
+            format!("SET SESSION sql_mode = ''; CREATE TABLE `{database}`.`orders` (id INT PRIMARY KEY AUTO_INCREMENT, day DATE NOT NULL DEFAULT '0000-00-00', shipped DATETIME NULL, seen TIMESTAMP NOT NULL DEFAULT '0000-00-00 00:00:00'); INSERT INTO `{database}`.`orders` VALUES (1, '2024-05-00', NULL, '2024-05-01 10:00:00'), (2, '2024-05-02', '0000-00-00 00:00:00', DEFAULT), (3, DEFAULT, '2024-05-03 00:00:00', DEFAULT); UPDATE `{database}`.`orders` SET id = 0 WHERE id = 3; SET SESSION sql_mode = DEFAULT"),
+        ] {
+            execute_sql_statement(&state, &connection_id, "", &sql, None, None).await?;
+        }
+        let file_path = dir.join("export.sql");
+        let export_request: DatabaseExportRequest = serde_json::from_value(serde_json::json!({
+            "exportId": format!("live-mysql-export-zero-date-{suffix}"), "connectionId": connection_id,
+            "database": database, "schema": database, "filePath": file_path,
+            "includeStructure": true, "includeData": true, "includeObjects": true,
+            "includeCreateDatabase": true, "failOnError": true, "batchSize": 1000
+        }))
+        .unwrap();
+        export_database_sql_core(&state, &export_request, |_| {}).await?;
+        execute_sql_statement(&state, &connection_id, "", &format!("DROP DATABASE `{database}`"), None, None).await?;
+        let import_request = SqlFileRequest {
+            txn_session_id: None,
+            execution_id: format!("live-mysql-import-zero-date-{suffix}"),
+            connection_id: connection_id.clone(),
+            database: String::new(),
+            schema: None,
+            file_path: file_path.to_string_lossy().to_string(),
+            continue_on_error: false,
+            selected_tables: None,
+            part_cooldown_ms: 0,
+            skip_relational_constraints: false,
+            failure_log_enabled: true,
+            resolve_includes: false,
+            mysql_disable_autocommit: false,
+            encoding: Default::default(),
+        };
+        execute_sql_file_path(&state, &import_request, &file_path, CancellationToken::new(), std::time::Instant::now(), |_| {})
+            .await?;
+        execute_sql_statement(
+            &state,
+            &connection_id,
+            &database,
+            "SELECT CONCAT_WS('|', id, CAST(day AS CHAR), COALESCE(CAST(shipped AS CHAR), 'NULL'), CAST(seen AS CHAR)) AS line FROM orders ORDER BY id",
+            None,
+            None,
+        )
+        .await
+    }
+    .await;
+    let cleanup =
+        execute_sql_statement(&state, &connection_id, "", &format!("DROP DATABASE `{database}`"), None, None).await;
+    std::fs::remove_dir_all(dir).unwrap();
+    let lines = test_result.unwrap().rows;
+    cleanup.unwrap();
+    assert_eq!(
+        lines,
+        [
+            ["0|0000-00-00|2024-05-03 00:00:00|0000-00-00 00:00:00"],
+            ["1|2024-05-00|NULL|2024-05-01 10:00:00"],
+            ["2|2024-05-02|0000-00-00 00:00:00|0000-00-00 00:00:00"],
+        ]
+        .map(|row| row.map(|cell| serde_json::json!(cell)).to_vec())
+        .to_vec()
+    );
+}

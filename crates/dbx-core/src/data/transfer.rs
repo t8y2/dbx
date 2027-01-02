@@ -3247,7 +3247,7 @@ async fn execute_sqlserver_identity_batch(
 
 /// Matches a quoted date literal whose month or day is zero (`'0000-00-00'`,
 /// `'2026-00-00'`, `'2026-05-00 10:00:00'`).
-static MYSQL_ZERO_DATE_LITERAL_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+pub(crate) static MYSQL_ZERO_DATE_LITERAL_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     Regex::new(r"'\d{4}-(?:00-\d{2}|\d{2}-00)\b").expect("valid MySQL zero date literal regex")
 });
 

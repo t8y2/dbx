@@ -3,7 +3,7 @@ import type { DatabaseType } from "@/types/database";
 import { isSystemDatabaseName, isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
-import { isPostgresDisplayTypeDatabase, postgresUdtTypeName } from "@/lib/database/postgresTypeDisplay";
+import { displayColumnDataType, isPostgresDisplayTypeDatabase } from "@/lib/database/postgresTypeDisplay";
 
 export type DictionaryPaper = "A4" | "A3" | "Letter" | "Legal";
 export type DictionaryOrientation = "portrait" | "landscape";
@@ -300,9 +300,9 @@ export function displayDictionaryTables(tables: DictionaryTable[], databaseType:
       return columns.every((column, index) => column === table.columns[index]) ? table : { ...table, columns };
     });
   }
-  if (!isPostgresDisplayTypeDatabase(databaseType)) return tables;
+  if (databaseType !== "gaussdb" && !isPostgresDisplayTypeDatabase(databaseType)) return tables;
   return tables.map((table) => ({
     ...table,
-    columns: table.columns.map((column) => ({ ...column, data_type: postgresUdtTypeName(column.data_type) })),
+    columns: table.columns.map((column) => ({ ...column, data_type: displayColumnDataType(databaseType, column.data_type) })),
   }));
 }

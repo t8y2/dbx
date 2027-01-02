@@ -45,18 +45,18 @@ jobs:
         run: |
           LEGACY_REPO="https://github.com/t8y2/dbx-agents.git"
           LEGACY_BASE_TAG="v0.2.33"
-          PREV_TAG=$(node --input-type=module -e '
-            import { previousAgentTag } from "./.github/scripts/agent-release-tags.mjs";
-            console.log(previousAgentTag(process.env.GITHUB_REF_NAME));
+          BASELINE=$(node --input-type=module -e '
+            import { agentBuildBaseline } from "./.github/scripts/agent-release-tags.mjs";
+            console.log(JSON.stringify(agentBuildBaseline(process.env.GITHUB_REF_NAME)));
           ')
+          PREV_TAG=$(jq -r .tag <<<"$BASELINE")
+          SUPERSEDES=$(jq -r .supersedes <<<"$BASELINE")
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             git merge-base --is-ancestor HEAD origin/main
-            if [[ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" != "$GITHUB_SHA" || -z "$PREV_TAG" ||
-                  "$(git rev-parse "refs/tags/$PREV_TAG^{commit}")" != "$(git rev-parse 'refs/tags/agents-latest^{commit}')" ]]; then
-              echo "::error::Recovery requires the original tag commit and its predecessor at agents-latest."
+            if [[ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" != "$GITHUB_SHA" || -z "$PREV_TAG" ]]; then
+              echo "::error::Recovery requires the original agent tag and a published baseline."
               exit 1
             fi
-            git merge-base --is-ancestor "$PREV_TAG" HEAD
             runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/agents-release.yml/runs?head_sha=$GITHUB_SHA&event=push")
             if [[ "$(jq -r --arg tag "$GITHUB_REF_NAME" 'any(.workflow_runs[]; .head_branch == $tag)' <<<"$runs")" != false ]]; then
               echo "::error::A push run already exists for $GITHUB_REF_NAME. Retry that run instead."
@@ -83,7 +83,7 @@ jobs:
           echo "Comparing $PREV_TAG..HEAD"
 
           PREVIOUS_RELEASE_MISSING=false
-          if [ "$SKIP_BUMP" != "true" ] && ! gh release view "$PREV_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$SUPERSEDES" != "true" ] && [ "$SKIP_BUMP" != "true" ] && ! gh release view "$PREV_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             PREVIOUS_RELEASE_MISSING=true
             echo "Previous release for $PREV_TAG is missing; all agent artifacts will be rebuilt from source."
           fi
@@ -96,6 +96,13 @@ jobs:
             ARGS+=(--prev-versions-file "$PREV_VERSIONS_FILE")
           fi
 
+          if [[ "$SUPERSEDES" == "true" ]]; then
+            registry_dir="$(mktemp -d)"
+            trap 'rm -rf "$registry_dir"' EXIT
+            gh release download "$PREV_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern agent-registry.json --dir "$registry_dir"
+            ARGS+=(--published-registry "$registry_dir/agent-registry.json")
+          fi
           node .github/scripts/bump-agent-versions.mjs "${ARGS[@]}"
 
       - name: Create agent version patch
@@ -251,89 +258,12 @@ jobs:
           name: oracle-native
           path: "release-native/dbx-agent-oracle-*"
 
-  # Oracle OCI（thick）变体：同一个 oracle-go 模块加上 `oci` 构建标记，用 CGO 链接
-  # Oracle 客户端，因此需要 gcc（MinGW-w64）与 Instant Client 的 SDK（头文件 + 导入库）。
-  # Instant Client 是分平台的，本任务只产出 Windows x64（当前 OCI 模式仅支持 Windows）。
   build-oracle-oci-native:
     needs: [bump-versions]
-    if: ${{ contains(fromJSON(needs.bump-versions.outputs.native_modules), 'oracle-oci') }}
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          # godror 需要 Go >= 1.25；thin 的 Windows 7 兼容线使用 go.mod（Go 1.20），OCI 变体使用独立的 go.oci.mod。
-          go-version: "1.27.x"
-          cache-dependency-path: agents/drivers/oracle-go/go.oci.sum
-      - name: Prepare MinGW-w64 and the Oracle Instant Client
-        shell: bash
-        run: |
-          cc="$(command -v gcc || true)"
-          if [ -z "$cc" ]; then
-            choco install mingw -y --no-progress
-            cc="$(ls /c/ProgramData/chocolatey/lib/mingw/tools/install/mingw64/bin/gcc.exe | head -1)"
-          fi
-          mkdir -p instantclient
-          # Oracle's CDN intermittently answers runner IPs with an HTML page
-          # (HTTP 200) instead of the archive; validate the zip magic and retry
-          # with diagnostics so a bad response fails loudly instead of
-          # surfacing later as "tar: This does not look like a tar archive".
-          fetch_ic() {
-            local name="$1" url="$2"
-            for attempt in 1 2 3; do
-              curl -fSL --retry 5 --retry-delay 5 --retry-all-errors -o "$name" "$url" || true
-              if [ "$(head -c 2 "$name" 2>/dev/null)" = "PK" ]; then
-                echo "$name: $(wc -c < "$name") bytes, zip magic OK (attempt $attempt)"
-                return 0
-              fi
-              echo "::warning::$name attempt $attempt was not a zip; first 200 bytes:"
-              head -c 200 "$name" 2>/dev/null || echo "(no file written)"
-              sleep 10
-            done
-            echo "::error::$name could not be downloaded as a valid zip after 3 attempts"
-            return 1
-          }
-          fetch_ic ic-basic.zip "https://download.oracle.com/otn_software/nt/instantclient/2326300/instantclient-basic-windows.x64-23.26.3.0.0.zip"
-          fetch_ic ic-sdk.zip "https://download.oracle.com/otn_software/nt/instantclient/2326300/instantclient-sdk-windows.x64-23.26.3.0.0.zip"
-          # Git-bash ships GNU tar, which cannot extract zip archives (bsdtar on
-          # macOS can, which is why this looked fine locally). Use 7-Zip from the
-          # runner image, falling back to PowerShell Expand-Archive.
-          extract_ic() {
-            if command -v 7z >/dev/null 2>&1; then
-              7z x -y -oinstantclient "$1" >/dev/null
-            else
-              powershell.exe -NoProfile -Command "Expand-Archive -Path '$1' -DestinationPath 'instantclient' -Force"
-            fi
-          }
-          extract_ic ic-basic.zip
-          extract_ic ic-sdk.zip
-          ic_dir="$(ls -d "${GITHUB_WORKSPACE}/instantclient"/instantclient_* | head -1)"
-          echo "MinGW gcc: $cc / Instant Client: $ic_dir"
-          {
-            echo "CGO_ENABLED=1"
-            echo "GOOS=windows"
-            echo "GOARCH=amd64"
-            echo "CC=${cc}"
-            echo "CGO_CFLAGS=-I${ic_dir}/sdk/include"
-            echo "CGO_LDFLAGS=-L${ic_dir}/sdk/lib/msvc"
-          } >> "$GITHUB_ENV"
-      - name: Test Oracle agent with the OCI build tag
-        shell: bash
-        working-directory: agents/drivers/oracle-go
-        run: go test -mod=readonly -modfile=go.oci.mod -tags oci ./...
-      - name: Build Oracle OCI agent (Windows x64)
-        shell: bash
-        working-directory: agents/drivers/oracle-go
-        run: |
-          mkdir -p ../../../release-native
-          output="../../../release-native/dbx-agent-oracle-oci-windows-x64.exe"
-          # OCI 变体使用独立的 go.oci.mod / go.oci.sum，避免将高版本 godror 引入 Go 1.20 的 thin 依赖图。
-          go build -mod=readonly -modfile=go.oci.mod -tags oci -trimpath -ldflags="-s -w" -o "$output" .
-          ls -lh ../../../release-native
-      - uses: actions/upload-artifact@v4
-        with:
-          name: oracle-oci-native
-          path: "release-native/dbx-agent-oracle-oci-*"
+    if: contains(fromJSON(needs.bump-versions.outputs.native_modules), 'oracle-oci')
+    uses: ./.github/workflows/oracle-oci-windows.yml
+    with:
+      upload_artifact: true
 
   build-xugu-native:
     needs: [bump-versions]
@@ -1505,7 +1435,7 @@ jobs:
         include:
           - jre-key: "21"
             java-version: "21"
-            modules: "java.base,java.sql,java.sql.rowset,java.naming,java.management,java.desktop,java.security.jgss,java.security.sasl,jdk.security.auth,jdk.security.jgss,jdk.charsets,jdk.unsupported,java.scripting,java.compiler,jdk.crypto.ec"
+            modules: "java.base,java.sql,java.sql.rowset,java.naming,java.management,java.desktop,java.security.jgss,java.security.sasl,jdk.security.auth,jdk.security.jgss,jdk.charsets,jdk.unsupported,java.scripting,java.compiler,jdk.crypto.ec,jdk.management,java.rmi,java.net.http,jdk.net,jdk.naming.dns"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -1824,7 +1754,7 @@ jobs:
           {
             "jres": {
               "21": {
-                "version": "21.0.12+kerberos.ec.2",
+                "version": "21.0.12+kerberos.ec.3",
                 "platforms": {
           ${JRE21_PLATFORMS}
                 }
@@ -2018,6 +1948,22 @@ jobs:
           echo "=== Release Notes ==="
           cat RELEASE_NOTES.md
 
+      - name: Verify the agent candidate is still current
+        env:
+          PREV_TAG: ${{ needs.bump-versions.outputs.prev_tag }}
+        run: |
+          git fetch origin --tags --force
+          node --input-type=module <<'CHECK'
+          import { agentReleaseTags, promotedAgentTag } from "./.github/scripts/agent-release-tags.mjs";
+
+          const { GITHUB_REF_NAME: candidate, PREV_TAG: baseline } = process.env;
+          const tags = agentReleaseTags();
+          const published = promotedAgentTag(tags);
+          if (tags[0] !== candidate || (published && published !== baseline && published !== candidate)) {
+            throw new Error("The agent candidate or its published baseline was superseded.");
+          }
+          CHECK
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
@@ -2062,35 +2008,6 @@ jobs:
           done
           echo "uploaded ${#missing[@]} assets in batches of $batch_size"
 
-      - name: Update agents-latest GitHub release
-        env:
-          GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        run: |
-          git tag -f agents-latest "$GITHUB_SHA"
-          git push origin refs/tags/agents-latest --force
-
-          if gh release view agents-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # agents-latest is only the stable registry entry point. Actual artifacts
-            # stay on the immutable agents-v* release referenced by the registry.
-            gh release view agents-latest --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
-              while IFS= read -r asset; do
-                [ "$asset" = "agent-registry.json" ] && continue
-                gh release delete-asset agents-latest "$asset" --repo "$GITHUB_REPOSITORY" --yes
-              done
-            gh release upload agents-latest release/agent-registry.json --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit agents-latest \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Agents latest" \
-              --notes "Moving entry point for the latest DBX agent registry. Artifacts are stored on the referenced versioned agents release." \
-              --latest=false
-          else
-            gh release create agents-latest release/agent-registry.json \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Agents latest" \
-              --notes "Moving entry point for the latest DBX agent registry. Artifacts are stored on the referenced versioned agents release." \
-              --latest=false
-          fi
-
       - name: Upload to R2
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -2112,12 +2029,6 @@ jobs:
             done
             return 1
           }
-          # Always upload the current registry.
-          retry aws s3 cp release/agent-registry.json \
-            "$R2_BUCKET/agents/agent-registry.json" \
-            --endpoint-url "$R2_ENDPOINT"
-          echo "Uploaded agent-registry.json"
-
           # Upload all single-driver packages concurrently. Package names carry
           # the driver version, so the size check makes a retry resume after a
           # transient R2 failure instead of re-uploading every driver again.
@@ -2137,6 +2048,11 @@ jobs:
             --endpoint-url "$R2_ENDPOINT"
           echo "Uploaded JRE packages"
 
+          # Publish the index after the packages it references are available.
+          retry aws s3 cp release/agent-registry.json \
+            "$R2_BUCKET/agents/agent-registry.json" \
+            --endpoint-url "$R2_ENDPOINT"
+
       - name: Purge cached agent registry
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -2144,6 +2060,38 @@ jobs:
         run: |
           bash .github/scripts/purge-cloudflare-cache.sh \
             https://dl.dbxio.com/agents/agent-registry.json
+
+      - name: Update agents-latest GitHub release
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          previous_ref="$(git rev-parse --verify --quiet refs/tags/agents-latest || true)"
+
+          if gh release view agents-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # agents-latest is only the stable registry entry point. Actual artifacts
+            # stay on the immutable agents-v* release referenced by the registry.
+            gh release view agents-latest --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
+              while IFS= read -r asset; do
+                [ "$asset" = "agent-registry.json" ] && continue
+                gh release delete-asset agents-latest "$asset" --repo "$GITHUB_REPOSITORY" --yes
+              done
+            gh release upload agents-latest release/agent-registry.json --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit agents-latest \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Agents latest" \
+              --notes "Moving entry point for the latest DBX agent registry. Artifacts are stored on the referenced versioned agents release." \
+              --latest=false
+          else
+            gh release create agents-latest release/agent-registry.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Agents latest" \
+              --notes "Moving entry point for the latest DBX agent registry. Artifacts are stored on the referenced versioned agents release." \
+              --target "$GITHUB_SHA" --latest=false
+            previous_ref="$GITHUB_SHA"
+          fi
+          git tag -f agents-latest "$GITHUB_SHA"
+          git push --force-with-lease="refs/tags/agents-latest:$previous_ref" origin refs/tags/agents-latest
 
   sync-release-to-cnb:
     name: Sync agents releases to CNB

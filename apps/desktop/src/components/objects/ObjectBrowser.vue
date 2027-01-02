@@ -8,6 +8,8 @@ import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineChangeSql, parseMysqlTableEn
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
+import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import DatabaseActionsMenu from "@/components/objects/DatabaseActionsMenu.vue";
@@ -207,7 +209,6 @@ import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
 import { copyToClipboard, eventTargetAllowsAppClipboardShortcut, eventTargetUsesNativeClipboard } from "@/lib/common/clipboard";
-import { encodeSpreadsheetTsvCell } from "@/lib/common/spreadsheetTsv";
 import { formatRowsAsSpreadsheetTsv } from "@/lib/common/tableClipboard";
 import {
   defaultPasteTableMode,
@@ -253,6 +254,8 @@ import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
+import { ADVANCED_COLUMN_COPY_SHORTCUT, buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
+import { columnLengthPrecisionForColumn } from "@/lib/table/tableStructureEditorState";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
@@ -293,12 +296,14 @@ import { visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
 import { createSidePanelRequestGuard } from "@/lib/table/sidePanelRequestGuard";
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
+import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { cacheObjectBrowserRows, createObjectBrowserRowsCacheWriteToken, getCachedObjectBrowserRowsForScaffold, type ObjectBrowserRowsCacheScope, type ObjectBrowserRowsCacheWriteToken } from "@/lib/table/objectBrowserRowsCache";
 import { createObjectBrowserRowsLoadGuard, type ObjectBrowserRowsLoadHandle } from "@/lib/table/objectBrowserRowsLoadGuard";
 import { metadataLoadBudgetMs, waitForMetadata } from "@/lib/metadata/metadataLoadBudget";
 import { shareObjectBrowserRead } from "@/lib/table/objectBrowserPendingReads";
-import { loadObjectDdl, type ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
+import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
+import type { ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { invalidateObjectDdl, invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
@@ -521,9 +526,16 @@ const tableColumnsLoading = ref(false);
 const tableColumnsLoaded = ref(false);
 const rawTableDdlContent = ref("");
 // #16698: this panel owns its DDL switches; the editor settings only seed them.
-const ddlPreferences = ref<DdlTextPreferences>(props.initialDdlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(props.initialDdlPreferences ?? settingsStore.editorSettings));
 watch(ddlPreferences, (preferences) => emit("ddlPreferencesChange", preferences));
-const tableDdlContent = computed(() => applyTableDdlPreviewPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
+const tableDdlContent = computed(() =>
+  applyTableDdlPreviewPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value, {
+    dialect: sqlFormatDialectForDbType(effectiveDatabaseType.value),
+    schema: sidePanelRow.value?.schema || selectedSchema.value || undefined,
+    quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+  }),
+);
 const tableDdlLoading = ref(false);
 const tableDdlLoaded = ref(false);
 let tableDdlRequestId = 0;
@@ -702,15 +714,19 @@ function toggleTableDdlWordWrap() {
   });
 }
 
+const tableStructureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
+
 function tableInfoColumnType(dataType: string): string {
   if (isGaussdbM.value) {
     return gaussdbMTypeDisplayName(dataType);
   }
   // PostgreSQL metadata reports format_type() spellings; show pg_type.typname
   // (udt_name) so the column list agrees with query-result types (#15861).
-  return displayColumnDataType(effectiveDatabaseType.value, dataType);
+  // Use the structure/metadata dialect here (the same computed feeds
+  // length/precision) so both cells share one basis; for gbase,
+  // displayColumnDataType preserves the raw spelling just like mysql.
+  return displayColumnDataType(tableStructureDatabaseType.value, dataType);
 }
-const tableStructureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
 const sourceEditableText = ref("");
 const sourceDraft = ref("");
 const sourceSaving = ref(false);
@@ -1960,18 +1976,32 @@ function onTableInfoColumnContextMenu(name: string, event: MouseEvent, openMenu:
 }
 
 function copyTableInfoColumnDetails() {
-  const ordered = sortedTableColumns.value.filter((column) => selectedTableInfoColumns.value.includes(column.name));
-  if (ordered.length === 0) return;
-  const headers = ["#", t("grid.columnName"), t("grid.columnType"), t("grid.tableInfoNullable"), t("structureEditor.defaultValue"), t("grid.columnComment")];
-  const rows = ordered.map((column) => [String(sortedTableColumns.value.findIndex((item) => item.name === column.name) + 1), column.name, tableInfoColumnType(column.data_type), column.is_nullable ? "YES" : "NO", tableColumnDefaultDisplayValue(column.column_default), column.comment ?? ""]);
-  const text = [headers, ...rows].map((row) => row.map(encodeSpreadsheetTsvCell).join("\t")).join("\n");
+  const databaseType = tableStructureDatabaseType.value;
+  const rows = sortedTableColumns.value.flatMap((column, position) =>
+    selectedTableInfoColumns.value.includes(column.name)
+      ? [
+          {
+            index: position + 1,
+            name: column.name,
+            type: tableInfoColumnType(column.data_type),
+            nullable: column.is_nullable,
+            defaultValue: tableColumnDefaultDisplayValue(column.column_default),
+            comment: column.comment ?? "",
+            lengthPrecision: columnLengthPrecisionForColumn(column, databaseType),
+            primaryKey: column.is_primary_key,
+          },
+        ]
+      : [],
+  );
+  if (rows.length === 0) return;
+  const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
   void copyToClipboard(text)
     .then(() => toast(t("contextMenu.copyAdvancedInfo"), 2000))
     .catch((error) => toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000));
 }
 
 function tableInfoColumnContextMenuItems(): ContextMenuItem[] {
-  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: "Ctrl+Shift+C", action: copyTableInfoColumnDetails }];
+  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: ADVANCED_COLUMN_COPY_SHORTCUT, action: copyTableInfoColumnDetails }];
 }
 
 function onTableInfoColumnsCopy(event: ClipboardEvent) {
@@ -2240,10 +2270,14 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
   tableDdlLoading.value = true;
   let loadedSuccessfully = false;
   try {
-    const { ddl } = await sidePanelGuard.wait(epoch, loadObjectDdl(request, { force }), metadataLoadBudgetMs(props.connection.query_timeout_secs));
+    const ddl = await loadDdlViewerSource(request, {
+      force,
+      waitForRead: (promise) => sidePanelGuard.wait(epoch, promise, metadataLoadBudgetMs(props.connection.query_timeout_secs)),
+    });
     if (sidePanelGuard.isStale(epoch) || requestId !== tableDdlRequestId) return;
     const formatDialect = sqlFormatDialectForDbType(effectiveDatabaseType.value);
-    const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, effectiveDatabaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
+    const keepSchema = supportsDdlSchemaPreference(effectiveDatabaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName;
+    const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, effectiveDatabaseType.value, keepSchema, props.database, props.catalog, request.explicitOwner, settingsStore.editorSettings.generateSqlQuoteIdentifiers, connectionStore.connectionIdentifierQuote?.(props.connection.id));
     rawTableDdlContent.value = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, ddlQuoteFoldingDialect.value);
     loadedSuccessfully = true;
   } catch (e: any) {
@@ -4504,7 +4538,19 @@ async function confirmBatchEmptyTables() {
 
 async function exportStructure(row: ObjectBrowserRow) {
   try {
-    const content = await objectBrowserStructureExport(row, { connectionId: props.connection.id, database: props.database, selectedSchema: selectedSchema.value, catalog: props.catalog, databaseType: effectiveDatabaseType.value }, ddlPreferences.value);
+    const content = await objectBrowserStructureExport(
+      row,
+      {
+        connectionId: props.connection.id,
+        database: props.database,
+        selectedSchema: selectedSchema.value,
+        catalog: props.catalog,
+        databaseType: effectiveDatabaseType.value,
+        quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+        identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+      },
+      ddlPreferences.value,
+    );
     await saveFileContent(content, `${row.name}.sql`, "SQL", "sql");
   } catch (e: any) {
     console.error("Export structure failed:", e);
@@ -8472,7 +8518,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
               </Button>
             </template>
           </div>
-          <div v-if="tableInfoTab === 'ddl' && (effectiveDatabaseType === 'oracle' || effectiveDatabaseType === 'oceanbase-oracle')" class="border-b px-3 py-2">
+          <div v-if="tableInfoTab === 'ddl' && (supportsDdlStoragePreference(effectiveDatabaseType) || supportsDdlSchemaPreference(effectiveDatabaseType))" class="border-b px-3 py-2">
             <DdlStorageToggle :database-type="effectiveDatabaseType" :disabled="tableDdlLoading" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
           </div>
           <p v-if="propertyFocus && (tableInfoTab === 'indexes' || tableInfoTab === 'relations')" class="break-all border-b px-3 py-2 font-mono text-sm text-muted-foreground">{{ propertyFocus.owner }}.{{ propertyFocus.name }}</p>
@@ -8588,7 +8634,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <span v-if="index.index_type" class="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">{{ index.index_type }}</span>
                     </div>
                     <div class="mt-2 font-mono text-[11px] text-muted-foreground break-all">
-                      {{ index.columns.map((column, columnIndex) => column + (index.key_directions?.[columnIndex]?.toUpperCase() === "DESC" ? " DESC" : "")).join(", ") }}
+                      {{ formatIndexKeys(index.columns, index.key_directions) }}
                     </div>
                   </div>
                 </div>

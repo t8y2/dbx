@@ -2669,7 +2669,7 @@ pub fn run() {
             if !temporary {
                 let app_identifier = app.config().identifier.clone();
                 let backups = tauri::async_runtime::block_on(async {
-                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
+                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier).await
                 });
                 match backups {
                     Ok(backups) => {
@@ -2891,6 +2891,9 @@ pub fn run() {
             commands::ai::ai_resolve_model_effort,
             commands::ai::save_ai_config,
             commands::ai::load_ai_config,
+            commands::ai::load_web_search_config,
+            commands::ai::load_web_search_status,
+            commands::ai::save_web_search_config,
             commands::ai::save_ai_provider_config,
             commands::ai::load_ai_provider_configs,
             commands::ai::save_ai_chat_selection,
@@ -3083,6 +3086,21 @@ pub fn run() {
             commands::plugin_file::plugin_file_read,
             commands::plugin_file::plugin_file_write,
             commands::plugin_file::plugin_file_close,
+            commands::plugin_file::plugin_file_pick_folder,
+            commands::plugin_file::plugin_file_recent_folders,
+            commands::plugin_file::plugin_file_forget_folder_grant,
+            commands::plugin_file::plugin_file_open_folder_ref,
+            commands::plugin_file::plugin_file_folder_close_all,
+            commands::plugin_file::plugin_file_folder_close_session,
+            commands::plugin_file::plugin_file_folder_list,
+            commands::plugin_file::plugin_file_folder_read_text,
+            commands::plugin_file::plugin_file_folder_read_binary,
+            commands::plugin_file::plugin_file_folder_open_entry,
+            commands::plugin_file::plugin_file_folder_write_text,
+            commands::plugin_file::plugin_file_folder_write_editor_entry,
+            commands::plugin_file::plugin_file_folder_inspect_entry,
+            commands::plugin_file::plugin_file_folder_write_binary,
+            commands::plugin_file::plugin_file_folder_close,
             commands::plugin_media::plugin_media_open,
             commands::plugin_media::plugin_media_close,
             commands::plugin_storage::plugin_ui_storage_get,

@@ -8,6 +8,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "fkey",
   "trigger",
   "constraint",
+  "partition",
+  "subpartition",
   "event",
   "procedure",
   "function",
@@ -44,6 +46,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "database-job-admin",
   "saved-sql-file",
   "table-search-control",
+  "nacos-namespace-search-control",
   "load-more",
   "extension",
   "datafile",
@@ -51,7 +54,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
 
 // Controls stay viewport-sized. Names, including connections and groups, may
 // contribute their natural width when the user allows horizontal scrolling.
-const nonNaturalWidthTypes: Set<TreeNodeType> = new Set(["table-search-control", "load-more"]);
+const nonNaturalWidthTypes: Set<TreeNodeType> = new Set(["table-search-control", "nacos-namespace-search-control", "load-more"]);
 
 const emptyContainerTypes: Set<TreeNodeType> = new Set(["connection-group", "table-vgroup", "redis-db", "saved-sql-root", "saved-sql-folder", "type"]);
 
@@ -165,6 +168,10 @@ export function sidebarTreeNodeComment(node: TreeNode, showConnectionNotes: bool
     return typeof comment === "string" && comment ? comment : null;
   }
   return node.comment || null;
+}
+
+export function sidebarTreeCommentBelowName(node: TreeNode): boolean {
+  return (node.type === "table" || node.type === "view" || node.type === "materialized_view") && !!node.comment?.trim();
 }
 
 export function isSidebarCommentSupportedType(type: TreeNodeType): boolean {

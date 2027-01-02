@@ -1687,11 +1687,26 @@ export async function getTableDisplayDdl(connectionId: string, database: string,
   return get(`/api/schema/ddl?${qs({ connection_id: connectionId, database, schema, table, object_type: objectType, catalog, include_postgres_access: true, separate_indexes: separateIndexes || undefined, explicit_owner: explicitOwner })}`);
 }
 
+export async function getOpenGaussIntervalPartitionSnapshot(connectionId: string, database: string, schema: string, table: string): Promise<string> {
+  return get(`/api/schema/ddl?${qs({ connection_id: connectionId, database, schema, table, interval_partition_snapshot_only: true })}`);
+}
+
 export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): Promise<SchemaDiffPreparation> {
   return schemaDiffPreparationFromWire(await post<SchemaDiffPreparationWire>("/api/schema-diff/prepare", schemaDiffPreparationToWire(options)));
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return post("/api/schema-diff/generate-sync-sql", {
     diffs,
     databaseType,
@@ -1702,6 +1717,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 
@@ -2513,7 +2529,8 @@ export async function analyzeEditableQueryEditability(sql: string): Promise<Quer
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return post("/api/query/prepare-data-grid-save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return post("/api/query/prepare-data-grid-save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {
@@ -2710,6 +2727,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const res = await fetch(apiUrl("/api/ai/agent-stream"), {
     method: "POST",
@@ -2732,6 +2750,7 @@ export async function aiAgentStream(
       // exposed to it (there is no request field on that route either).
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     }),
     signal,
   });
@@ -2781,6 +2800,18 @@ export async function aiAgentStream(
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
   return post("/api/ai/config", { config });
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return get("/api/ai/web-search-config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return get("/api/ai/web-search-status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return post("/api/ai/web-search-config", { config });
 }
 
 export async function saveAiProviderConfig(provider: string, config: AiConfig): Promise<void> {
@@ -4150,9 +4181,19 @@ export async function exportDatabaseSql(request: DatabaseExportRequest, onProgre
     await new Promise<void>((resolve, reject) => {
       const es = new EventSource(apiUrl(`${base}/progress/${suffix}`));
       let settled = false;
+      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      const failConnection = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(reconnectTimer);
+        es.close();
+        reject(new Error("Export SSE connection failed. The server export may still be running."));
+      };
       es.onmessage = (e) => {
         const progress: ExportProgress & { generation: string } = JSON.parse(e.data);
         if (settled || progress.exportId !== request.exportId || progress.generation !== generation) return;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
         onProgress(progress);
         if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled" || progress.status === "Unknown") {
           settled = true;
@@ -4168,9 +4209,14 @@ export async function exportDatabaseSql(request: DatabaseExportRequest, onProgre
         }
       };
       es.onerror = () => {
-        settled = true;
-        es.close();
-        reject(new Error("Export SSE connection failed"));
+        if (settled) return;
+        // EventSource retries the same generation and the server replays its latest
+        // progress. Bound each outage without imposing a limit on the export itself.
+        if (es.readyState === EventSource.CONNECTING) {
+          reconnectTimer ??= setTimeout(failConnection, 120_000);
+        } else {
+          failConnection();
+        }
       };
     });
   } finally {
@@ -6465,6 +6511,70 @@ export async function writePluginLocalFileChunk(_pluginId: string, _handleId: st
 
 export async function closePluginLocalFile(_pluginId: string, _handleId: string): Promise<void> {
   throw new Error("Plugin local file access is not available in the web backend");
+}
+
+export async function pickPluginLocalFolder(_pluginId: string, _sessionId: string, _readOnly?: boolean, _defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+  throw new Error("Plugin folder picking is not available in the web backend");
+}
+
+export async function listPluginLocalFolder(_pluginId: string, _folderHandleId: string, _options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: Array<{ name: string; relativePath: string; kind: "file" | "directory"; size?: number; modifiedAt?: number }>; truncated: boolean }> {
+  throw new Error("Plugin folder enumeration is not available in the web backend");
+}
+
+export async function readPluginLocalFolderText(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<string> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function readPluginLocalFolderBinary(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<string> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function readPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string, _maxSizeBytes?: number, _encoding?: string): Promise<never> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function inspectPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileStatus> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function writePluginLocalFolderText(_pluginId: string, _folderHandleId: string, _relativePath: string, _content: string, _create = true): Promise<void> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function writePluginLocalFolderEditorEntry(
+  _pluginId: string,
+  _folderHandleId: string,
+  _relativePath: string,
+  _content: string,
+  _encoding = "auto",
+  _options: { expectedContentHash?: string; expectedMissing?: boolean } = {},
+): Promise<import("@/lib/backend/tauri").ExternalSqlFileWriteResult> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function closePluginLocalFolder(_pluginId: string, _folderHandleId: string): Promise<void> {
+  throw new Error("Plugin folder handle is not available in the web backend");
+}
+
+export async function writePluginLocalFolderBinary(_pluginId: string, _folderHandleId: string, _relativePath: string, _dataBase64: string, _create = true, _offset?: number): Promise<void> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function recentPluginLocalFolders(_pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>> {
+  return [];
+}
+
+export async function forgetPluginLocalFolderGrant(_pluginId: string, _reference: string): Promise<boolean> {
+  return false;
+}
+
+export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string, _sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }> {
+  // Folder grants are a desktop host capability; the web build never wires this.
+  throw new Error("Plugin folder reopening is unavailable in the web build");
+}
+
+export async function closePluginSessionFolders(_pluginId: string, _sessionId: string): Promise<number> {
+  return 0;
 }
 
 export async function openPluginMedia(_pluginId: string, _method: string, _params: Record<string, unknown>): Promise<string> {

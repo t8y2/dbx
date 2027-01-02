@@ -725,9 +725,45 @@ pub async fn kv_put_core_with_options(
     connection_id: &str,
     key: &str,
     value: KvValue,
-    options: KvPutOptions,
+    mut options: KvPutOptions,
 ) -> Result<KvPutResponse, String> {
     let required_capabilities = kv_put_required_capabilities(&options);
+    if options.preserve_lease == Some(true)
+        && (options.expected_mod_revision.is_some() || options.expected_create_revision.is_some())
+        && agent_kv_key(state, connection_id).await == Some("etcd")
+    {
+        if options.lease.is_some() || options.ttl.is_some() {
+            return Err("lease, ttl, and preserveLease cannot be specified together".into());
+        }
+        // Released agents check the revision of their own read, not the caller's predicate.
+        // Attach that read's lease explicitly and guard the write with its revision.
+        let current = kv_get_core_with_options(
+            state,
+            connection_id,
+            key,
+            KvGetOptions { key_bytes: options.key_bytes.clone(), metadata_only: Some(true), ..Default::default() },
+        )
+        .await?
+        .metadata
+        .ok_or("Cannot preserve lease: key does not exist or has no lease")?;
+        let lease = current
+            .lease
+            .filter(|lease| lease.as_str().parse::<i64>().is_ok_and(|lease| lease > 0))
+            .ok_or("Cannot preserve lease: key does not exist or has no lease")?;
+        let revision = current.mod_revision.ok_or("Cannot preserve lease: key has no modification revision")?;
+        if let Some(expected) = options.expected_mod_revision.as_ref() {
+            let expected = expected
+                .as_str()
+                .parse::<i64>()
+                .map_err(|_| "ETCD_INVALID_EXPECTEDMODREVISION: a signed 64-bit integer is required")?;
+            if revision.as_str().parse::<i64>().ok() != Some(expected) {
+                return Err(normalize_agent_kv_error("ETCD_CAS_CONFLICT", AgentKvMethod::Put, false));
+            }
+        }
+        options.expected_mod_revision = Some(revision);
+        options.lease = Some(lease);
+        options.preserve_lease = None;
+    }
     call_agent_kv(
         state,
         connection_id,
@@ -1723,6 +1759,46 @@ async fn ensure_agent_kv_pool(state: &AppState, connection_id: &str) -> Result<(
     state.get_or_create_pool(connection_id, None).await.map(|_| ())
 }
 
+/// The 64-bit numbers of a request as JSON numbers. `KvInt64` writes text for JavaScript, and
+/// released etcd agents take a text for a missing value: they write without comparing the
+/// revision, and without the lease.
+fn with_numbers(mut params: serde_json::Value, etcd_v2: bool) -> Result<serde_json::Value, String> {
+    const NUMBERS: [&str; 8] = [
+        "revision",
+        "startRevision",
+        "endRevision",
+        "expectedModRevision",
+        "expectedCreateRevision",
+        "lease",
+        "id",
+        "ttl",
+    ];
+    if let Some(fields) = params.as_object_mut() {
+        for name in NUMBERS {
+            if let Some(field) = fields.get_mut(name) {
+                if field.is_null() {
+                    continue;
+                }
+                let number = field.as_i64().or_else(|| field.as_str()?.parse::<i64>().ok()).ok_or_else(|| {
+                    format!("ETCD_INVALID_{}: a signed 64-bit integer is required", name.to_ascii_uppercase())
+                })?;
+                if etcd_v2 && name == "expectedModRevision" && number <= 0 {
+                    return Err("ETCD_INVALID_EXPECTEDMODREVISION: a positive integer is required for etcd v2".into());
+                }
+                *field = number.into();
+            }
+        }
+    }
+    Ok(params)
+}
+
+async fn agent_kv_key(state: &AppState, connection_id: &str) -> Option<&'static str> {
+    let configs = state.configs.read().await;
+    configs
+        .get(connection_id)
+        .and_then(|config| crate::agent_catalog::agent_key(&config.db_type, config.driver_profile.as_deref()))
+}
+
 async fn call_agent_kv<T: serde::de::DeserializeOwned + Send + 'static>(
     state: &AppState,
     connection_id: &str,
@@ -1730,18 +1806,18 @@ async fn call_agent_kv<T: serde::de::DeserializeOwned + Send + 'static>(
     params: serde_json::Value,
     required_capabilities: Vec<AgentCapability>,
 ) -> Result<T, String> {
+    let agent_key = agent_kv_key(state, connection_id).await;
+    let params = match agent_key {
+        Some("etcd") => with_numbers(params, false)?,
+        Some("etcd2") => with_numbers(params, true)?,
+        _ => params,
+    };
     let create_only_write = method == AgentKvMethod::Put
         && params
             .get("expectedCreateRevision")
             .is_some_and(|value| value.as_str() == Some("0") || value.as_i64() == Some(0));
     ensure_agent_kv_pool(state, connection_id).await?;
 
-    let agent_key = {
-        let configs = state.configs.read().await;
-        configs
-            .get(connection_id)
-            .and_then(|config| crate::agent_catalog::agent_key(&config.db_type, config.driver_profile.as_deref()))
-    };
     let client = {
         let pool_handle = state.pool_handle(connection_id).await;
         match pool_handle.as_ref() {
@@ -1913,6 +1989,97 @@ fn strip_agent_rpc_error_prefix(error: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_get_the_numbers_of_a_request_as_numbers() {
+        let params = kv_put_params_with_options(
+            "/app/42",
+            KvValue { encoding: KvValueEncoding::Utf8, data: "7".into() },
+            KvPutOptions {
+                lease: Some(KvInt64(i64::MAX.to_string())),
+                expected_mod_revision: Some(43.into()),
+                expected_create_revision: Some(0.into()),
+                ..KvPutOptions::default()
+            },
+        );
+        assert_eq!(params["expectedModRevision"], "43");
+        let sent = with_numbers(params, false).unwrap();
+        assert_eq!(sent["expectedModRevision"], 43);
+        assert_eq!(sent["expectedCreateRevision"], 0);
+        assert_eq!(sent["lease"], i64::MAX);
+        assert_eq!(sent["key"], "/app/42");
+        assert_eq!(sent["value"]["data"], "7");
+    }
+
+    #[test]
+    fn every_number_of_an_etcd_request_is_sent_as_a_number() {
+        let number = || Some(KvInt64::from(42));
+        let requests = [
+            kv_list_prefix_params_with_range_options(
+                "/app/",
+                100,
+                None,
+                None,
+                KvRangeOptions { revision: number(), include_values: None },
+            ),
+            kv_get_params_with_options("/app/a", KvGetOptions { revision: number(), ..Default::default() }),
+            serde_json::to_value(KvDeleteRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                expected_mod_revision: number(),
+            })
+            .unwrap(),
+            serde_json::to_value(KvRenameRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                new_key: "/app/b".into(),
+                expected_mod_revision: number(),
+            })
+            .unwrap(),
+            serde_json::to_value(KvHistoryRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                start_revision: number(),
+                end_revision: number(),
+                limit: 10,
+            })
+            .unwrap(),
+            serde_json::to_value(EtcdWatchStartRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                scope: "key".into(),
+                start_revision: number(),
+                include_prev_kv: false,
+            })
+            .unwrap(),
+            serde_json::json!({ "revision": number() }),
+            serde_json::json!({ "id": number() }),
+            // The lease dialog sends the text of its input.
+            serde_json::json!({ "ttl": "42" }),
+        ];
+        for request in requests {
+            assert!(request.to_string().contains(r#""42""#), "{request}");
+            let sent = with_numbers(request, false).unwrap();
+            assert!(!sent.to_string().contains(r#""42""#), "{sent}");
+        }
+        // Nothing else of a request changes, also when it looks like a number.
+        let other = serde_json::json!({ "key": "42", "value": { "encoding": "utf8", "data": "42" }, "watchId": "42" });
+        assert_eq!(with_numbers(other.clone(), false).unwrap(), other);
+    }
+
+    #[test]
+    fn invalid_agent_predicates_are_rejected_before_sending() {
+        for value in [serde_json::json!("9223372036854775808"), serde_json::json!(u64::MAX), serde_json::json!("wrong")]
+        {
+            let params = serde_json::json!({ "expectedModRevision": value });
+            assert!(with_numbers(params, false).is_err());
+        }
+        let params = serde_json::json!({ "expectedModRevision": "0" });
+        assert!(with_numbers(params.clone(), true).is_err());
+        assert_eq!(with_numbers(params, false).unwrap()["expectedModRevision"], 0);
+        let create = serde_json::json!({ "expectedCreateRevision": "0" });
+        assert_eq!(with_numbers(create, true).unwrap()["expectedCreateRevision"], 0);
+    }
 
     #[test]
     fn serializes_kv_list_prefix_params() {

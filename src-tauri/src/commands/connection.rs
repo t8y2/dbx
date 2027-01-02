@@ -21,7 +21,6 @@ use dbx_core::models::connection::{
     ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
     OracleConnectVariant,
 };
-pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
 
 const MONGO_LEGACY_DRIVER_PROFILE: &str = "mongodb-legacy";
@@ -316,6 +315,50 @@ mod tests {
             .unwrap()
             .iter()
             .all(|loaded| loaded.db_type == DatabaseType::Jdbc));
+    }
+
+    #[tokio::test]
+    async fn tauri_load_connections_isolates_corrupted_app_state_during_visibility_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let storage = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "isolated-desktop-conn",
+            "name": "Desktop Saved DB",
+            "db_type": "mysql",
+            "host": "127.0.0.1",
+            "port": 3306,
+            "username": "root",
+            "password": "desktop-password",
+            "save_password": true
+        }))
+        .unwrap();
+        storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        storage.save_editor_settings(&serde_json::json!({ "fontSize": 14 })).await.unwrap();
+        drop(storage);
+
+        dbx_core::persistence::test_storage::corrupt_table_root_page(&db_path, "app_state");
+        // Hold another WAL connection open so on-disk recovery defers and
+        // `load_connections` directly exercises runtime fault isolation.
+        let _holder = dbx_core::persistence::test_storage::open_external_wal_holder(&db_path);
+
+        let reopened = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+        assert!(
+            dbx_core::storage::is_sqlite_corruption_error(
+                &reopened.migrate_sidebar_user_admin_visibility(false).await.unwrap_err()
+            ),
+            "expected app_state migration itself to report SQLite corruption"
+        );
+        let state = Arc::new(AppState::new_with_plugin_dir(reopened, dir.path().join("plugins")));
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+
+        let loaded = super::load_connections(app.state::<Arc<AppState>>(), Some(false)).await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].config.id, "isolated-desktop-conn");
+        assert_eq!(loaded[0].config.name, "Desktop Saved DB");
     }
 
     #[tokio::test]
@@ -1744,7 +1787,15 @@ pub async fn load_connections(
     legacy_sidebar_show_user_admin: Option<bool>,
 ) -> Result<Vec<ConnectionResponse>, String> {
     if let Some(visible) = legacy_sidebar_show_user_admin {
-        state.storage.migrate_sidebar_user_admin_visibility(visible).await?;
+        if let Err(error) = state.storage.migrate_sidebar_user_admin_visibility(visible).await {
+            if dbx_core::storage::is_sqlite_corruption_error(&error) {
+                log::warn!(
+                    "Skipping sidebar user-admin visibility migration because local app_state is corrupted: {error}"
+                );
+            } else {
+                return Err(error);
+            }
+        }
     }
     load_connection_responses(state.inner()).await
 }
@@ -1795,16 +1846,6 @@ pub async fn delete_table_vgroups_for_connection(
     state.storage.delete_table_vgroups_for_connection(&connection_id).await
 }
 
-fn sqlite_extension_specs_from_config(config: &ConnectionConfig) -> Vec<db::sqlite::SqliteExtensionSpec> {
-    db::sqlite::sqlite_extension_specs_from_url_params(config.url_params.as_deref())
-        .into_iter()
-        .map(|mut extension| {
-            extension.path = expand_tilde(&extension.path);
-            extension
-        })
-        .collect()
-}
-
 // Thin wrapper for the test suite below: production callers all go through
 // `connect_sqlite_from_config_with_state` with a real AppState.
 #[cfg(test)]
@@ -1824,18 +1865,7 @@ async fn connect_sqlite_from_config_with_state(
         return Ok(db::sqlite::SqliteHandle::from_worker(worker));
     }
 
-    let sqlite_path = expand_tilde(&config.host);
-    db::sqlite::validate_persistent_attachments(&sqlite_path, &config.password, !config.attached_databases.is_empty())?;
-    let pool = db::sqlite::connect_path_with_cipher_key_and_extensions(
-        &sqlite_path,
-        &config.password,
-        sqlite_extension_specs_from_config(config),
-    )
-    .await?;
-    for attached in &config.attached_databases {
-        db::sqlite::attach_database(&pool, &attached.name, &expand_tilde(&attached.path))?;
-    }
-    Ok(pool)
+    db::sqlite::connect_local(config).await
 }
 
 async fn test_redis_connection(
@@ -2084,6 +2114,7 @@ async fn test_connection_with_info_impl(
                     .await
                     {
                         Ok(pool) => {
+                            database_info = db::sqlite::database_connection_info(&pool).await.ok().flatten();
                             pool.shutdown().await;
                             Ok("Connection successful".to_string())
                         }
@@ -2704,6 +2735,7 @@ async fn connect_db_inner(
         state.remove_connection_pools_detached_checked(&id).await?;
     }
     drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&id)).await;
+    let lifecycle = state.connection_lifecycle_snapshot(&id);
     let prepared = state.connection_endpoint_attempt(&id, &db_config).await?;
     let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state.inner(), &id, &prepared);
     let result = async {
@@ -3164,7 +3196,8 @@ async fn connect_db_inner(
         Ok(ConnectionConnectResult { id: id.clone(), oracle_connect_variant })
     }
     .await;
-    if result.is_err() {
+    if let Err(ref error) = result {
+        state.record_pool_auth_failure_if_current(&id, &id, &lifecycle, Some(attempt), error).await;
         state.reset_connection_transport_if_current(&id, &prepared.stamp).await;
     }
     cancellation.disarm();

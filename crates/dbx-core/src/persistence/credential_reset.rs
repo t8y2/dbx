@@ -56,6 +56,10 @@ impl Storage {
         let supported = cfg!(target_os = "windows");
         #[cfg(test)]
         let supported = supported || matches!(self.secret_key_policy, SecretKeyPolicy::TestDataDir);
+        // `NotRequired` is terminal like `Succeeded`: a profile with no legacy
+        // data can still hold ciphertext written by an earlier run whose key is
+        // now gone (#18353), and blocking reset there leaves no recovery path.
+        let reset_eligible_state = matches!(status.state, MigrationState::Succeeded | MigrationState::NotRequired);
         let reason = if !supported || !self.desktop_credential_recovery || !self.secret_key_creation_allowed {
             Some("CREDENTIAL_RESET_UNSUPPORTED")
         } else if std::env::var_os("DBX_SECRET_KEY").is_some()
@@ -65,7 +69,7 @@ impl Storage {
             Some("CREDENTIAL_RESET_EXTERNAL_KEY")
         } else if matches!(self.secret_key_policy, SecretKeyPolicy::PlatformDefault) && !cfg!(feature = "os-keyring") {
             Some("CREDENTIAL_RESET_UNSUPPORTED")
-        } else if status.state != MigrationState::Succeeded
+        } else if !reset_eligible_state
             || status.needs_migration
             || !status.key_recovery_required
             || status.encrypted_record_count == 0
@@ -189,7 +193,7 @@ impl Storage {
             .map_err(|_| CredentialResetFailure::new("CREDENTIAL_RESET_BACKUP_FAILED", "backup", Some(&backup)))?;
         let manifest = backup.join("reset.json");
         let manifest_data = serde_json::json!({"operation": "credential-reset", "version": 1,
-            "encryptedRecordCount": confirmation.count, "migrationState": "succeeded",
+            "encryptedRecordCount": confirmation.count, "migrationState": status.state,
             "note": "Pre-reset snapshot; original key is still required to decrypt old credentials."});
         {
             use std::io::Write;
@@ -507,6 +511,27 @@ mod tests {
             assert!(storage.prepare_credential_reset().await.is_err());
         }
     }
+    #[tokio::test]
+    async fn credential_reset_accepts_not_required_store_with_missing_key() {
+        let (_dir, storage) = missing_key_storage().await;
+        storage.set_migration_state(MigrationState::NotRequired, None, None, None, None).await.unwrap();
+        let status = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(status.state, MigrationState::NotRequired);
+        assert!(status.key_recovery_required);
+        assert_eq!(status.error_code.as_deref(), Some("ENCRYPTED_DATA_KEY_MISSING"));
+        assert!(status.credential_reset_allowed, "blocked: {:?}", status.credential_reset_blocked_reason);
+        let prep = storage.prepare_credential_reset().await.unwrap();
+        assert_eq!(prep.encrypted_record_count, 2);
+
+        let report = storage.reset_credentials(prep.confirmation_token, true).await.unwrap();
+        assert_eq!(report.state, MigrationState::NotRequired);
+        assert_eq!(report.cleared_record_count, 2);
+        assert!(storage.inspect_data_migration().await.unwrap().is_ready());
+        let manifest = std::fs::read(Path::new(&report.backup_path).join("reset.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest["migrationState"], "not_required");
+    }
+
     #[tokio::test]
     async fn credential_reset_preserves_completed_migration_with_running_backup() {
         let dir = tempfile::tempdir().unwrap();

@@ -144,6 +144,20 @@ public final class JdbcExecutor {
     /** Execute one batch once, consuming every row and response even when retention is capped. */
     public List<QueryResult> executeAll(Connection conn, String sql, int maxRows, Integer fetchSize,
         int timeoutSecs, ResultValueReader valueReader) {
+        return executeAll(conn, sql, maxRows, fetchSize, timeoutSecs, valueReader, StatementMessageReader.NONE);
+    }
+
+    public List<QueryResult> executeAll(Connection conn, String sql, int maxRows, Integer fetchSize,
+        int timeoutSecs, ResultValueReader valueReader, String schema, Function<String, String> setSchemaSql,
+        StatementMessageReader messageReader) {
+        return unchecked(() -> {
+            applySchema(conn, schema, setSchemaSql, () -> "");
+            return executeAll(conn, trimSql(sql), maxRows, fetchSize, timeoutSecs, valueReader, messageReader);
+        });
+    }
+
+    private List<QueryResult> executeAll(Connection conn, String sql, int maxRows, Integer fetchSize,
+        int timeoutSecs, ResultValueReader valueReader, StatementMessageReader messageReader) {
         return unchecked(() -> {
             long start = System.currentTimeMillis();
             int retainedRows = Math.max(maxRows, 1);
@@ -155,11 +169,15 @@ public final class JdbcExecutor {
                     applyQueryTimeout(stmt, timeoutSecs);
                     if (fetchSize != null && fetchSize > 0) stmt.setFetchSize(fetchSize);
                     boolean hasResult = stmt.execute(sql);
+                    // The DM driver may replace the statement's print buffer on getMoreResults().
+                    List<String> output = readBatchMessages(messageReader, stmt);
                     while (true) {
                         if (hasResult) {
                             try (ResultSet rs = stmt.getResultSet()) {
                                 QueryResult result = readResultSet(rs, System.currentTimeMillis() - start, retainedRows, valueReader);
-                                while (rs.next()) { /* fully consume rows beyond the UI limit */ }
+                                if (result.getTruncated()) {
+                                    while (rs.next()) { /* fully consume rows beyond the UI limit */ }
+                                }
                                 results.add(result);
                             }
                         } else {
@@ -174,12 +192,31 @@ public final class JdbcExecutor {
                     if (results.isEmpty()) results.add(new QueryResult(Collections.emptyList(), Collections.emptyList(),
                         0, System.currentTimeMillis() - start, false));
                     appendStatementWarnings(results.get(results.size() - 1), stmt);
+                    if (output != null && !output.isEmpty()) {
+                        QueryResult tabular = results.stream().filter(r -> !r.getColumns().isEmpty()).findFirst().orElse(null);
+                        if (tabular == null) {
+                            results.set(0, withStatementMessages(results.get(0), stmt, retainedRows, ignored -> output));
+                        } else {
+                            for (String message : output) {
+                                if (message != null) tabular.addInformationalMessage(message, null);
+                            }
+                        }
+                    }
                     return results;
                 } finally {
                     activeStatements.remove(stmt);
                 }
             }
         });
+    }
+
+    private static List<String> readBatchMessages(StatementMessageReader reader, Statement statement) {
+        try {
+            return reader.read(statement);
+        } catch (Exception ignored) {
+            // Informational output must not fail a successfully executed procedure.
+            return Collections.emptyList();
+        }
     }
 
     private static void appendStatementWarnings(QueryResult result, Statement stmt) {

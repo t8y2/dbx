@@ -3,8 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { flattenTree } from "@/composables/useFlatTree";
-import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { connectionShouldDiscoverJdbcSchemas, connectionUsesTreeSchemaMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
@@ -12,6 +11,7 @@ import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearch
 import { matchesSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { syncSidebarTreeNodeExpansion } from "@/lib/sidebar/sidebarTreeExpansion";
 import { filterConnectionIndexes } from "@/lib/sidebar/sidebarIndexSearch";
+import { filterConnectionNacosNamespaces } from "@/lib/sidebar/sidebarNacosNamespaceSearch";
 import {
   filterLocallySearchedTables,
   filterSidebarSearchRootsByConnectionState,
@@ -40,6 +40,7 @@ const compiled = compileConnectionTreeTestScript([
   "globalSearchDatabaseScope",
   "globalSearchContext",
   "qualifiedGlobalSearch",
+  "keepSearchNavigation",
   "globalIndexSearchQuery",
   "globalTableSearchScopes",
   "remoteSearchResults",
@@ -101,8 +102,10 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     displayedTreeNodes: computed(() => store.treeNodes),
     localTableSearchResults: ref({}),
     indexSearchConnectionIds: ref(new Set<string>()),
+    nacosNamespaceSearchConnectionIds: ref(new Set<string>()),
     connectionIndexSearchQueries: ref({}),
     filterConnectionIndexes,
+    filterConnectionNacosNamespaces,
     collectSidebarRegexIndexScopes,
     filterLocallySearchedTables,
     narrowRemotelySearchedTables,
@@ -132,9 +135,8 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
     connectionShouldDiscoverJdbcSchemas,
-    connectionUsesDatabaseObjectTreeMode,
+    connectionUsesTreeSchemaMode,
     effectiveDatabaseTypeForConnection,
-    usesTreeSchemaMode,
     toast: onError,
   };
   const scope = effectScope();
@@ -280,6 +282,19 @@ test("expanded-only search keeps visible partition matches and follows subsequen
   expect(visible()).not.toContain("child");
   table.children[0]!.isExpanded = true;
   expect(visible()).toContain("child");
+});
+
+test("selecting a database hides unmatched navigation groups while keeping matching tables", () => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  database.children![0]!.children!.push({ id: "orders", type: "table", label: "orders", connectionId: "conn", database: database.database });
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  view.searchQuery.value = "orders";
+  expect(visible()).toContain(`${database.id}:procedures`);
+
+  view.activeSearchDatabase.value = database;
+  expect(visible()).toEqual(["conn", database.id, `${database.id}:tables`, "orders"]);
 });
 
 test("expanded branches intersect with the selected database and type without reviving hidden object-browser rows", () => {
@@ -708,4 +723,18 @@ test.each(["grouped", "simple"] as const)("tracks opened linked-server catalogs 
   expect(view.remoteSearchResults.value.map((result) => result.schema)).toEqual(["dbo"]);
   expect(view.isSidebarSearchLoading.value).toBe(false);
   expect(view.onError).not.toHaveBeenCalled();
+});
+
+test("qualified searches drop navigation-only branches and clearing restores the original tree", () => {
+  const view = fixture("simple");
+  const db = view.databases[0]!;
+  view.openDatabase(db);
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  const original = visible();
+  view.searchQuery.value = "absent";
+  expect(visible()).toContain(db.id);
+  view.searchQuery.value = "missing.absent";
+  expect(visible()).toEqual([]);
+  view.searchQuery.value = "";
+  expect(visible()).toEqual(original);
 });

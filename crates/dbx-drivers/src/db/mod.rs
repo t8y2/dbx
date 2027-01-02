@@ -57,3 +57,48 @@ pub use dbx_driver_support::wkb;
 
 pub use crate::mysql_event_sql::MysqlEventInfo;
 pub use dbx_driver_support::db::*;
+
+/// `PRAGMA table_xinfo` marks columns in `hidden`: 1 is a hidden column of a virtual table, which `table_info`
+/// leaves out too; 2 and 3 are generated columns, which `table_info` also leaves out but belong to the table.
+const SQLITE_HIDDEN_COLUMN: i64 = 1;
+
+fn sqlite_generated_column_extra(hidden: i64) -> Option<String> {
+    match hidden {
+        2 => Some("generated always as virtual".to_string()),
+        3 => Some("generated always as stored".to_string()),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct SqliteBlobLocators {
+    budget: dbx_sqlite_worker::protocol::SqliteBlobLocatorBudget,
+    cells: Vec<crate::types::RawBlobCell>,
+}
+
+impl SqliteBlobLocators {
+    fn record(&mut self, row_index: usize, column_index: usize, bytes: Option<&[u8]>) {
+        self.record_sqlite(row_index, column_index, bytes, None);
+    }
+
+    fn record_sqlite(
+        &mut self,
+        row_index: usize,
+        column_index: usize,
+        bytes: Option<&[u8]>,
+        display: Option<crate::types::SqliteBlobDisplay>,
+    ) {
+        if let Some(cell) = self.budget.admit(row_index, column_index, bytes, None, hex_encode) {
+            let sqlite_display = cell.hex.is_none().then_some(display).flatten();
+            self.cells.push(crate::types::RawBlobCell { row_index, column_index, hex: cell.hex, sqlite_display });
+        }
+    }
+
+    fn finish(self) -> Option<Vec<crate::types::RawBlobCell>> {
+        (!self.budget.exhausted()).then_some(self.cells)
+    }
+}
+
+fn sqlite_blob_bytes_from_json(value: &serde_json::Value) -> Option<Vec<u8>> {
+    value.as_array()?.iter().map(|byte| u8::try_from(byte.as_u64()?).ok()).collect()
+}

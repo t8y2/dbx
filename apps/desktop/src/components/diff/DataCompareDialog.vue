@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import CompareSyncHistory from "./CompareSyncHistory.vue";
+import { finishSyncRun, useCompareSyncHistory, type CompareSyncRun } from "./compareSyncHistory";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { DynamicScroller, DynamicScrollerItem } from "vue-virtual-scroller";
@@ -87,6 +89,7 @@ const props = defineProps<{
   sessionId?: string | null;
 }>();
 
+const syncHistory = useCompareSyncHistory();
 const sourceConnectionId = ref("");
 const sourceDatabase = ref("");
 const sourceSchema = ref("");
@@ -119,6 +122,7 @@ const executing = ref(false);
 const manualTransaction = ref(false);
 const txnSessionId = ref<string>();
 let commitUncertain = false;
+let syncRun: CompareSyncRun | undefined;
 const resolvingTransaction = ref(false);
 const transactionFailed = ref(false);
 let executionInterrupted = false;
@@ -1155,6 +1159,10 @@ async function executeSql() {
   const statements = [...syncPlan.value.syncStatements];
   const useTransaction = manualTransaction.value && canUseManualTransaction.value;
   const targetConnection = store.getConfig(connectionId);
+  const endpoints = {
+    source: comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value),
+    target: comparisonEndpointLabel(connectionId, database, schema),
+  };
   executing.value = true;
   executionInterrupted = false;
   transactionFailed.value = false;
@@ -1167,6 +1175,7 @@ async function executeSql() {
       analyzeInBackground: true,
       execute: async () => {
         if (componentUnmounted || executionInterrupted) return undefined;
+        syncRun = syncHistory.start("data", endpoints, statements.length);
         syncErrors.value = [];
         executeTotal.value = statements.length;
         executedCount.value = 0;
@@ -1183,6 +1192,7 @@ async function executeSql() {
             if (useTransaction) await api.executeInManualTransaction(txnSessionId.value!, batch.join(";\n"), database, schema);
             else await api.executeBatch(connectionId, database, batch, schema);
             executedCount.value += batch.length;
+            syncRun.processed = executedCount.value;
           } catch (e: any) {
             // A failed manual transaction is rolled back by the backend. Never
             // replay its statements on an ordinary connection.
@@ -1194,9 +1204,13 @@ async function executeSql() {
                 syncErrors.value.push({ sql: stmt, error: singleError?.message || String(singleError) });
               }
               executedCount.value++;
+              syncRun.processed = executedCount.value;
+              syncRun.failures = syncErrors.value.length;
             }
           }
         }
+        if (useTransaction) syncRun.state = "pendingCommit";
+        else finishSyncRun(syncRun, syncErrors.value.length ? "failed" : "done");
         return syncErrors.value.length;
       },
     });
@@ -1211,6 +1225,7 @@ async function executeSql() {
     toast(e?.message || String(e), 5000);
   } finally {
     if (txnSessionId.value && (transactionFailed.value || componentUnmounted || executionInterrupted)) await finishTransaction(false);
+    if (syncRun?.state === "running") finishSyncRun(syncRun, transactionFailed.value ? "failed" : "unknown");
     executing.value = false;
   }
 }
@@ -1221,12 +1236,16 @@ async function finishTransaction(commit: boolean): Promise<boolean> {
   resolvingTransaction.value = true;
   try {
     let committed = false;
+    let rolledBack = false;
     let outcomeUnknown = false;
     try {
       if (commit) {
         await api.commitManualTransaction(sessionId);
         committed = true;
-      } else await api.rollbackManualTransaction(sessionId);
+      } else {
+        await api.rollbackManualTransaction(sessionId);
+        rolledBack = true;
+      }
     } catch (error) {
       if (!isManualTransactionSessionExpired(error) && formatError(error) !== "Transaction session not found") {
         if (commit) {
@@ -1239,6 +1258,7 @@ async function finishTransaction(commit: boolean): Promise<boolean> {
       if (outcomeUnknown) toast(t("toolbar.commitOutcomeUnknown"), 5000);
       else if (commit) toast(t("dataCompare.transactionEnded"), 5000);
     }
+    if (syncRun) finishSyncRun(syncRun, committed ? "committed" : rolledBack && !commitUncertain ? "rolledBack" : "unknown");
     txnSessionId.value = undefined;
     if (committed || outcomeUnknown) {
       const session = getDataCompareSession(activeSessionId.value);
@@ -1252,6 +1272,7 @@ async function finishTransaction(commit: boolean): Promise<boolean> {
     }
     return true;
   } catch (error) {
+    if (syncRun) finishSyncRun(syncRun, "unknown");
     toast(formatError(error), 5000);
     return false;
   } finally {
@@ -1506,6 +1527,7 @@ onBeforeUnmount(() => {
         <DialogTitle class="flex items-center gap-2">
           <GitCompareArrows class="w-4 h-4" />
           {{ t("dataCompare.title") }}
+          <CompareSyncHistory />
         </DialogTitle>
       </DialogHeader>
 

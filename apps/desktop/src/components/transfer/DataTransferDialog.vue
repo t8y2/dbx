@@ -37,7 +37,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import * as api from "@/lib/backend/api";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import type { TransferColumnNameCase, TransferContent, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/api";
-import { crossFamilyTransferableKinds, isSameTransferFamily, isTransferPairSupported, transferObjectFamily, transferObjectKindsForDatabase, transferSchemasForDatabase } from "@/lib/database/transferObjectKinds";
+import { canTransferViewsAsTables, crossFamilyTransferableKinds, isSameTransferFamily, isTransferPairSupported, transferObjectFamily, transferObjectKindsForDatabase, transferSchemasForDatabase } from "@/lib/database/transferObjectKinds";
 import ObjectSelectionTree from "@/components/transfer/ObjectSelectionTree.vue";
 import TransferTaskTree from "@/components/transfer/TransferTaskTree.vue";
 import DataTransferProgressDialog from "@/components/transfer/DataTransferProgressDialog.vue";
@@ -158,7 +158,28 @@ const objectSearch = ref("");
 const loadingObjects = ref(false);
 const transferContent = ref<TransferContent>("structureAndData");
 
-const selectedTables = computed(() => new Set(selectedObjects.value.TABLE ?? []));
+// Oracle views expose ordinary column metadata and can be read by SELECT.
+// Send these through the table planner only after explicit opt-in, never
+// through cross-family object DDL translation.
+const copyViewRows = ref(false);
+const canCopyViewRows = computed(() => canTransferViewsAsTables(transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)), transferDatabaseTypeForConnection(store.getConfig(targetConnectionId.value))));
+const viewsAsTables = computed(() => canCopyViewRows.value && copyViewRows.value && transferContent.value === "structureAndData");
+function toggleViewRows(enabled: boolean) {
+  copyViewRows.value = enabled;
+  if (enabled) transferContent.value = "structureAndData";
+}
+watch(transferContent, (content) => {
+  if (content !== "structureAndData") copyViewRows.value = false;
+});
+const selectedTables = computed(() => {
+  const tables = new Set(selectedObjects.value.TABLE ?? []);
+  if (viewsAsTables.value) {
+    for (const view of objectGroups.value.VIEW ?? []) {
+      if (selectedObjects.value.VIEW?.has(view)) tables.add(view);
+    }
+  }
+  return tables;
+});
 const selectedTableList = computed(() => [...selectedTables.value]);
 
 const OBJECT_KIND_LABEL_KEY: Record<TransferObjectKind, string> = {
@@ -191,7 +212,7 @@ const treeGroups = computed(() =>
     .filter((kind) => !((sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle") && targetTransferType.value === "xugu") || kind === "TABLE")
     .map((kind) => ({
       kind,
-      label: t(OBJECT_KIND_LABEL_KEY[kind]),
+      label: kind === "VIEW" && viewsAsTables.value ? `${t("transfer.objectTypeView")} → ${t("transfer.objectTypeTable")}` : t(OBJECT_KIND_LABEL_KEY[kind]),
       items: objectGroups.value[kind] ?? [],
     })),
 );
@@ -204,11 +225,11 @@ const treeDisabledGroups = computed<TransferObjectKind[]>(() => {
   const sourceConfig = store.getConfig(sourceConnectionId.value);
   const targetConfig = store.getConfig(targetConnectionId.value);
   const allowed = crossFamilyTransferableKinds(transferDatabaseTypeForConnection(sourceConfig), transferDatabaseTypeForConnection(targetConfig));
-  return presentKinds.filter((k) => k !== "TABLE" && !allowed.includes(k));
+  return presentKinds.filter((k) => k !== "TABLE" && !(k === "VIEW" && viewsAsTables.value) && !allowed.includes(k));
 });
 
 const objectSelectionSummary = computed(() => {
-  if (!props.prefillViews?.length && transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)) !== "xugu") {
+  if (!viewsAsTables.value && !props.prefillViews?.length && transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)) !== "xugu") {
     return { selected: selectedTables.value.size, total: objectGroups.value.TABLE?.length ?? 0 };
   }
   const enabled = treeGroups.value.filter((group) => !treeDisabledGroups.value.includes(group.kind));
@@ -569,6 +590,7 @@ const operationTimeoutHint = computed(() => {
 
 const canStart = computed(() => {
   if (restoringTaskScopes.value) return false;
+  if (treeDisabledGroups.value.includes("VIEW") && selectedObjects.value.VIEW?.size) return false;
   if (mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId.value)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId.value))) return false;
   const effectiveSourceSchema = sourceSchema.value || sourceDatabaseName.value;
   const effectiveTargetSchema = targetSchema.value || targetDatabaseName.value;
@@ -586,7 +608,7 @@ const canStart = computed(() => {
     isTransferDatabaseSelected(targetDatabase.value) &&
     (sourceCatalogs.value.length <= 1 || !!sourceCatalog.value) &&
     (targetCatalogs.value.length <= 1 || !!targetCatalog.value) &&
-    (selectedTables.value.size > 0 || Object.values(selectedObjects.value).some((names) => names.size > 0)) &&
+    (selectedTables.value.size > 0 || Object.entries(selectedObjects.value).some(([kind, names]) => names.size > 0 && !treeDisabledGroups.value.includes(kind as TransferObjectKind) && !(viewsAsTables.value && kind === "VIEW"))) &&
     !invalidTransaction.value &&
     (targetTableStrategy.value !== "rebuild" || !rebuildDisabledReason.value) &&
     (targetTableStrategy.value !== "skipDuplicates" || skipDuplicatesSupported.value) &&
@@ -762,7 +784,7 @@ function applyPendingObjectSelection() {
 
   const restoredFilters = pendingTableFiltersPrefill.value;
   if (restoredFilters) {
-    const available = new Set(objectGroups.value.TABLE ?? []);
+    const available = new Set([...(objectGroups.value.TABLE ?? []), ...(copyViewRows.value ? (objectGroups.value.VIEW ?? []) : [])]);
     const nextFilters: Record<string, string> = {};
     for (const [table, value] of Object.entries(restoredFilters)) {
       if (available.has(table) && value.trim().length > 0) nextFilters[table] = value;
@@ -773,7 +795,7 @@ function applyPendingObjectSelection() {
 
   const restoredNames = pendingTargetTableNamesPrefill.value;
   if (restoredNames) {
-    const available = new Set(objectGroups.value.TABLE ?? []);
+    const available = new Set([...(objectGroups.value.TABLE ?? []), ...(copyViewRows.value ? (objectGroups.value.VIEW ?? []) : [])]);
     const nextNames: Record<string, string> = {};
     for (const [table, value] of Object.entries(restoredNames)) {
       if (available.has(table) && value.trim().length > 0) nextNames[table] = value;
@@ -807,7 +829,7 @@ async function loadObjects(isCancelled: () => boolean = () => false) {
       return;
     }
     const config = store.getConfig(connectionId);
-    const needsSchema = isSchemaAware(config?.db_type);
+    const needsSchema = isSchemaAware(transferDatabaseTypeForConnection(config));
     const schema = needsSchema && schemaValue ? schemaValue : database;
     const kinds = transferObjectKindsForDatabase(transferDatabaseTypeForConnection(config));
     const groups: Partial<Record<TransferObjectKind, string[]>> = {};
@@ -854,6 +876,7 @@ watch(sourceConnectionId, async (id) => {
     skipSourceWatch.value = false;
     return;
   }
+  copyViewRows.value = false;
   sourceCatalog.value = "";
   sourceCatalogs.value = [];
   sourceDatabase.value = "";
@@ -911,7 +934,7 @@ watch(sourceDatabase, async (db) => {
       // also the schema used for metadata lookup and qualified transfer SQL.
       sourceSchemas.value = [];
       sourceSchema.value = database;
-    } else if (isSchemaAware(config?.db_type)) {
+    } else if (isSchemaAware(transferDatabaseTypeForConnection(config))) {
       // A saved task loaded meanwhile owns the schema; this chain must not apply its default over it.
       const previousSchema = sourceSchema.value;
       const isCancelled = taskLoadTracker.watchGuard();
@@ -942,6 +965,7 @@ watch(targetConnectionId, async (id) => {
     skipTargetWatch.value = false;
     return;
   }
+  copyViewRows.value = false;
   targetCatalog.value = "";
   targetCatalogs.value = [];
   createTargetDatabase.value = false;
@@ -1102,6 +1126,7 @@ function resetState(cancelTaskLoad = true) {
   targetSchemas.value = [];
   targetSchema.value = "";
   pendingTargetSchemaPrefill.value = "";
+  copyViewRows.value = false;
   transferContent.value = "structureAndData";
   selectedStrategy.value = "append";
   targetTableNameCase.value = "preserve";
@@ -1204,6 +1229,7 @@ function swapSourceAndTarget() {
   targetSchema.value = sourceState.schema;
   targetSchemas.value = sourceState.schemas;
 
+  copyViewRows.value = false;
   // 对象树始终跟随源端：新源端是旧目标端，旧选择已无意义，清空后重新加载
   objectGroups.value = {};
   selectedObjects.value = {};
@@ -1233,9 +1259,10 @@ async function requestStartTransfer() {
     targetSchema: effectiveTargetSchema,
     targetCatalog: normalizeTransferCatalog(targetCatalog.value, targetCatalogs.value) || undefined,
     tables: [...selectedTables.value],
+    ...(viewsAsTables.value && selectedObjects.value.VIEW?.size ? { sourceViewsAsTables: [...selectedTables.value].filter((name) => selectedObjects.value.VIEW?.has(name)) } : {}),
     createTable: transferContent.value !== "dataOnly",
     content: transferContent.value,
-    ...buildTransferObjectSelectionField(selectedObjects.value, treeDisabledGroups.value),
+    ...buildTransferObjectSelectionField(selectedObjects.value, viewsAsTables.value ? [...treeDisabledGroups.value, "VIEW"] : treeDisabledGroups.value),
     ...transferStrategyOptions(targetTableStrategy.value),
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
@@ -1285,6 +1312,7 @@ function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: bool
   const deployment = packageDeployment.value;
   const task = startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
     oracleRoutineDeployment: deployment ?? undefined,
+    oracleViewsAsTables: request.sourceViewsAsTables,
     sourceSnapshotWarning: needsPostgresSnapshotWarning(request),
     onRemove: deployment
       ? () => {
@@ -1358,6 +1386,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     ...(createTargetDatabase.value ? { createTargetDatabase: true } : {}),
     targetSchema: targetSchema.value || undefined,
     objects,
+    ...(viewsAsTables.value ? { oracleViewsAsTables: true } : {}),
     content: transferContent.value,
     ...transferStrategyOptions(targetTableStrategy.value),
     targetTableNameCase: targetTableNameCase.value,
@@ -1430,14 +1459,18 @@ watch(
 onBeforeUnmount(cancelPendingTransfer);
 
 /** Builds a serializable transfer configuration from an existing transfer request. */
-function transferConfigFromRequest(request: api.TransferRequest): TransferTaskConfig {
+function transferConfigFromRequest(request: api.TransferRequest, oracleViewsAsTables?: string[]): TransferTaskConfig {
   const objects: Partial<Record<TransferObjectKind, string[]>> = {};
   if (request.objects?.length) {
     for (const sel of request.objects) {
       if (sel.names?.length) objects[sel.objectType] = [...sel.names];
     }
-  } else if (request.tables?.length) {
-    objects.TABLE = [...request.tables];
+  }
+  const views = new Set(request.sourceViewsAsTables ?? oracleViewsAsTables);
+  if (request.tables?.length) {
+    const tables = request.tables.filter((name) => !views.has(name));
+    if (tables.length) objects.TABLE = tables;
+    if (views.size) objects.VIEW = request.tables.filter((name) => views.has(name));
   }
   return {
     sourceConnectionId: request.sourceConnectionId,
@@ -1449,6 +1482,7 @@ function transferConfigFromRequest(request: api.TransferRequest): TransferTaskCo
     targetDatabase: request.targetDatabase,
     targetSchema: request.targetSchema,
     objects,
+    ...(views.size && objects.VIEW?.length ? { oracleViewsAsTables: true } : {}),
     content: request.content,
     mode: request.mode,
     dropTargetBeforeCreate: request.dropTargetBeforeCreate,
@@ -1511,13 +1545,16 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   if (namespaceOptionsAreSchemas(sourceConfig)) {
     sourceSchemas.value = [];
     sourceSchema.value = config.sourceDatabase;
-  } else if (isSchemaAware(sourceConfig?.db_type)) {
+  } else if (isSchemaAware(transferDatabaseTypeForConnection(sourceConfig))) {
     await loadSchemas(config.sourceConnectionId, config.sourceDatabase, "source", config.sourceSchema ?? "", isTaskLoadStale);
     if (isTaskLoadStale()) return false;
   } else {
     sourceSchema.value = config.sourceDatabase;
   }
   restoringTaskScopes.value = taskLoadToken;
+  // Resetting the previous target queues a watcher that clears the opt-in.
+  // Restore it once that reset has flushed and before applying saved renames.
+  copyViewRows.value = config.oracleViewsAsTables === true && config.content === "structureAndData";
   try {
     // The source object list and target namespace use independent metadata requests.
     await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
@@ -1583,7 +1620,7 @@ async function handleReexecuteTask(task: ExportTask) {
       skippingTrackedTaskReset = false;
     });
   }
-  const config = transferConfigFromRequest(task.dataTransferRequest);
+  const config = transferConfigFromRequest(task.dataTransferRequest, task.dataTransferOptions?.oracleViewsAsTables);
   if ((await loadConfigIntoForm(config)) && open.value) await requestStartTransfer();
 }
 
@@ -2193,9 +2230,13 @@ watch(
               <div v-if="(!loadingObjects && !sourceConnectionId) || !sourceDatabase" class="text-xs text-muted-foreground py-4 text-center">
                 {{ t("transfer.selectSourceFirst") }}
               </div>
+              <div v-if="canCopyViewRows && objectGroups.VIEW?.length" class="flex items-center gap-2">
+                <Switch id="transfer-oracle-views-as-tables" :model-value="viewsAsTables" size="sm" @update:model-value="toggleViewRows" />
+                <Label for="transfer-oracle-views-as-tables" class="text-xs">{{ t("transfer.objectTypeView") }} → {{ t("transfer.objectTypeTable") }} ({{ t("transfer.contentStructureAndData") }})</Label>
+              </div>
               <ObjectSelectionTree v-model="treeSelection" :groups="treeGroups" :disabled-groups="treeDisabledGroups" :disabled-hints="treeDisabledHints" :qualifiers="objectQualifiers" v-model:search="objectSearch" :loading="loadingObjects" class="min-h-0 flex-1">
                 <template #item-actions="{ kind, item, selected, disabled }">
-                  <div v-if="kind === 'TABLE' && selected" class="flex shrink-0 items-center gap-1 pr-1">
+                  <div v-if="(kind === 'TABLE' || (kind === 'VIEW' && viewsAsTables)) && selected" class="flex shrink-0 items-center gap-1 pr-1">
                     <span v-if="targetTableNames[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="targetTableNames[item]">→ {{ targetTableNames[item] }}</span>
                     <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-[11px]" :disabled="disabled" @click="openTableRename(item)">
                       {{ targetTableNames[item] ? t("transfer.tableRenameEdit") : t("transfer.tableRenameSet") }}
@@ -2204,7 +2245,7 @@ watch(
                       <X class="h-3 w-3" />
                     </Button>
                   </div>
-                  <div v-if="kind === 'TABLE' && selected && tableFilterSupported && transferContent !== 'structureOnly'" class="flex shrink-0 items-center gap-1 pr-1">
+                  <div v-if="(kind === 'TABLE' || (kind === 'VIEW' && viewsAsTables)) && selected && tableFilterSupported && transferContent !== 'structureOnly'" class="flex shrink-0 items-center gap-1 pr-1">
                     <span v-if="tableFilters[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="tableFilters[item]">
                       {{ tableFilters[item] }}
                     </span>

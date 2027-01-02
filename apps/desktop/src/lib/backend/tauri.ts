@@ -6698,6 +6698,8 @@ export interface TransferRequest {
   targetSchema: string;
   targetCatalog?: string;
   tables: string[];
+  /** Subset of tables copied from source views, without translating their definitions. */
+  sourceViewsAsTables?: string[];
   createTable: boolean;
   content: TransferContent;
   objects: TransferObjectSelection[];

@@ -1438,6 +1438,7 @@ async fn live_sqlserver_transfer_table_skips_rowversion_insert_column() {
         drop_target_before_create: false,
         drop_target_confirmed: false,
         target_table_names: Default::default(),
+        source_views_as_tables: Default::default(),
         oracle_packages: None,
         content: dbx_core::transfer::TransferContent::default(),
         objects: Some(Vec::new()),

@@ -31,6 +31,11 @@ export function isSameTransferFamily(a?: DatabaseType, b?: DatabaseType): boolea
   return !!fa && fa === fb;
 }
 
+/** An explicit row copy, independent of support for translating VIEW DDL. */
+export function canTransferViewsAsTables(source?: DatabaseType, target?: DatabaseType): boolean {
+  return source === "oracle" && target === "kingbase";
+}
+
 /** Cross-engine Xugu transfers are table-only and use dedicated pair adapters. */
 export function isTransferPairSupported(source?: DatabaseType, target?: DatabaseType): boolean {
   if (!source || !target) return true;

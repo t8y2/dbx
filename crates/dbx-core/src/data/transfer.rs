@@ -429,6 +429,10 @@ pub struct TransferRequest {
     pub target_schema: String,
     pub target_catalog: Option<String>,
     pub tables: Vec<String>,
+    /// Explicit subset of `tables` whose rows come from views. Never translate
+    /// their definitions, indexes or foreign keys as target schema objects.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub source_views_as_tables: std::collections::BTreeSet<String>,
     pub create_table: bool,
     #[serde(default)]
     pub content: TransferContent,
@@ -1442,6 +1446,27 @@ pub fn validate_transfer_database_pair(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
 ) -> Result<(), String> {
+    if !request.source_views_as_tables.is_empty() {
+        if !matches!((source_db_type, target_db_type), (DatabaseType::Oracle, DatabaseType::Kingbase))
+            || !request.create_table
+            || request.content != TransferContent::StructureAndData
+        {
+            return Err("Copying view rows as tables requires an Oracle to Kingbase structure and data transfer".into());
+        }
+        let tables: std::collections::HashSet<_> = request.tables.iter().collect();
+        if request
+            .source_views_as_tables
+            .iter()
+            .any(|name| name.trim().is_empty() || name.contains('\0') || !tables.contains(name))
+            || request
+                .object_selection_mode()
+                .selections()
+                .iter()
+                .any(|selection| selection.object_type == TransferObjectKind::View && !selection.names.is_empty())
+        {
+            return Err("Views copied as tables must be selected in the table plan only".into());
+        }
+    }
     if request.transaction_per_table
         && (*target_db_type != DatabaseType::Mysql
             || request.mode != TransferMode::Append
@@ -20817,6 +20842,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            source_views_as_tables: Default::default(),
             oracle_packages: None,
         };
         let json = serde_json::to_value(&request).unwrap();
@@ -20937,6 +20963,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                source_views_as_tables: Default::default(),
                 oracle_packages: None,
             }
         }
@@ -21121,6 +21148,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                source_views_as_tables: Default::default(),
                 oracle_packages: None,
             };
             assert!(validate_transfer_request(&base).is_ok());
@@ -21167,6 +21195,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                source_views_as_tables: Default::default(),
                 oracle_packages: None,
             };
 
@@ -23100,6 +23129,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            source_views_as_tables: Default::default(),
             oracle_packages: None,
         }
     }
@@ -28124,6 +28154,7 @@ END; $function$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            source_views_as_tables: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -28706,6 +28737,7 @@ $body$"#;
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
                 target_table_names: Default::default(),
+                source_views_as_tables: Default::default(),
                 oracle_packages: None,
                 content: TransferContent::DataOnly,
                 objects: None,
@@ -28836,6 +28868,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            source_views_as_tables: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -28966,6 +28999,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            source_views_as_tables: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -29086,6 +29120,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            source_views_as_tables: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,
@@ -29173,6 +29208,7 @@ $body$"#;
             drop_target_before_create: false,
             drop_target_confirmed: false,
             target_table_names: Default::default(),
+            source_views_as_tables: Default::default(),
             oracle_packages: None,
             content: TransferContent::DataOnly,
             objects: None,

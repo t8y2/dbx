@@ -259,6 +259,7 @@ fn startup_data_dir_mode(mode: &data_dir::DataDirMode) -> &'static str {
     match mode {
         data_dir::DataDirMode::Default => "default",
         data_dir::DataDirMode::EnvOverride => "env_override",
+        data_dir::DataDirMode::Installed => "installed",
         data_dir::DataDirMode::Portable { .. } => "portable",
     }
 }
@@ -2253,7 +2254,7 @@ pub fn run() {
     let _runtime = Box::leak(Box::new(runtime));
     tauri::async_runtime::set(runtime_handle);
 
-    startup_recovery::initialize();
+    startup_recovery::initialize(&data_dir_resolution);
     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("Failed to install rustls crypto provider");
     append_startup_probe("runtime prerequisites configured");
     #[cfg(target_os = "windows")]

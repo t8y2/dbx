@@ -315,6 +315,7 @@ const COMPAT_PROFILES: &[CompatProfile] = &[
 
 #[derive(Default)]
 struct StartupProbeState {
+    installed_data_dir: Option<PathBuf>,
     persistent: bool,
     lines: VecDeque<String>,
 }
@@ -624,7 +625,7 @@ fn append_persisted_record(message: impl AsRef<str>) {
     }
 }
 
-pub(crate) fn initialize() {
+pub(crate) fn initialize(data_dir: &crate::data_dir::DataDirResolution) {
     let enterprise_compat_disabled = env_flag(DISABLE_ENTERPRISE_COMPAT_ENV) || env_flag(DISABLE_STARTUP_COMPAT_ENV);
     COMPAT_DISABLED.store(enterprise_compat_disabled, Ordering::Release);
 
@@ -670,6 +671,8 @@ pub(crate) fn initialize() {
     {
         let mut state = STARTUP_PROBE_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *state = StartupProbeState {
+            installed_data_dir: matches!(data_dir.mode, crate::data_dir::DataDirMode::Installed)
+                .then(|| data_dir.data_dir.clone()),
             persistent: recovery_requested,
             lines: VecDeque::with_capacity(STARTUP_LOG_BUFFER_CAPACITY),
         };
@@ -1133,12 +1136,25 @@ fn launch_compat_profile(profile: &CompatProfile, history: &str) -> Result<Compa
         std::env::current_exe().map_err(|error| error.to_string())?
     };
     let mut command = std::process::Command::new(&executable);
+    if profile.temp_copy {
+        let state = STARTUP_PROBE_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        configure_temp_copy_data_dir(&mut command, state.installed_data_dir.as_deref());
+    }
     command.args(std::env::args_os().skip(1));
     for (key, value) in &chain_env {
         command.env(key, value);
     }
     let child = command.spawn().map_err(|error| error.to_string())?;
     Ok(CompatLaunch { kind: if profile.temp_copy { "temp_copy" } else { "spawn" }, pid: Some(child.id()) })
+}
+
+// The relocated executable has neither the installer marker nor the original
+// install path for its registry lookup. Hand off the parent selection to this
+// child only. An explicit DBX_DATA_DIR is already inherited unchanged.
+fn configure_temp_copy_data_dir(command: &mut std::process::Command, installed: Option<&Path>) {
+    if let Some(dir) = installed {
+        command.env("DBX_DATA_DIR", dir);
+    }
 }
 
 fn copy_executable_to_temp() -> Result<PathBuf, String> {
@@ -1642,6 +1658,19 @@ mod tests {
         assert!(!should_escalate_startup(false, StartupWaitOutcome::Ready));
         assert!(should_escalate_startup(false, StartupWaitOutcome::TimedOut));
         assert!(should_escalate_startup(false, StartupWaitOutcome::FastFail));
+    }
+
+    #[test]
+    fn temporary_executable_keeps_the_installed_data_directory() {
+        let mut child = std::process::Command::new("dbx-test");
+        let selected = std::path::Path::new(r"D:\用户 目录\DBX");
+        super::configure_temp_copy_data_dir(&mut child, Some(selected));
+        let env = child.get_envs().find(|(key, _)| *key == "DBX_DATA_DIR");
+        assert_eq!(env.and_then(|(_, value)| value), Some(selected.as_os_str()));
+
+        let mut other = std::process::Command::new("dbx-test");
+        super::configure_temp_copy_data_dir(&mut other, None);
+        assert!(other.get_envs().all(|(key, _)| key != "DBX_DATA_DIR"));
     }
 
     #[test]

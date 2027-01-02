@@ -11,6 +11,7 @@ const INSTALLER_MARKER: &str = "uninstall.exe";
 pub enum DataDirMode {
     Default,
     EnvOverride,
+    Installed,
     Portable { exe_dir: PathBuf },
 }
 
@@ -50,7 +51,7 @@ impl DataDirResolution {
     }
 
     pub fn uses_custom_data_dir(&self) -> bool {
-        matches!(self.mode, DataDirMode::EnvOverride | DataDirMode::Portable { .. })
+        matches!(self.mode, DataDirMode::EnvOverride | DataDirMode::Installed | DataDirMode::Portable { .. })
     }
 
     pub fn custom_data_dir(&self) -> Option<&Path> {
@@ -102,20 +103,48 @@ pub fn resolve_data_dir_with_mode(default_app_data_dir: PathBuf) -> DataDirResol
     let portable_marker_exists = exe_dir.as_deref().is_some_and(portable_marker_exists);
     let installer_marker_exists = exe_dir.as_deref().is_some_and(installer_marker_exists);
 
-    resolve_data_dir_from_inputs(
+    let installed = if installer_marker_exists && env_data_dir.is_none() {
+        exe_dir.as_deref().and_then(installed_data_dir)
+    } else {
+        None
+    };
+    let resolution = resolve_data_dir_from_inputs(
         default_app_data_dir,
         exe_dir,
         portable_marker_exists,
         installer_marker_exists,
         env_data_dir,
-    )
+    );
+    apply_installed_data_dir(resolution, installed)
+}
+
+fn apply_installed_data_dir(mut resolution: DataDirResolution, installed: Option<PathBuf>) -> DataDirResolution {
+    if resolution.mode == DataDirMode::Default {
+        if let Some(path) = installed.filter(|p| p.is_absolute()) {
+            resolution.data_dir = path;
+            resolution.mode = DataDirMode::Installed;
+        }
+    }
+    resolution
+}
+
+#[cfg(target_os = "windows")]
+fn installed_data_dir(exe_dir: &Path) -> Option<PathBuf> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\DBX\DataDirectories").ok()?;
+    key.get_value::<String, _>(exe_dir.as_os_str()).ok().map(PathBuf::from)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn installed_data_dir(_: &Path) -> Option<PathBuf> {
+    None
 }
 
 pub fn alternative_data_dir(resolution: &DataDirResolution) -> Option<PathBuf> {
     match &resolution.mode {
         DataDirMode::Portable { .. } => Some(resolution.default_data_dir.clone()),
         DataDirMode::Default => resolution.portable_data_dir.clone(),
-        DataDirMode::EnvOverride => None,
+        DataDirMode::EnvOverride | DataDirMode::Installed => None,
     }
 }
 
@@ -197,6 +226,25 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{alternative_data_dir, resolve_data_dir_from_inputs, DataDirMode, SecretKeyPolicy};
+
+    #[test]
+    fn installed_directory_keeps_explicit_overrides_and_portable_profiles() {
+        let base = std::env::temp_dir().join("DBX test");
+        let choice = base.join("用户 目录");
+        let exe = base.join("install");
+        let select = |portable, env| {
+            let r = resolve_data_dir_from_inputs(base.clone(), Some(exe.clone()), portable, !portable, env);
+            super::apply_installed_data_dir(r, Some(choice.clone()))
+        };
+        let configured = select(false, None);
+        assert_eq!(configured.mode, DataDirMode::Installed);
+        assert_eq!(configured.custom_data_dir(), Some(choice.as_path()));
+        assert_eq!(configured.default_data_dir, base);
+        assert_eq!(select(true, None).data_dir, exe.join("data"));
+        assert_eq!(select(false, Some(exe.clone())).data_dir, exe);
+        let default = resolve_data_dir_from_inputs(base.clone(), None, false, true, None);
+        assert_eq!(super::apply_installed_data_dir(default.clone(), Some(PathBuf::from("relative"))), default);
+    }
 
     #[test]
     fn profiles_have_stable_distinct_private_instance_secrets() {

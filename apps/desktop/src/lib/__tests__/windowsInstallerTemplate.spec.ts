@@ -213,3 +213,44 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
     expect(releaseWorkflow).toContain("target-feature=+crt-static");
   });
 });
+
+describe("optional per-user DBX data directory", () => {
+  it("keeps the choice scoped to the installation and does not clear it on silent upgrade", () => {
+    const choose = template.indexOf("Page custom DbxDataPage DbxDataLeave");
+    expect(choose).toBeGreaterThan(template.indexOf("!insertmacro MUI_PAGE_DIRECTORY"));
+    expect(choose).toBeLessThan(template.indexOf("!insertmacro MUI_PAGE_INSTFILES"));
+    expect(template).toContain('ReadRegStr $DbxDataDirectory HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR"');
+    expect(template).toContain('WriteRegStr HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR" "$DbxDataDirectory"');
+    expect(template.indexOf("WriteUninstaller")).toBeLessThan(template.indexOf("${If} $DbxDataDirectoryFor == $INSTDIR"));
+    expect(template).not.toMatch(/RMDir.*\$DbxDataDirectory/);
+  });
+
+  it("forgets this installation's mapping only on a real uninstall without deleting the selected data", () => {
+    const uninstall = template.slice(template.indexOf("Section Uninstall"));
+    expect(uninstall).toContain('${If} $UpdateMode <> 1\n    DeleteRegValue HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR"');
+    expect(uninstall).not.toMatch(/DeleteRegKey.*DBX_DATADIRS_KEY|RMDir.*DbxDataDirectory/i);
+  });
+
+  const leave = template.slice(template.indexOf("Function DbxDataLeave"), template.indexOf("; 6. Start menu shortcut page"));
+
+  const commands = leave.replace(/\s+/g, " ");
+
+  it("allows the current admin token only when TokenElevationType confirms there is no linked token", () => {
+    expect(commands).toContain("StrCpy $6 0 Call DbxUpdateElevationStatus ${If} $DbxIsAdmin != 0");
+    expect(commands).toContain("GetTokenInformation(p r1, i 18, *i .r6, i 4, *i .r3) i .r0' " + "${If} $0 = 0 ${OrIf} $3 != 4 System::Call 'kernel32::CloseHandle(p r1)' Goto dbx_data_invalid");
+    expect(commands).toContain("${Else} System::Call 'kernel32::CloseHandle(p r1)' ${If} $6 != 1 Goto dbx_data_invalid");
+    expect(commands).toContain("IsUserAnAdmin() i .r0' ${If} $0 = 0 ${OrIf} $6 = 1 System::Call 'shell32::SHCreateDirectoryExW");
+  });
+
+  it("requires a successful limited-token probe after UAC elevation and always reverts it", () => {
+    expect(leave).toContain("PathIsUNCW");
+    expect(leave).toContain("PathGetDriveNumberW");
+    expect(commands).toContain("${ElseIf} $6 = 2 System::Call 'advapi32::GetTokenInformation(p r1, i 19, *p .r2, i ${NSIS_PTR_SIZE}, *i .r3) i .r0' " + "System::Call 'kernel32::CloseHandle(p r1)' ${If} $0 = 0 Goto dbx_data_invalid");
+    expect(leave).toContain("ImpersonateLoggedOnUser");
+    const probe = leave.slice(leave.indexOf("ImpersonateLoggedOnUser"), leave.indexOf("RevertToSelf"));
+    expect(probe).toMatch(/IsUserAnAdmin[^]*\$0 = 0[^]*SHCreateDirectoryExW[^]*GetTempFileNameW[^]*DeleteFileW/);
+    expect(leave).toMatch(/ImpersonateLoggedOnUser[^]*\$0 = 0\s+Goto dbx_data_invalid/);
+    expect(leave).toMatch(/\$\{If\} \$6 = 2\s+System::Call 'advapi32::RevertToSelf[^]*\$0 = 0[^]*Quit/);
+    expect(probe.slice(probe.indexOf("IsUserAnAdmin"))).not.toMatch(/Goto|Abort|Return|MessageBox/);
+  });
+});

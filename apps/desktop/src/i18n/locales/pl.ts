@@ -5220,6 +5220,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: "Wykonać procedurę „{name}”? Najpierw możesz uzupełnić lub zmienić wartości parametrów.",
     loadingProcedureParameters: "Wczytywanie parametrów...",
     procedureParametersUnavailable: "Nie udało się wczytać metadanych parametrów. Nadal możesz edytować poniższy SQL i go wykonać.",
+    procedureExecutionBlocked: "Nie udało się zweryfikować parametrów procedury. Podgląd i wykonywanie SQL są wyłączone.",
     noProcedureParameters: "Nie znaleziono parametrów. Bieżący SQL zostanie wykonany w pokazanej postaci.",
     inputParameters: "Parametry wejściowe: {count}",
     outputParameters: "Parametry wyjściowe: {count}",

@@ -26,7 +26,7 @@ test("builds procedure execution templates from parameter values", () => {
       routineName: "refresh_stats",
       parameters,
     }),
-    'CALL "public"."refresh_stats"(' + "'it''s ready', 3, TRUE);",
+    `CALL "public"."refresh_stats"(CAST(E'it''s ready' AS text), CAST(E'3' AS integer), CAST(E'true' AS boolean), NULL);`,
   );
 
   assert.equal(
@@ -149,6 +149,6 @@ test("builds parameter metadata queries for supported dialects", () => {
   assert.match(routineParametersQuery({ database: "app", databaseType: "sqlserver", schema: "dbo", routineName: "demo" }) ?? "", /sys\.parameters/);
   assert.match(routineParametersQuery({ database: "app", databaseType: "mysql", routineName: "demo" }) ?? "", /SPECIFIC_SCHEMA = 'app'/);
   assert.match(routineParametersQuery({ database: "default", databaseType: "databend", schema: "default", routineName: "demo" }) ?? "", /system\.procedures/);
-  assert.match(routineParametersQuery({ database: "app", databaseType: "postgres", routineName: "demo" }) ?? "", /n\.nspname = 'public'/);
+  assert.match(routineParametersQuery({ database: "app", databaseType: "postgres", routineName: "demo" }) ?? "", /n\.nspname = E'public'/);
   assert.equal(routineParametersQuery({ database: "app", databaseType: "sqlite", schema: "main", routineName: "demo" }), null);
 });

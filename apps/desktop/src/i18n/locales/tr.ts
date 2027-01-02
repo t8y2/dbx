@@ -4812,6 +4812,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: '"{name}" yordamı çalıştırılsın mı? Önce parametre değerlerini doldurabilir veya değiştirebilirsiniz.',
     loadingProcedureParameters: "Parametreler yükleniyor...",
     procedureParametersUnavailable: "Parametre meta verisi yüklenemedi. Yine de aşağıdaki SQL'i düzenleyip çalıştırabilirsiniz.",
+    procedureExecutionBlocked: "Prosedür parametreleri doğrulanamadı. SQL önizlemesi ve yürütme devre dışı bırakıldı.",
     noProcedureParameters: "Parametre bulunamadı. Geçerli SQL gösterildiği gibi çalıştırılacak.",
     inputParameters: "{count} girdi parametresi",
     outputParameters: "{count} çıktı parametresi",

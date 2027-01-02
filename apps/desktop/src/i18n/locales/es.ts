@@ -5905,6 +5905,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: '¿Ejecutar el procedimiento "{name}"? Puedes completar o ajustar los valores de los parámetros primero.',
     loadingProcedureParameters: "Cargando parámetros...",
     procedureParametersUnavailable: "No se pudo cargar la metadata de parámetros. Aún puedes editar el SQL inferior y ejecutarlo.",
+    procedureExecutionBlocked: "No se pudieron verificar los parámetros del procedimiento. La vista previa y la ejecución de SQL están deshabilitadas.",
     noProcedureParameters: "No se encontraron parámetros. El SQL actual se ejecutará tal como se muestra.",
     inputParameters: "{count} parámetros de entrada",
     outputParameters: "{count} parámetros de salida",

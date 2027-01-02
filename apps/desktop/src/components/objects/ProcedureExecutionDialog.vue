@@ -39,9 +39,10 @@ const sqlDraft = ref("");
 const manualSqlDirty = ref(false);
 let loadToken = 0;
 
-const packageReady = computed(() => !props.packageProcedure || (!loading.value && !loadError.value && !packageError.value));
+const isPostgresFamily = computed(() => props.databaseType === "postgres" || props.databaseType === "gaussdb" || props.databaseType === "opengauss");
+const parametersReady = computed(() => (!props.packageProcedure && !isPostgresFamily.value) || (!loading.value && !loadError.value && !packageError.value));
 const generatedSql = computed(() => {
-  if (!packageReady.value) return "";
+  if (!parametersReady.value) return "";
   return buildProcedureExecutionSqlFromValues({
     databaseType: props.databaseType,
     schema: props.schema,
@@ -51,18 +52,18 @@ const generatedSql = computed(() => {
   });
 });
 const qualifiedName = computed(() => [props.schema, props.packageProcedure?.packageName, props.routineName].filter(Boolean).join("."));
-const canSubmit = computed(() => packageReady.value && !!sqlDraft.value.trim());
+const canSubmit = computed(() => parametersReady.value && !!sqlDraft.value.trim());
 
 const loadErrorMessage = computed(() => {
   if (packageError.value === "overloaded") return t("objects.packageProcedureOverloaded");
   if (packageError.value === "notCallable") return t("objects.packageProcedureNotCallable");
-  return t(props.packageProcedure ? "objects.packageProcedureMetadataUnavailable" : "contextMenu.procedureParametersUnavailable");
+  if (props.packageProcedure) return t("objects.packageProcedureMetadataUnavailable");
+  return t(isPostgresFamily.value ? "contextMenu.procedureExecutionBlocked" : "contextMenu.procedureParametersUnavailable");
 });
 
 const inputParameterCount = computed(() => parameters.value.filter(acceptsRoutineInput).length);
-const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu" || isGaussFamily.value) && parameter.mode === "INOUT")).length);
+const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu" || isPostgresFamily.value) && parameter.mode === "INOUT")).length);
 const isXugu = computed(() => props.databaseType === "xugu");
-const isGaussFamily = computed(() => props.databaseType === "gaussdb" || props.databaseType === "opengauss");
 
 watch(
   () => [open.value, props.connectionId, props.database, props.databaseType, props.schema, props.routineName, props.routineSignature, props.packageProcedure] as const,
@@ -245,7 +246,7 @@ function displayParameterDefault(parameter: RoutineParameterValue): string {
           {{ t("contextMenu.noProcedureParameters") }}
         </p>
 
-        <div v-if="packageReady" class="grid gap-2">
+        <div v-if="parametersReady" class="grid gap-2">
           <div class="flex items-center justify-between gap-2">
             <div class="text-xs font-medium text-muted-foreground">{{ t("contextMenu.sqlPreview") }}</div>
             <Button v-if="manualSqlDirty" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="resetSqlPreview">

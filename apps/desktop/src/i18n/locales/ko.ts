@@ -5686,6 +5686,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: '프로시저 "{name}"을(를) 실행하시겠습니까? 먼저 매개변수 값을 채우거나 조정할 수 있습니다.',
     loadingProcedureParameters: "매개변수를 불러오는 중...",
     procedureParametersUnavailable: "매개변수 메타데이터를 불러올 수 없습니다. 아래의 SQL을 편집하여 실행할 수 있습니다.",
+    procedureExecutionBlocked: "프로시저 매개변수를 확인할 수 없어 SQL 미리 보기와 실행이 비활성화되었습니다.",
     noProcedureParameters: "매개변수가 없습니다. 현재 SQL이 표시된 대로 실행됩니다.",
     inputParameters: "입력 매개변수 {count}개",
     outputParameters: "출력 매개변수 {count}개",

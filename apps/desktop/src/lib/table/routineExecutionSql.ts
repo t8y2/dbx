@@ -52,8 +52,8 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   if (options.databaseType === "xugu") {
     return buildXuguProcedureExecutionSql(routine, sortedParameters);
   }
-  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
-    return buildGaussProcedureExecutionSql(options.databaseType, routine, sortedParameters);
+  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss" || (options.databaseType === "postgres" && sortedParameters.some((parameter) => parameter.mode === "OUT"))) {
+    return buildPostgresProcedureExecutionSql(options.databaseType, routine, sortedParameters);
   }
   if (options.databaseType === "oracle" || options.databaseType === "oceanbase-oracle") {
     return buildOracleProcedureExecutionSql(options.databaseType, routine, sortedParameters);
@@ -69,7 +69,7 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   return `CALL ${routine}(${values.map((parameter) => routineArgumentSql(options.databaseType, parameter, useNamedArguments)).join(", ")});`;
 }
 
-function buildGaussProcedureExecutionSql(databaseType: "gaussdb" | "opengauss", routine: string, sortedParameters: RoutineParameterValue[]): string {
+function buildPostgresProcedureExecutionSql(databaseType: "postgres" | "gaussdb" | "opengauss", routine: string, sortedParameters: RoutineParameterValue[]): string {
   const args: string[] = [];
   let omittedDefault = false;
   for (const parameter of sortedParameters) {
@@ -81,19 +81,21 @@ function buildGaussProcedureExecutionSql(databaseType: "gaussdb" | "opengauss", 
     // Once a positional default is omitted, the remaining arguments must use
     // real parameter names; generated display names such as arg1 are not valid.
     if (omittedDefault && parameter.isUnnamed) return "";
-    const value = gaussProcedureArgument(parameter);
+    const value = postgresProcedureArgument(databaseType, parameter);
     args.push(omittedDefault ? `${quoteTableIdentifier(databaseType, parameter.name)} => ${value}` : value);
   }
   return `CALL ${routine}(${args.join(", ")});`;
 }
 
-function gaussProcedureArgument(parameter: RoutineParameterValue): string {
+function postgresProcedureArgument(databaseType: DatabaseType, parameter: RoutineParameterValue): string {
   if (parameter.mode === "OUT") return "NULL";
   const raw = parameter.value;
   const value = parameter.useNull || !raw.trim() ? "NULL" : `E${quoteSqlString(raw.replaceAll("\\", "\\\\"))}`;
   // The server's format_type output resolves array and user-defined types, and
   // explicit casts keep overloaded CALL targets unambiguous.
-  return `CAST(${value} AS ${parameter.dataType})`;
+  // PostgreSQL 直接转换到 character 或 bit 时默认长度为 1，目录原生类型名可保留完整参数。
+  const type = databaseType === "postgres" ? parameter.dataType.replace(/^character(?=(?:\[\])*$)/, "pg_catalog.bpchar").replace(/^bit(?=(?:\[\])*$)/, "pg_catalog.bit") : parameter.dataType;
+  return `CAST(${value} AS ${type})`;
 }
 
 function buildXuguProcedureExecutionSql(routine: string, sortedParameters: RoutineParameterValue[]): string {

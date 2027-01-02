@@ -6033,6 +6033,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: "プロシージャ「{name}」を実行しますか？実行前に入力パラメーターの値を設定・調整できます。",
     loadingProcedureParameters: "パラメーターを読み込み中...",
     procedureParametersUnavailable: "パラメーターメタデータを読み込めませんでした。以下のSQLを編集して実行することはできます。",
+    procedureExecutionBlocked: "プロシージャのパラメーターを確認できないため、SQLのプレビューと実行はできません。",
     noProcedureParameters: "パラメーターが見つかりませんでした。現在のSQLがそのまま実行されます。",
     inputParameters: "{count}個の入力パラメーター",
     outputParameters: "{count}個の出力パラメーター",

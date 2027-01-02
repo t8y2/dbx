@@ -5906,6 +5906,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: "Выполнить процедуру «{name}»? Сначала можно заполнить или изменить значения параметров.",
     loadingProcedureParameters: "Загрузка параметров...",
     procedureParametersUnavailable: "Не удалось загрузить метаданные параметров. Вы всё равно можете отредактировать SQL ниже и выполнить его.",
+    procedureExecutionBlocked: "Не удалось проверить параметры процедуры. Предварительный просмотр и выполнение SQL отключены.",
     noProcedureParameters: "Параметры не найдены. Текущий SQL будет выполнен как показано.",
     inputParameters: "{count} входных параметров",
     outputParameters: "{count} выходных параметров",

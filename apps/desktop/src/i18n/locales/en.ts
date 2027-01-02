@@ -6309,6 +6309,7 @@ export default {
     confirmExecuteProcedureMessage: 'Execute procedure "{name}"? You can fill or adjust parameter values first.',
     loadingProcedureParameters: "Loading parameters...",
     procedureParametersUnavailable: "Could not load parameter metadata. You can still edit the SQL below and execute it.",
+    procedureExecutionBlocked: "Could not verify the procedure parameters. SQL preview and execution are disabled.",
     noProcedureParameters: "No parameters were found. The current SQL will be executed as shown.",
     inputParameters: "{count} input parameters",
     outputParameters: "{count} output parameters",

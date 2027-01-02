@@ -5173,6 +5173,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: 'Eksekusi prosedur "{name}"? Anda dapat mengisi atau menyesuaikan nilai parameter terlebih dahulu.',
     loadingProcedureParameters: "Memuat parameter...",
     procedureParametersUnavailable: "Tidak dapat memuat metadata parameter. Anda tetap dapat mengedit SQL di bawah dan mengeksekusinya.",
+    procedureExecutionBlocked: "Parameter prosedur tidak dapat diverifikasi. Pratinjau dan eksekusi SQL dinonaktifkan.",
     noProcedureParameters: "Tidak ditemukan parameter. SQL saat ini akan dieksekusi seperti yang ditampilkan.",
     inputParameters: "{count} parameter input",
     outputParameters: "{count} parameter output",

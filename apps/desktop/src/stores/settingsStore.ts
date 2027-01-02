@@ -1,3 +1,4 @@
+import { DEFAULT_WINDOW_DRAG_THRESHOLD, normalizeWindowDragThreshold } from "@/lib/settings/windowDragThreshold";
 import { normalizeMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
@@ -1237,6 +1238,7 @@ export interface EditorSettings {
   allowSmallMainWindow: boolean;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
+  windowDragThreshold: number;
   windowControlsStyle: WindowControlsStyle;
   pageSize: number;
   tableOpenPageSize: number;
@@ -1750,6 +1752,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   allowSmallMainWindow: false,
   appLayout: "classic",
   webLogoPosition: "left",
+  windowDragThreshold: DEFAULT_WINDOW_DRAG_THRESHOLD,
   windowControlsStyle: "native",
   pageSize: 100,
   tableOpenPageSize: 100,
@@ -2635,6 +2638,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     allowSmallMainWindow: settings.allowSmallMainWindow === true,
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
+    windowDragThreshold: normalizeWindowDragThreshold(settings.windowDragThreshold),
     windowControlsStyle: normalizeWindowControlsStyle(settings.windowControlsStyle),
     pageSize: normalizeResultPageSize(settings.pageSize),
     tableOpenPageSize: normalizeResultPageSize(settings.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize),
@@ -3745,6 +3749,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.allowSmallMainWindow !== undefined) editorSettings.value.allowSmallMainWindow = partial.allowSmallMainWindow === true;
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);
+    if (partial.windowDragThreshold !== undefined) editorSettings.value.windowDragThreshold = normalizeWindowDragThreshold(partial.windowDragThreshold);
     if (partial.windowControlsStyle !== undefined) editorSettings.value.windowControlsStyle = normalizeWindowControlsStyle(partial.windowControlsStyle);
     if (partial.pageSize !== undefined) editorSettings.value.pageSize = normalizeResultPageSize(partial.pageSize);
     if (partial.tableOpenPageSize !== undefined) editorSettings.value.tableOpenPageSize = normalizeResultPageSize(partial.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize);

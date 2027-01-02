@@ -11632,6 +11632,7 @@ export default {
     webLogoPositionLeft: "Left (Default)",
     webLogoPositionRight: "Right",
     webLogoPositionHidden: "Hidden",
+    windowDragThreshold: "Window drag threshold",
     allowSmallMainWindow: "Allow window managers to resize the main window below 760 × 600",
     windowControlsStyle: "Window control buttons",
     windowControlsStyleDescription: "Choose the style of the minimize, maximize, and close buttons in the upper-right corner.",

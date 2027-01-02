@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { MAX_WINDOW_DRAG_THRESHOLD, normalizeWindowDragThreshold } from "@/lib/settings/windowDragThreshold";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
 import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
@@ -961,6 +962,7 @@ const editAiSqlApplyTargetMode = ref<AiSqlApplyTargetMode>(settingsStore.editorS
 const editWelcomePageMode = ref<WelcomePageMode>(settingsStore.editorSettings.welcomePageMode);
 const editAppLayout = ref(settingsStore.editorSettings.appLayout);
 const editWebLogoPosition = ref<WebLogoPosition>(settingsStore.editorSettings.webLogoPosition);
+const editWindowDragThreshold = ref(settingsStore.editorSettings.windowDragThreshold);
 const editWindowControlsStyle = ref<WindowControlsStyle>(settingsStore.editorSettings.windowControlsStyle);
 const editDisconnectConnectionsOnExit = ref(settingsStore.editorSettings.disconnectConnectionsOnExit);
 const editTabLayout = ref(settingsStore.editorSettings.tabLayout);
@@ -1572,6 +1574,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     welcomePageMode: editWelcomePageMode.value,
     appLayout: editAppLayout.value,
     webLogoPosition: editWebLogoPosition.value,
+    windowDragThreshold: editWindowDragThreshold.value,
     windowControlsStyle: editWindowControlsStyle.value,
     disconnectConnectionsOnExit: editDisconnectConnectionsOnExit.value,
     tabLayout: editTabLayout.value,
@@ -2477,6 +2480,7 @@ function syncEditorSettingsDraftFromStore() {
   editWelcomePageMode.value = settingsStore.editorSettings.welcomePageMode;
   editAppLayout.value = settingsStore.editorSettings.appLayout;
   editWebLogoPosition.value = settingsStore.editorSettings.webLogoPosition;
+  editWindowDragThreshold.value = settingsStore.editorSettings.windowDragThreshold;
   editWindowControlsStyle.value = settingsStore.editorSettings.windowControlsStyle;
   editDisconnectConnectionsOnExit.value = settingsStore.editorSettings.disconnectConnectionsOnExit;
   editTabLayout.value = settingsStore.editorSettings.tabLayout;
@@ -2715,6 +2719,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   welcomePageMode: editWelcomePageMode,
   appLayout: editAppLayout,
   webLogoPosition: editWebLogoPosition,
+  windowDragThreshold: editWindowDragThreshold,
   windowControlsStyle: editWindowControlsStyle,
   disconnectConnectionsOnExit: editDisconnectConnectionsOnExit,
   tabLayout: editTabLayout,
@@ -3464,6 +3469,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
     editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
     editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+    editWindowDragThreshold.value = DEFAULT_EDITOR_SETTINGS.windowDragThreshold;
     editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
     editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
     editTabLayout.value = DEFAULT_EDITOR_SETTINGS.tabLayout;
@@ -3714,6 +3720,7 @@ function resetAllDefaults() {
   editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
   editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
   editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+  editWindowDragThreshold.value = DEFAULT_EDITOR_SETTINGS.windowDragThreshold;
   editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
   editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
@@ -11146,6 +11153,23 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb && isWindows()" data-settings-search-id="appearance-window-drag-threshold" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-window-drag-threshold')]">
+                <Label for="window-drag-threshold">{{ t("settings.windowDragThreshold") }}</Label>
+                <div class="flex items-center gap-2">
+                  <Input
+                    id="window-drag-threshold"
+                    type="number"
+                    class="w-24 text-right"
+                    :min="1"
+                    :max="MAX_WINDOW_DRAG_THRESHOLD"
+                    :step="1"
+                    :model-value="editWindowDragThreshold"
+                    @update:model-value="editWindowDragThreshold = Number($event)"
+                    @blur="editWindowDragThreshold = normalizeWindowDragThreshold(editWindowDragThreshold)"
+                  />
+                  <span class="text-xs text-muted-foreground">px</span>
+                </div>
+              </div>
               <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4">
                 <Label for="allow-small-window">{{ t("settings.allowSmallMainWindow") }}</Label>
                 <Switch id="allow-small-window" v-model="editAllowSmallMainWindow" />

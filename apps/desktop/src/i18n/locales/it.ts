@@ -10174,6 +10174,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Sinistra (predefinito)",
     webLogoPositionRight: "Destra",
     webLogoPositionHidden: "Nascosto",
+    windowDragThreshold: "Soglia di trascinamento della finestra",
     windowControlsStyle: "Stile pulsanti finestra",
     windowControlsStyleDescription: "Scegli lo stile dei pulsanti riduci a icona, ingrandisci e chiudi in alto a destra.",
     windowControlsStyleNative: "Predefinito di sistema",

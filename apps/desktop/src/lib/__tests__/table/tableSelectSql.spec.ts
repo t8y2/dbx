@@ -1,6 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { encodeSqlServerLinkedSchema } from "@/lib/database/sqlServerLinkedServers";
-import { buildDamengPartitionSelectSql, qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier, quoteTableIdentifier, quoteTableIdentifierIfNeeded, requiresEagerTableMetadataForDataOpen, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
+import {
+  buildDamengPartitionSelectSql,
+  buildTableSelectSql,
+  qualifiedTableName,
+  qualifyTableReferencesInSql,
+  quoteTableDataIdentifier,
+  quoteTableIdentifier,
+  quoteTableIdentifierIfNeeded,
+  requiresEagerTableMetadataForDataOpen,
+  tableMetaWithoutOptionalDatabaseQualifier,
+  type BuildTableSelectSqlOptions,
+} from "@/lib/table/tableSelectSql";
+
+const buildOnBackend = vi.hoisted(() => vi.fn(async (options: { orderBy?: string }) => options.orderBy ?? ""));
+vi.mock("@/lib/backend/api.ts", () => ({ buildTableSelectSql: buildOnBackend }));
 
 describe("qualifiedTableName — Doris/StarRocks multi-catalog", () => {
   it("prefixes external catalog for Doris (no schema)", () => {
@@ -486,5 +500,32 @@ describe("buildDamengPartitionSelectSql", () => {
     expect(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES_ORDERS", partitionName: "P2025" })).toBe('SELECT * FROM "APP"."SALES_ORDERS" PARTITION ("P2025");');
     expect(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES_ORDERS", partitionName: "P2025_EAST", isSubpartition: true })).toBe('SELECT * FROM "APP"."SALES_ORDERS" SUBPARTITION ("P2025_EAST");');
     expect(buildDamengPartitionSelectSql({ tableName: 'T"1', partitionName: 'P"1' })).toBe('SELECT * FROM "T""1" PARTITION ("P""1");');
+  });
+});
+
+const table: BuildTableSelectSqlOptions = {
+  databaseType: "postgres",
+  tableName: "orders",
+  columns: ["id", "status", "region"],
+  primaryKeys: ["id"],
+  guardUnboundedScan: true,
+  limit: 100,
+  offset: 100,
+};
+
+describe("table data sort tie-breaker", () => {
+  it.each<[string, Partial<BuildTableSelectSqlOptions>, string]>([
+    ["appends the primary key", { orderBy: '"status" ASC' }, '"status" ASC, "id" ASC'],
+    ["follows the last direction", { orderBy: '"region" ASC, "status" DESC' }, '"region" ASC, "status" DESC, "id" DESC'],
+    ["quotes for MySQL", { databaseType: "mysql", orderBy: "`status` ASC" }, "`status` ASC, `id` ASC"],
+    ["adds only the missing part of a composite key", { primaryKeys: ["region", "id"], orderBy: '"region" DESC' }, '"region" DESC, "id" DESC'],
+    ["keeps a sort that already has the key", { orderBy: '"id" DESC' }, '"id" DESC'],
+    ["keeps a table without a primary key", { primaryKeys: [], orderBy: '"status" ASC' }, '"status" ASC'],
+    ["keeps an expression", { orderBy: "lower(status) ASC" }, "lower(status) ASC"],
+    ["keeps NULLS LAST", { orderBy: '"status" DESC NULLS LAST' }, '"status" DESC NULLS LAST'],
+    ["keeps a picked row identifier that has no ordering", { columnTypes: ["json", "text", "text"], orderBy: '"status" ASC' }, '"status" ASC'],
+    ["keeps an unsorted open", { orderBy: undefined }, ""],
+  ])("%s", async (_name, options, expected) => {
+    await expect(buildTableSelectSql({ ...table, ...options })).resolves.toBe(expected);
   });
 });

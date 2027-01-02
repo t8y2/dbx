@@ -133,7 +133,7 @@ import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } fr
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { resolveInitialDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
-import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
+import { buildTableSelectSql, quoteTableDataIdentifier, withPrimaryKeyTieBreaker } from "@/lib/table/tableSelectSql";
 import {
   connectionObjectTreeNodeSchema,
   connectionQueryExecutionSchema,
@@ -11520,7 +11520,15 @@ export const useQueryStore = defineStore("query", () => {
       const identifierQuote = connStore.connectionIdentifierQuote?.(tab.connectionId);
       const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : tableMeta.primaryKeys;
       const sortOrder = tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
-      const orderBy = combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder;
+      const { orderBy } = withPrimaryKeyTieBreaker({
+        databaseType: effectiveDbType,
+        identifierQuote,
+        tableName: tableMeta.tableName,
+        columns: tableMeta.columns.map((column) => column.name),
+        columnTypes: tableMeta.columns.map((column) => column.data_type),
+        primaryKeys,
+        orderBy: combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder,
+      });
       const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs);
       const executionDatabase = tab.database;
       const rows: QueryResult["rows"] = [];

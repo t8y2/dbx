@@ -30,6 +30,7 @@ vi.mock("@/lib/backend/api", async (load) => ({
   listTables: vi.fn(),
   prepareQueryPaginationExecutionPlan: vi.fn(),
   executeMulti: vi.fn(),
+  buildTableSelectSql: vi.fn(),
   redisExecuteCommand: vi.fn(),
   closeClientConnectionSession: vi.fn(),
   closeQuerySession: vi.fn(),
@@ -2347,6 +2348,22 @@ describe("query execution ownership", () => {
       const exported = await runExport();
       expect(exported?.rows).toEqual(expectedRows);
     }
+  });
+
+  it("keeps the primary key in the sort when a full table export pages with OFFSET", async () => {
+    const { store } = setupSql("postgres");
+    const id = store.createTab("original", "db", "orders", "data");
+    const tab = store.getExecutionTab(id)!;
+    const column = { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null };
+    tab.tableMeta = { schema: "public", tableName: "orders", tableType: "TABLE", columns: [column, { ...column, name: "status", data_type: "text", is_primary_key: false }], primaryKeys: ["id"] };
+    tab.result = { ...emptyResult(), columns: ["id", "status"], rows: [[1, "new"]] };
+    tab.orderByInput = '"status" DESC';
+    vi.mocked(api.buildTableSelectSql).mockResolvedValue("SELECT 1");
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["id", "status"], rows: [[1, "new"]] }]);
+
+    await store.fetchTabResultForExport(id);
+
+    expect(vi.mocked(api.buildTableSelectSql)).toHaveBeenLastCalledWith(expect.objectContaining({ orderBy: '"status" DESC, "id" DESC' }));
   });
 
   it("allows an empty Cassandra continuation page with session_id and columns while rejecting invalid empty pages", async () => {

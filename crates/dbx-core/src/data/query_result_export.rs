@@ -1710,7 +1710,8 @@ async fn export_query_result_core_inner(
             if let Some(error) = plan.pagination_error {
                 return Err(error);
             }
-            let Some(plan_limit) = plan.page_limit else {
+            // The items of every DynamoDB page can have other attributes, and a file has one header.
+            let Some(plan_limit) = plan.page_limit.filter(|_| request.database_type != DatabaseType::DynamoDb) else {
                 return Err("Failed to build query pagination plan for export".to_string());
             };
             (plan.sql_to_execute, plan_limit, plan.use_agent_result_session, plan.single_execution)

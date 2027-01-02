@@ -3051,7 +3051,17 @@ async fn do_execute_typed(
             let sql = sql.to_string();
             let max_rows = options.max_rows.unwrap_or(MAX_ROWS);
             // Keep the AWS SDK cold-path future off this already-large query dispatcher stack.
-            let execution = Box::pin(db::dynamodb_driver::execute_statement(&client, &sql, max_rows));
+            let page_size = options.page_size.filter(|_| crate::query_result_sql::is_partiql_select(&sql));
+            let token = options.result_session_id.clone();
+            let execution = Box::pin(async move {
+                match page_size {
+                    Some(page_size) => {
+                        let page_size = page_size.min(max_rows);
+                        db::dynamodb_driver::execute_statement_page(&client, &sql, page_size, token.as_deref()).await
+                    }
+                    None => db::dynamodb_driver::execute_statement(&client, &sql, max_rows).await,
+                }
+            });
             wait_for_query_opt(cancel_token, query_timeout, execution).await
         }
         PoolKind::Consul(_) => Err("SQL execution is not supported for Consul connections".to_string()),

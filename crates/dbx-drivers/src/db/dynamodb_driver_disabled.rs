@@ -58,6 +58,15 @@ pub async fn execute_statement(
     Err(FEATURE_DISABLED.to_string())
 }
 
+pub async fn execute_statement_page(
+    _client: &DynamoDbClient,
+    _source: &str,
+    _page_size: usize,
+    _token: Option<&str>,
+) -> Result<QueryResult, String> {
+    Err(FEATURE_DISABLED.to_string())
+}
+
 pub async fn list_tables(_client: &DynamoDbClient) -> Result<Vec<String>, String> {
     Err(FEATURE_DISABLED.to_string())
 }

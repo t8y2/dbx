@@ -257,6 +257,14 @@ pub fn build_query_pagination_execution_plan(
     // LIMIT/OFFSET or derived COUNT queries. Keep PartiQL byte-for-byte intact.
     if options.database_type == Some(DatabaseType::DynamoDb) {
         plan.exact_query_row_bound = None;
+        if is_partiql_select(&options.sql) {
+            // The `NextToken` of a page is the result session of the next one.
+            plan.changes_data = false;
+            plan.page_limit = Some(options.pagination.limit);
+            plan.page_offset = Some(options.pagination.offset);
+            plan.use_agent_result_session = true;
+            return plan;
+        }
         plan.single_execution = true;
         if options.pagination.offset > 0 || options.pagination.session_id.is_some() {
             plan.pagination_error = Some("DynamoDB PartiQL does not support SQL offset pagination".into());
@@ -3642,6 +3650,12 @@ fn may_repeat_column_names(statement: &str) -> bool {
     matches!(statements.as_slice(), [Statement::Query(query)] if repeats(&query.body, query.with.is_some()))
 }
 
+/// A single PartiQL `SELECT`, which DynamoDB reads in pages.
+pub fn is_partiql_select(sql: &str) -> bool {
+    crate::sql::starts_with_executable_sql_keyword(sql, &["SELECT"])
+        && crate::sql::split_sql_statements_for_database(sql, DatabaseType::DynamoDb).len() == 1
+}
+
 fn references_sequence_pseudocolumn(statement: &Statement) -> bool {
     visit_expressions(statement, |expr| match expr {
         Expr::CompoundIdentifier(parts)
@@ -4628,13 +4642,16 @@ mod tests {
                 });
                 assert_eq!(plan.sql_to_execute, sql);
                 assert!(plan.page_sql.is_none());
-                assert!(plan.page_limit.is_none());
-                assert!(plan.page_offset.is_none());
                 assert!(plan.count_sql.is_none());
                 assert!(plan.exact_query_row_bound.is_none());
-                assert!(!plan.use_agent_result_session);
-                assert!(plan.single_execution);
-                assert_eq!(plan.pagination_error.is_some(), offset > 0 || session_id.is_some());
+                let pages = is_partiql_select(sql);
+                assert_eq!(pages, sql.starts_with("SELECT") && !sql.contains("archive"));
+                assert_eq!(plan.page_limit, pages.then_some(100));
+                assert_eq!(plan.page_offset, pages.then_some(offset));
+                assert_eq!(plan.use_agent_result_session, pages);
+                assert_eq!(plan.single_execution, !pages);
+                assert_eq!(plan.pagination_error.is_some(), !pages && (offset > 0 || session_id.is_some()));
+                assert!(!pages || !plan.changes_data);
             }
         }
         let sql = "SELECT * FROM \"orders\"";
